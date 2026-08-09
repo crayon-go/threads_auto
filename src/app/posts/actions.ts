@@ -1,0 +1,176 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import { logInfo } from '@/lib/activity-log'
+import { approvePost, createDraft, createSelfThread, deleteDraft, rejectPost, updateDraft } from '@/lib/services/composer'
+import { publishPost } from '@/lib/services/publisher'
+import { getPost } from '@/lib/services/queue'
+import { hasToken } from '@/lib/settings'
+import { isMockMode } from '@/lib/env'
+import { TEXT_LIMIT } from '@/lib/status'
+
+export type ActionResult = { ok: boolean; message: string }
+
+function revalidateAll() {
+  revalidatePath('/posts')
+  revalidatePath('/queue')
+  revalidatePath('/')
+}
+
+const composeSchema = z.object({
+  text: z.string().trim().min(1, '본문을 입력하세요.').max(TEXT_LIMIT, `본문은 ${TEXT_LIMIT}자 이하여야 합니다.`),
+  topic_tag: z.string().trim().max(50).nullable(),
+  link_attachment: z.string().trim().nullable(),
+  publish_now: z.boolean(),
+})
+
+/** 수동 작성. 즉시 게시를 고르면 승인을 건너뛰고 바로 게시한다. */
+export async function createPostAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const parsed = composeSchema.safeParse({
+    text: formData.get('text') ?? '',
+    topic_tag: emptyToNull(formData.get('topic_tag')),
+    link_attachment: emptyToNull(formData.get('link_attachment')),
+    publish_now: formData.get('publish_now') === 'on',
+  })
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
+  }
+  const data = parsed.data
+
+  if (data.publish_now && !hasToken() && !isMockMode()) {
+    return {
+      ok: false,
+      message: '토큰이 없어 즉시 게시할 수 없습니다. 설정에서 토큰을 등록하거나 승인 큐로 저장하세요.',
+    }
+  }
+
+  const created = createDraft(
+    {
+      type: 'post',
+      text: data.text,
+      media_type: 'TEXT',
+      topic_tag: data.topic_tag,
+      link_attachment: data.link_attachment,
+    },
+    { immediate: data.publish_now, forceStatus: data.publish_now ? 'approved' : 'pending' },
+  )
+  if (!created.ok) return { ok: false, message: created.error }
+
+  revalidateAll()
+
+  if (!data.publish_now) {
+    return { ok: true, message: `승인 큐에 저장했습니다. (#${created.id})` }
+  }
+
+  // 즉시 게시: 컨테이너 처리 대기 때문에 30초 이상 걸릴 수 있다
+  const result = await publishPost(created.id)
+  revalidateAll()
+  return result.ok
+    ? { ok: true, message: `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
+    : {
+        ok: false,
+        message: result.retryable
+          ? `게시가 지연됐습니다: ${result.error} 승인 큐에 남아 다음 주기에 재시도합니다.`
+          : `게시 실패: ${result.error}`,
+      }
+}
+
+export async function publishNowAction(postId: number): Promise<ActionResult> {
+  if (!hasToken() && !isMockMode()) {
+    return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }
+  }
+  const post = getPost(postId)
+  if (!post) return { ok: false, message: '게시물을 찾을 수 없습니다.' }
+
+  // publishPost 는 approved 상태에서만 잠금을 얻는다
+  if (post.status !== 'approved') {
+    const approved = approvePost(postId)
+    if (!approved.ok) return { ok: false, message: approved.error }
+  }
+
+  const result = await publishPost(postId)
+  revalidateAll()
+  return result.ok
+    ? { ok: true, message: `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
+    : { ok: false, message: result.error }
+}
+
+export async function approveAction(postId: number): Promise<ActionResult> {
+  const r = approvePost(postId)
+  revalidateAll()
+  return r.ok
+    ? { ok: true, message: '승인했습니다. 다음 게시 주기에 올라갑니다.' }
+    : { ok: false, message: r.error }
+}
+
+export async function rejectAction(postId: number): Promise<ActionResult> {
+  const r = rejectPost(postId)
+  revalidateAll()
+  return r.ok ? { ok: true, message: '거절했습니다.' } : { ok: false, message: r.error }
+}
+
+export async function deleteAction(postId: number): Promise<ActionResult> {
+  const r = deleteDraft(postId)
+  revalidateAll()
+  return r.ok ? { ok: true, message: '삭제했습니다.' } : { ok: false, message: r.error }
+}
+
+const editSchema = z.object({
+  id: z.coerce.number().int().positive(),
+  text: z.string().trim().max(TEXT_LIMIT),
+  topic_tag: z.string().trim().max(50).nullable(),
+  link_attachment: z.string().trim().nullable(),
+})
+
+export async function updatePostAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const parsed = editSchema.safeParse({
+    id: formData.get('id'),
+    text: formData.get('text') ?? '',
+    topic_tag: emptyToNull(formData.get('topic_tag')),
+    link_attachment: emptyToNull(formData.get('link_attachment')),
+  })
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
+  }
+  const { id, ...patch } = parsed.data
+  const r = updateDraft(id, patch)
+  revalidateAll()
+  return r.ok ? { ok: true, message: '수정했습니다.' } : { ok: false, message: r.error }
+}
+
+const threadSchema = z.object({
+  parent_post_id: z.coerce.number().int().positive(),
+  text: z.string().trim().min(1, '이어쓸 내용을 입력하세요.').max(TEXT_LIMIT),
+})
+
+/** 내 게시물에 스레드를 이어쓴다. */
+export async function createThreadAction(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  const parsed = threadSchema.safeParse({
+    parent_post_id: formData.get('parent_post_id'),
+    text: formData.get('text') ?? '',
+  })
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
+  }
+  const created = createSelfThread(parsed.data.parent_post_id, parsed.data.text)
+  if (!created.ok) return { ok: false, message: created.error }
+
+  logInfo('composer', `이어쓰기 초안 생성 #${created.id}`, { parent: parsed.data.parent_post_id })
+  revalidateAll()
+  return { ok: true, message: `이어쓰기 초안을 만들었습니다. (#${created.id})` }
+}
+
+function emptyToNull(v: FormDataEntryValue | null): string | null {
+  const s = typeof v === 'string' ? v.trim() : ''
+  return s === '' ? null : s
+}

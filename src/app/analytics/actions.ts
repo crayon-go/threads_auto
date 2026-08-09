@@ -1,0 +1,33 @@
+'use server'
+
+/**
+ * 분석 화면 Server Action.
+ *
+ * 수집 잡은 6시간마다 도는데, 방금 글을 올리고 성과를 보고 싶은 사람에게 6시간은 너무 길다.
+ * 그래서 수동 수집 버튼을 둔다. 호출 수는 계정 2회 + 게시물 수만큼이라 짧은 간격으로
+ * 연타하면 쿼터를 태운다 → 버튼 쪽에서 로딩 중 비활성화한다.
+ */
+import { revalidatePath } from 'next/cache'
+import { isMockMode } from '@/lib/env'
+import { hasToken } from '@/lib/settings'
+
+export type ActionResult = { ok: boolean; message: string }
+
+export async function collectNow(): Promise<ActionResult> {
+  if (!hasToken() && !isMockMode()) {
+    return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }
+  }
+
+  const { collectMetrics } = await import('@/lib/services/metrics-collector')
+  const r = await collectMetrics()
+  revalidatePath('/analytics')
+  revalidatePath('/')
+
+  if (r.errors.length > 0 && !r.snapshot && r.postsUpdated === 0) {
+    return { ok: false, message: `수집 실패: ${r.errors[0]}` }
+  }
+
+  const parts = [r.snapshot ? '계정 스냅샷 1건' : null, `게시물 ${r.postsUpdated}건`].filter(Boolean)
+  const tail = r.errors.length > 0 ? ` (실패 ${r.errors.length}건)` : ''
+  return { ok: true, message: `${parts.join(', ')}을 기록했습니다.${tail}` }
+}

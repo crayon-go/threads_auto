@@ -1,0 +1,299 @@
+/**
+ * Claude 텍스트 생성 클라이언트 (AWS Bedrock 우선, 1st party Anthropic API 폴백).
+ *
+ * 왜 Bedrock 이 기본인가: 사용자가 이미 Bedrock API 키로 Claude 를 쓰고 있어서
+ * 새 키 발급 없이 바로 붙는다. `AWS_BEARER_TOKEN_BEDROCK` 이 있으면 Bedrock,
+ * 없고 `ANTHROPIC_API_KEY` 가 있으면 1st party 로 자동 전환된다.
+ *
+ * ⚠️ 실제 Bedrock(ap-northeast-2, global.anthropic.claude-opus-5) 로 호출해 확인한 제약 —
+ * 문서의 지원 표와 다르므로 "되돌리지 말 것":
+ *
+ * 1. **`output_config.format` (구조화 출력) 이 400 으로 거부된다.**
+ *    `"output_config.format: Extra inputs are not permitted"`. beta 헤더
+ *    `structured-outputs-2025-11-13` / `2026-02-01` 둘 다 같은 오류.
+ * 2. **`strict: true` 툴도 거부된다** — `"tools.0.custom.strict: Extra inputs are not permitted"`.
+ *    → 그래서 구조화 출력을 **강제 tool_use** 로 구현한다(`tool_choice: {type:'tool'}`).
+ *      스키마 강제는 못 하지만 필드 형태는 얻어지고, 검증은 zod 로 우리가 한다.
+ * 3. **`thinking: {type:'enabled', budget_tokens}` 은 400.** 에러 메시지가 직접
+ *    `Use "thinking.type.adaptive"` 라고 안내한다. `{type:'adaptive'}` 와
+ *    `{type:'disabled'}` 만 유효하다.
+ * 4. `output_config.effort` 는 받아들여지지만 위 1번 때문에 `format` 과는 같이 못 쓴다.
+ * 5. Bedrock 은 token counting·Batch API·prompt caching 을 지원하지 않는다(SDK 타입에서도 제외됨).
+ *
+ * 확인된 것: 비전(base64 이미지), adaptive thinking, 강제 tool_use, 스트리밍, Haiku/Sonnet ID.
+ *
+ * ⚠️ **`@anthropic-ai/sdk` 는 `@anthropic-ai/bedrock-sdk` 와 같은 사본을 써야 한다.**
+ * bedrock-sdk 가 `@anthropic-ai/sdk >=0.115.1` 을 요구하는데 최상위가 그보다 낮으면
+ * npm 이 bedrock-sdk 안에 사본을 하나 더 설치하고, 그러면 두 개의 다른 `Messages` 타입이
+ * 생겨 `messages.create` 가 "not assignable" 로 컴파일을 깬다. 두 패키지를 함께 올려
+ * `npm ls @anthropic-ai/sdk` 가 `deduped` 로 나오는 상태를 유지할 것.
+ */
+import Anthropic from '@anthropic-ai/sdk'
+import AnthropicBedrock from '@anthropic-ai/bedrock-sdk'
+import type { MessageParam, Tool } from '@anthropic-ai/sdk/resources/messages'
+import type { z } from 'zod'
+import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { claudeBackend, optionalEnv, requireEnv } from '@/lib/env'
+
+export class ClaudeError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'ClaudeError'
+  }
+
+  /** 429(쿼터)·5xx·네트워크 오류는 다음 주기에 재시도할 만하다. */
+  get retryable(): boolean {
+    return this.status === 429 || this.status === 0 || this.status >= 500
+  }
+}
+
+/** 키가 아예 없을 때. 호출자는 이 경우 목업으로 폴백하거나 건너뛴다. */
+export class ClaudeNotConfiguredError extends ClaudeError {
+  constructor() {
+    super(
+      'Claude 키가 없습니다. .env.local 에 AWS_BEARER_TOKEN_BEDROCK 또는 ANTHROPIC_API_KEY 를 넣어 주세요.',
+      0,
+    )
+    this.name = 'ClaudeNotConfiguredError'
+  }
+}
+
+/**
+ * 두 클라이언트에서 공통으로 쓰는 부분만 노출한다.
+ *
+ * `Anthropic | AnthropicBedrock` 유니온을 그대로 들고 다니면 `messages.create` 의
+ * 오버로드가 서로 호환되지 않아 "This expression is not callable" 이 난다.
+ * Bedrock 쪽 messages 는 `Omit<Messages, 'batches' | 'countTokens'>` 이고
+ * (Bedrock 이 Batch·토큰 카운팅을 지원하지 않기 때문) 1st party 의 Messages 는
+ * 그 타입에 할당 가능하므로, 이 한 타입으로 양쪽을 받을 수 있다.
+ */
+type MessagesLike = Omit<Anthropic['messages'], 'batches' | 'countTokens'>
+
+let cached: MessagesLike | null = null
+let cachedFor: 'bedrock' | 'anthropic' | null = null
+
+function messages(): MessagesLike {
+  const backend = claudeBackend()
+  if (backend === 'none') throw new ClaudeNotConfiguredError()
+  // 백엔드가 바뀌면(키를 새로 넣고 재시작) 캐시를 버린다
+  if (cached && cachedFor === backend) return cached
+
+  cached =
+    backend === 'bedrock'
+      ? new AnthropicBedrock({
+          apiKey: requireEnv('AWS_BEARER_TOKEN_BEDROCK'),
+          awsRegion: optionalEnv('BEDROCK_REGION') ?? 'ap-northeast-2',
+        }).messages
+      : new Anthropic({ apiKey: requireEnv('ANTHROPIC_API_KEY') }).messages
+  cachedFor = backend
+  return cached
+}
+
+export function isClaudeConfigured(): boolean {
+  return claudeBackend() !== 'none'
+}
+
+/**
+ * 기본 모델. Bedrock 은 `global.` 접두사가 붙은 ID 를 쓴다 (1st party 와 다름).
+ * 경로를 바꿀 때 CLAUDE_MODEL 도 함께 바꿔야 한다.
+ */
+function model(): string {
+  return (
+    optionalEnv('CLAUDE_MODEL') ??
+    (claudeBackend() === 'bedrock' ? 'global.anthropic.claude-opus-5' : 'claude-opus-5')
+  )
+}
+
+/** 스팸 판별처럼 값싼 판단용. 미설정이면 기본 모델을 그대로 쓴다. */
+function fastModel(): string {
+  return optionalEnv('CLAUDE_FAST_MODEL') ?? model()
+}
+
+export type ImageInput = { base64: string; mediaType: 'image/jpeg' | 'image/png' }
+
+export type GenerateOptions = {
+  system?: string
+  /** 이미지를 보고 글을 쓸 때 (비전). Bedrock 에서 동작 확인됨. */
+  images?: ImageInput[]
+  maxTokens?: number
+  /** 값싼 판단은 'fast' 로 — 스팸 필터·점수 매기기 등 */
+  tier?: 'main' | 'fast'
+  /**
+   * adaptive thinking 사용 여부. 기본 true.
+   * 짧고 기계적인 판단에는 false 로 두면 토큰이 절약된다.
+   */
+  think?: boolean
+}
+
+function toMessages(prompt: string, images?: ImageInput[]): MessageParam[] {
+  if (!images?.length) return [{ role: 'user', content: prompt }]
+  return [
+    {
+      role: 'user',
+      content: [
+        ...images.map(
+          (img) =>
+            ({
+              type: 'image' as const,
+              source: {
+                type: 'base64' as const,
+                media_type: img.mediaType,
+                data: img.base64,
+              },
+            }),
+        ),
+        { type: 'text' as const, text: prompt },
+      ],
+    },
+  ]
+}
+
+function wrap(e: unknown): ClaudeError {
+  if (e instanceof ClaudeError) return e
+  const status =
+    typeof e === 'object' && e !== null && 'status' in e && typeof e.status === 'number'
+      ? e.status
+      : 0
+  return new ClaudeError(e instanceof Error ? e.message : String(e), status)
+}
+
+/** 자유 텍스트 한 번 받기. */
+export async function generateText(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+  const mdl = opts.tier === 'fast' ? fastModel() : model()
+  try {
+    const res = await messages().create({
+      model: mdl,
+      max_tokens: opts.maxTokens ?? 2048,
+      // Bedrock 은 enabled/budget_tokens 를 거부한다 — adaptive 또는 disabled 만.
+      thinking: opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
+      ...(opts.system ? { system: opts.system } : {}),
+      messages: toMessages(prompt, opts.images),
+    })
+    const text = res.content
+      .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      .map((b) => b.text)
+      .join('')
+      .trim()
+
+    if (!text) {
+      // stop_reason: 'max_tokens' 로 thinking 만 채우고 끝난 경우가 실제로 관측된다.
+      throw new ClaudeError(
+        `빈 응답 (stop_reason=${res.stop_reason}). max_tokens 를 늘려 보세요.`,
+        0,
+      )
+    }
+    logInfo('claude', `텍스트 생성 (${mdl})`, {
+      in: res.usage.input_tokens,
+      out: res.usage.output_tokens,
+      stop: res.stop_reason,
+    })
+    return text
+  } catch (e) {
+    const err = wrap(e)
+    logError('claude', `텍스트 생성 실패: ${err.message}`, { status: err.status, model: mdl })
+    throw err
+  }
+}
+
+/**
+ * 구조화된 값 받기 — **강제 tool_use 로 구현한다.**
+ *
+ * Bedrock 이 `output_config.format` 과 `strict:true` 를 모두 거부하므로(파일 상단 주석 참고)
+ * 스키마를 툴 입력으로 넘기고 `tool_choice` 로 그 툴을 강제한 뒤, 돌아온 입력을
+ * **zod 로 우리가 검증한다.** 모델이 스키마를 어겨도 여기서 잡힌다.
+ *
+ * @param jsonSchema 툴 입력 스키마 (JSON Schema object)
+ * @param schema     같은 형태의 zod 스키마 — 응답 검증용
+ */
+export async function generateStructured<T>(
+  prompt: string,
+  jsonSchema: Tool.InputSchema,
+  schema: z.ZodType<T>,
+  opts: GenerateOptions & { toolName?: string; toolDescription?: string } = {},
+): Promise<T> {
+  const mdl = opts.tier === 'fast' ? fastModel() : model()
+  const name = opts.toolName ?? 'respond'
+  try {
+    const res = await messages().create({
+      model: mdl,
+      max_tokens: opts.maxTokens ?? 4096,
+      thinking: opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
+      ...(opts.system ? { system: opts.system } : {}),
+      tools: [
+        {
+          name,
+          description: opts.toolDescription ?? '요청된 형식으로 결과를 반환한다.',
+          input_schema: jsonSchema,
+        },
+      ],
+      tool_choice: { type: 'tool', name },
+      messages: toMessages(prompt, opts.images),
+    })
+
+    const block = res.content.find(
+      (b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use',
+    )
+    if (!block) {
+      throw new ClaudeError(
+        `구조화 응답 없음 (stop_reason=${res.stop_reason}). max_tokens 를 늘려 보세요.`,
+        0,
+      )
+    }
+
+    const parsed = schema.safeParse(block.input)
+    if (!parsed.success) {
+      // 강제 tool_use 는 스키마를 "강제"하지 못한다(strict 불가) → 여기서 걸러야 한다.
+      throw new ClaudeError(`응답이 스키마와 다릅니다: ${parsed.error.message}`, 0)
+    }
+
+    logInfo('claude', `구조화 생성 (${mdl})`, {
+      in: res.usage.input_tokens,
+      out: res.usage.output_tokens,
+      tool: name,
+    })
+    return parsed.data
+  } catch (e) {
+    const err = wrap(e)
+    logError('claude', `구조화 생성 실패: ${err.message}`, { status: err.status, model: mdl })
+    throw err
+  }
+}
+
+/**
+ * 재시도 래퍼. 429/5xx 에만 지수 백오프로 재시도한다.
+ * 스키마 위반(status 0)은 재시도해도 같을 가능성이 높지만 모델 편차가 있어 1회는 준다.
+ */
+export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let last: unknown
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn()
+    } catch (e) {
+      last = e
+      const err = wrap(e)
+      if (err instanceof ClaudeNotConfiguredError) throw err
+      if (i === attempts - 1) break
+      const waitMs = 1000 * 2 ** i
+      logWarn('claude', `재시도 ${i + 1}/${attempts - 1} (${waitMs}ms 후): ${err.message}`)
+      await new Promise((r) => setTimeout(r, waitMs))
+    }
+  }
+  throw wrap(last)
+}
+
+/** 설정 화면의 연결 테스트 버튼용. 실제로 1회 호출해 본다. */
+export async function testConnection(): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const text = await generateText('연결 확인용입니다. "안녕하세요" 라고만 답해 주세요.', {
+      maxTokens: 256,
+      think: false,
+    })
+    return { ok: true, detail: `${claudeBackend()} / ${model()} → ${text.slice(0, 40)}` }
+  } catch (e) {
+    const err = wrap(e)
+    return { ok: false, detail: `${err.message} (status ${err.status})` }
+  }
+}

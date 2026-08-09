@@ -1,0 +1,162 @@
+-- Threads Auto 스키마
+-- 이 파일은 IF NOT EXISTS 로만 구성해 매 부팅마다 안전하게 재실행된다(멱등).
+-- 컬럼 추가 등 변경은 src/lib/db/index.ts 의 migrations 배열에 넣는다.
+
+PRAGMA foreign_keys = ON;
+
+-- 작성자 페르소나 (현재는 1개만 사용)
+CREATE TABLE IF NOT EXISTS personas (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  name                TEXT    NOT NULL,
+  age                 INTEGER,
+  job                 TEXT,
+  tone                TEXT,               -- 말투 지침
+  interests           TEXT,               -- 관심사 (콤마 구분)
+  bio                 TEXT,               -- 배경 서사
+  system_prompt_extra TEXT,               -- 프롬프트에 그대로 덧붙일 추가 지침
+  updated_at          TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- 설정 (값은 JSON 문자열)
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- 게시물 / 답글 / 스레드 이어쓰기
+CREATE TABLE IF NOT EXISTS posts (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  type                 TEXT NOT NULL CHECK (type IN ('post','reply','self_thread')),
+  status               TEXT NOT NULL CHECK (status IN ('draft','pending','approved','publishing','published','failed','rejected')),
+  text                 TEXT NOT NULL DEFAULT '',
+  media_type           TEXT NOT NULL DEFAULT 'TEXT' CHECK (media_type IN ('TEXT','IMAGE','VIDEO','CAROUSEL')),
+  topic_tag            TEXT,              -- 1~50자, '.'/'&' 불가. 게시물당 1개
+  link_attachment      TEXT,              -- media_type='TEXT' 에서만 사용 가능
+  reply_to_threads_id  TEXT,              -- 답글/이어쓰기 대상 미디어 ID
+  parent_post_id       INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 이어쓰기 원글
+  threads_container_id TEXT,              -- 컨테이너 24h 유효 → 재시도 시 재사용
+  threads_media_id     TEXT,
+  permalink            TEXT,
+  scheduled_at         TEXT,              -- ISO8601 (UTC)
+  published_at         TEXT,
+  attempt_count        INTEGER NOT NULL DEFAULT 0,
+  error                TEXT,
+  angle                TEXT,              -- 글의 결(question/daily/...). 어느 결이 잘 먹혔는지 분석용
+  generated_by         TEXT,              -- 'ai' | 'mock' | NULL(사람이 직접 씀)
+  created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_posts_status       ON posts(status);
+CREATE INDEX IF NOT EXISTS idx_posts_scheduled_at ON posts(scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
+
+-- 게시물에 첨부된 미디어 (캐러셀은 position 0..2)
+CREATE TABLE IF NOT EXISTS post_media (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id        INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL CHECK (kind IN ('image','video')),
+  local_path     TEXT NOT NULL,           -- media/inbox 원본
+  generated_path TEXT,                    -- gpt-image-2 변형 결과 (없으면 원본 게시)
+  r2_key         TEXT,
+  r2_url         TEXT,                    -- presigned URL (만료됨, 로그·디버깅용)
+  alt_text       TEXT,
+  position       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_post_media_post ON post_media(post_id);
+
+-- 내 게시물에 달린 남의 답글
+CREATE TABLE IF NOT EXISTS incoming_replies (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  threads_reply_id     TEXT NOT NULL UNIQUE,
+  root_post_id         INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+  parent_reply_id      TEXT,              -- replied_to.id — 대화 스레드 추적
+  author_username      TEXT,              -- 비공개 계정이면 NULL
+  text                 TEXT,
+  permalink            TEXT,              -- 비공개 계정이면 NULL
+  timestamp            TEXT,              -- API 상 작성 시각
+  hide_status          TEXT,              -- NOT_HUSHED|UNHUSHED|HIDDEN|COVERED|BLOCKED|RESTRICTED
+  is_reply_owned_by_me INTEGER NOT NULL DEFAULT 0,
+  is_spam              INTEGER NOT NULL DEFAULT 0,   -- 표시용. 자동 숨김은 하지 않는다
+  spam_score           REAL,
+  spam_reason          TEXT,
+  hidden_at            TEXT,              -- 수동 '숨기기' 실행 시각
+  replied_post_id      INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 우리가 단 답글
+  status               TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','drafted','responded','ignored')),
+  fetched_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_incoming_status ON incoming_replies(status);
+CREATE INDEX IF NOT EXISTS idx_incoming_root   ON incoming_replies(root_post_id);
+
+-- 키워드 검색으로 발굴한 남의 게시물 (앱 심사 승인 후에만 채워진다)
+CREATE TABLE IF NOT EXISTS keyword_candidates (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  keyword          TEXT NOT NULL,
+  threads_media_id TEXT NOT NULL UNIQUE,
+  author_username  TEXT,
+  text             TEXT,
+  permalink        TEXT,
+  score            REAL,                  -- 소통 가치 0~1
+  ai_comment       TEXT,                  -- 판단 근거
+  draft_post_id    INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+  status           TEXT NOT NULL DEFAULT 'found' CHECK (status IN ('found','drafted','responded','skipped')),
+  found_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_kw_status ON keyword_candidates(status);
+
+-- media/inbox 자산 대장
+CREATE TABLE IF NOT EXISTS media_assets (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  filename     TEXT NOT NULL,
+  path         TEXT NOT NULL UNIQUE,
+  kind         TEXT NOT NULL CHECK (kind IN ('image','video')),
+  bytes        INTEGER,
+  -- rejected: 리사이즈로 고칠 수 없는 사진(종횡비 초과 등). 배정 대상에서 제외한다.
+  status       TEXT NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','reserved','used','missing','rejected')),
+  note         TEXT,               -- rejected 이유 등 사람에게 보여 줄 메모
+  used_by_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+  -- gpt-image-2 변형 실패 횟수. 1장에 ~$0.26 이라 30분마다 도는 잡이 같은 사진을
+  -- 무한 재시도하면 하루 $12 이상이 새어 나간다. 한도를 넘으면 원본으로 게시한다.
+  variation_attempts INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  used_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_media_status ON media_assets(status);
+
+-- 계정 단위 지표 시계열
+CREATE TABLE IF NOT EXISTS metrics_snapshots (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  taken_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  followers_count INTEGER,
+  views           INTEGER,
+  likes           INTEGER,
+  replies         INTEGER,
+  reposts         INTEGER,
+  quotes          INTEGER,
+  clicks          INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_metrics_taken ON metrics_snapshots(taken_at);
+
+-- 게시물 단위 지표 시계열
+CREATE TABLE IF NOT EXISTS post_metrics (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id  INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  taken_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  views    INTEGER,
+  likes    INTEGER,
+  replies  INTEGER,
+  reposts  INTEGER,
+  quotes   INTEGER,
+  shares   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_post_metrics_post ON post_metrics(post_id, taken_at);
+
+-- 활동 로그
+CREATE TABLE IF NOT EXISTS activity_log (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  level       TEXT NOT NULL CHECK (level IN ('info','warn','error')),
+  category    TEXT NOT NULL,
+  message     TEXT NOT NULL,
+  detail_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_log_at ON activity_log(at);

@@ -1,0 +1,84 @@
+/**
+ * 설정의 기본값 + 타입 정의.
+ * DB 시딩(lib/db)과 읽기 헬퍼(lib/settings)가 모두 참조하므로 순환 의존을 피해 별도 파일로 둔다.
+ * DB에 키가 없을 때도 여기 값으로 폴백하기 때문에, 설정 키를 추가할 땐 여기만 고치면 된다.
+ */
+export type Settings = {
+  auto_publish: boolean
+  posts_per_day_min: number
+  posts_per_day_max: number
+  active_hours_start: number
+  active_hours_end: number
+  min_gap_minutes: number
+  reply_check_interval_min: number
+  /** 생성되는 글 중 질문글의 비율 (0~1). 질문글이 답글을 가장 많이 끌어온다 */
+  question_post_ratio: number
+  /** 미디어를 붙일 확률 (0~1). inbox 에 사진이 없으면 자동으로 텍스트 전용이 된다 */
+  media_post_ratio: number
+  keywords: string[]
+  keyword_search_approved: boolean
+  image_variation_prompt: string
+  image_variation_enabled: boolean
+  /** 터널 모드에서 미디어 서빙 URL 에 서명하는 비밀키. 최초 사용 시 자동 생성된다. */
+  media_signing_secret: string
+  /**
+   * daily-planner 가 마지막으로 계획을 세운 날 ('YYYY-MM-DD', Asia/Seoul).
+   * 서버를 재시작할 때마다 하루 개수를 다시 추첨하지 않기 위한 멱등 키다.
+   */
+  last_planned_date: string
+  /**
+   * reply-monitor 가 마지막으로 답글을 확인한 시각 (ISO UTC).
+   *
+   * cron 표현식은 등록 시점에 고정되는데 `reply_check_interval_min` 은 사용자가 바꿀 수
+   * 있다. 그래서 잡은 짧은 주기로 깨어나 이 값과 설정을 비교해 실제 실행 여부를 정한다.
+   */
+  last_reply_check_at: string
+  threads_access_token: string
+  threads_user_id: string
+  threads_username: string
+  token_expires_at: string
+  token_obtained_at: string
+}
+
+/**
+ * 클라이언트로 절대 넘기면 안 되는 키.
+ *
+ * 이게 필요한 이유: 서버 컴포넌트가 클라이언트 컴포넌트에 넘긴 props 는 RSC 페이로드로
+ * **HTML 안에 평문 직렬화**된다. `settings` 객체를 통째로 넘기면 페이지 소스를 열어보는
+ * 것만으로 토큰이 노출된다. 그래서 화면으로 나가는 경로는 항상 `publicSettings()` 를 거친다.
+ *
+ * - `threads_access_token`: 계정 게시 권한 그 자체
+ * - `media_signing_secret`: 미디어 서빙 URL 의 HMAC 키. 유출되면 임의 경로에 유효한
+ *   서명을 만들어 로컬 파일을 읽을 수 있다
+ */
+export const SECRET_SETTING_KEYS = ['threads_access_token', 'media_signing_secret'] as const
+
+/** 시크릿을 제외한 설정. 클라이언트 컴포넌트 props 로 쓸 수 있는 유일한 형태다. */
+export type PublicSettings = Omit<Settings, (typeof SECRET_SETTING_KEYS)[number]>
+
+export const DEFAULT_SETTINGS: Settings = {
+  auto_publish: false, // false = 승인 모드
+  posts_per_day_min: 0,
+  posts_per_day_max: 3,
+  active_hours_start: 8, // 08:00 (Asia/Seoul)
+  active_hours_end: 23, // 23:00
+  min_gap_minutes: 90, // 게시 간 최소 간격 — 연달아 올려 스팸처럼 보이는 것을 막는다
+  reply_check_interval_min: 60,
+  question_post_ratio: 0.4, // 계정 활성화 단계에서는 답글을 부르는 질문글 비중을 높게 잡는다
+  media_post_ratio: 0.6, // 사진이 있는 글이 노출에 유리하다. inbox 가 비면 자동으로 텍스트만
+
+  keywords: [],
+  keyword_search_approved: false, // keyword-scout 이 실제 응답을 보고 자동 갱신
+  image_variation_prompt:
+    '이 사진의 인물, 구도, 배경을 그대로 유지하면서 색감과 빛만 자연스럽게 다듬어 주세요. ' +
+    '인물의 얼굴, 체형, 옷차림은 절대 바꾸지 마세요. 텍스트나 워터마크를 넣지 마세요.',
+  image_variation_enabled: true,
+  media_signing_secret: '', // 비어 있으면 media-host 가 랜덤 생성해 저장한다
+  last_planned_date: '', // 비어 있으면 첫 부팅 시 오늘 계획을 세운다
+  last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다
+  threads_access_token: '',
+  threads_user_id: '',
+  threads_username: '',
+  token_expires_at: '',
+  token_obtained_at: '',
+}

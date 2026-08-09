@@ -1,0 +1,355 @@
+/**
+ * 인사이트 수집 — 계정 스냅샷 + 게시물별 지표.
+ *
+ * 왜 스냅샷을 쌓는가
+ *   Threads 인사이트 API 는 "지금까지의 누적" 만 돌려준다. 어제보다 얼마나 늘었는지는
+ *   알려주지 않는다. 그래서 6시간마다 누적값을 그대로 한 줄씩 적어 두고, 증감은 우리가
+ *   두 스냅샷의 차이로 계산한다. 이게 없으면 "이번 주에 팔로워가 몇 명 늘었나" 를 영원히
+ *   알 수 없다.
+ *
+ * 설계 결정
+ * 1. **팔로워 수를 다른 지표와 분리해 호출한다.** `followers_count` 는 `since`/`until` 을
+ *    지원하지 않고, Graph API 는 metric 하나가 거부되면 응답 전체를 에러로 준다.
+ *    팔로워는 이 대시보드의 핵심 지표라 다른 지표의 실패에 끌려 내려가면 안 된다.
+ * 2. **값이 전부 null 이면 스냅샷을 저장하지 않는다.** 빈 줄이 쌓이면 차트에 구멍이 아니라
+ *    0 으로 꺾이는 선이 생겨 추이를 잘못 읽게 된다.
+ * 3. **게시물 지표는 최근 30일만 갱신한다.** 오래된 글의 수치는 거의 고정이고, 게시물 하나당
+ *    API 호출 1회라 전체를 매번 돌면 호출 쿼터를 지표 수집에 다 쓴다.
+ */
+import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import {
+  ThreadsApiError,
+  USER_TOTAL_METRICS,
+  getMediaInsights,
+  getUserInsights,
+  type InsightMap,
+} from '@/lib/clients/threads'
+import { getDb } from '@/lib/db'
+import { isMockMode } from '@/lib/env'
+import { hasToken } from '@/lib/settings'
+import { SQL_NOW } from '@/lib/time'
+
+/** 게시물 지표를 갱신할 기간. 이보다 오래된 글의 수치는 사실상 움직이지 않는다. */
+const POST_LOOKBACK_DAYS = 30
+
+/**
+ * 게시물별 **최신** 지표 한 줄만 남기는 조인 조각.
+ *
+ * 최신 판정에 `MAX(taken_at)` 이 아니라 `MAX(id)` 를 쓰는 이유: `taken_at` 은 초 단위라
+ * "지금 수집" 을 연달아 누르면 같은 초의 행이 둘 생길 수 있고, 그러면 조인이 두 행에 모두
+ * 걸려 게시물 수와 평균이 부풀려진다. id 는 AUTOINCREMENT 라 항상 단조 증가한다.
+ */
+const LATEST_METRIC_JOIN = `
+  JOIN (SELECT post_id, MAX(id) AS mid FROM post_metrics GROUP BY post_id) last
+    ON last.post_id = p.id
+  JOIN post_metrics m ON m.id = last.mid`
+
+/** 한 사이클에 인사이트를 조회할 게시물 수 상한. 호출 쿼터를 지표 수집이 독점하지 않게. */
+const POST_LIMIT = 40
+
+export type SnapshotRow = {
+  id: number
+  taken_at: string
+  followers_count: number | null
+  views: number | null
+  likes: number | null
+  replies: number | null
+  reposts: number | null
+  quotes: number | null
+  clicks: number | null
+}
+
+export type PostMetricRow = {
+  id: number
+  post_id: number
+  taken_at: string
+  views: number | null
+  likes: number | null
+  replies: number | null
+  reposts: number | null
+  quotes: number | null
+  shares: number | null
+}
+
+export type CollectResult = {
+  /** 계정 스냅샷을 남겼는지 */
+  snapshot: boolean
+  /** 지표를 갱신한 게시물 수 */
+  postsUpdated: number
+  /** 값이 비어서 건너뛴 게시물 수 (REPOST_FACADE 등) */
+  postsSkipped: number
+  errors: string[]
+}
+
+/* ── 조회 ─────────────────────────────────────────────────── */
+
+/** 최근 스냅샷 (오래된 것 → 최신 순). 차트가 시간 순서를 그대로 쓸 수 있게 정렬해서 준다. */
+export function listSnapshots(limit = 120): SnapshotRow[] {
+  const rows = getDb()
+    .prepare('SELECT * FROM metrics_snapshots ORDER BY taken_at DESC LIMIT ?')
+    .all(limit) as SnapshotRow[]
+  return rows.reverse()
+}
+
+export function latestSnapshot(): SnapshotRow | undefined {
+  return getDb().prepare('SELECT * FROM metrics_snapshots ORDER BY taken_at DESC LIMIT 1').get() as
+    | SnapshotRow
+    | undefined
+}
+
+/**
+ * 기준 시각보다 앞선 스냅샷 중 가장 최신 것.
+ * "7일 전 대비 증감" 을 구할 때, 정확히 7일 전 스냅샷이 없어도 (수집 실패·서버 정지)
+ * 그 이전의 가장 가까운 값을 기준으로 삼아 증감을 보여 준다.
+ */
+export function snapshotBefore(iso: string): SnapshotRow | undefined {
+  return getDb()
+    .prepare('SELECT * FROM metrics_snapshots WHERE taken_at <= ? ORDER BY taken_at DESC LIMIT 1')
+    .get(iso) as SnapshotRow | undefined
+}
+
+/** 게시물별 최신 지표. post_id → 지표. */
+export function latestPostMetrics(): Map<number, PostMetricRow> {
+  const rows = getDb()
+    .prepare(
+      `SELECT pm.* FROM post_metrics pm
+        JOIN (SELECT post_id, MAX(id) AS mid FROM post_metrics GROUP BY post_id) last
+          ON last.mid = pm.id`,
+    )
+    .all() as PostMetricRow[]
+  return new Map(rows.map((r) => [r.post_id, r]))
+}
+
+/* ── 수집 ─────────────────────────────────────────────────── */
+
+function hasAnyValue(map: InsightMap): boolean {
+  return Object.values(map).some((v) => v !== null)
+}
+
+/**
+ * 계정 인사이트 스냅샷 1건.
+ *
+ * 팔로워 호출과 나머지 호출을 각각 try 로 감싸 **한쪽이 실패해도 다른 쪽은 저장한다.**
+ * 특히 `clicks` 는 링크를 한 번도 붙이지 않은 계정에서 빈 응답이 오는데, 그것 때문에
+ * 팔로워 추이가 끊기면 대시보드의 가장 중요한 선이 사라진다.
+ */
+async function collectAccountSnapshot(errors: string[]): Promise<boolean> {
+  let totals: InsightMap = {}
+  let followers: InsightMap = {}
+
+  try {
+    totals = await getUserInsights(USER_TOTAL_METRICS)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    errors.push(`계정 지표: ${msg}`)
+    if (e instanceof ThreadsApiError && (e.isAuthError || e.isRateLimited)) throw e
+  }
+
+  try {
+    followers = await getUserInsights(['followers_count'])
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    errors.push(`팔로워 수: ${msg}`)
+  }
+
+  const merged: InsightMap = { ...totals, ...followers }
+  if (!hasAnyValue(merged)) {
+    logWarn('metrics', '계정 지표가 비어 있어 스냅샷을 남기지 않았습니다')
+    return false
+  }
+
+  getDb()
+    .prepare(
+      `INSERT INTO metrics_snapshots
+         (taken_at, followers_count, views, likes, replies, reposts, quotes, clicks)
+       VALUES (${SQL_NOW}, @followers_count, @views, @likes, @replies, @reposts, @quotes, @clicks)`,
+    )
+    .run({
+      followers_count: merged.followers_count ?? null,
+      views: merged.views ?? null,
+      likes: merged.likes ?? null,
+      replies: merged.replies ?? null,
+      reposts: merged.reposts ?? null,
+      quotes: merged.quotes ?? null,
+      clicks: merged.clicks ?? null,
+    })
+  return true
+}
+
+type TargetPost = { id: number; threads_media_id: string }
+
+/** 지표를 갱신할 게시물. 이어쓰기·답글도 포함한다 — 어느 형태가 잘 먹혔는지 비교해야 한다. */
+function recentPublishedPosts(): TargetPost[] {
+  return getDb()
+    .prepare(
+      `SELECT id, threads_media_id FROM posts
+        WHERE status='published' AND threads_media_id IS NOT NULL
+          AND published_at >= datetime('now', ?)
+        ORDER BY published_at DESC
+        LIMIT ?`,
+    )
+    .all(`-${POST_LOOKBACK_DAYS} days`, POST_LIMIT) as TargetPost[]
+}
+
+/**
+ * 잡 본체. 계정 스냅샷 → 최근 게시물 지표.
+ *
+ * 토큰이 없으면 조용히 끝낸다 (목업 모드는 예외). 첫 셋업 전에는 6시간마다 에러 로그가
+ * 쌓이는 것이 정상 동작보다 더 방해가 된다.
+ */
+export async function collectMetrics(): Promise<CollectResult> {
+  const result: CollectResult = { snapshot: false, postsUpdated: 0, postsSkipped: 0, errors: [] }
+  if (!hasToken() && !isMockMode()) return result
+
+  try {
+    result.snapshot = await collectAccountSnapshot(result.errors)
+  } catch (e) {
+    // 인증 실패·쿼터 초과는 게시물 지표도 똑같이 실패한다 → 호출을 더 낭비하지 않는다
+    const msg = e instanceof Error ? e.message : String(e)
+    logError('metrics', `지표 수집 중단: ${msg}`)
+    result.errors.push(msg)
+    return result
+  }
+
+  const posts = recentPublishedPosts()
+  const insert = getDb().prepare(
+    `INSERT INTO post_metrics (post_id, taken_at, views, likes, replies, reposts, quotes, shares)
+     VALUES (@post_id, ${SQL_NOW}, @views, @likes, @replies, @reposts, @quotes, @shares)`,
+  )
+
+  for (const post of posts) {
+    let insights: InsightMap
+    try {
+      insights = await getMediaInsights(post.threads_media_id)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      result.errors.push(`#${post.id}: ${msg}`)
+      // 토큰이 죽었거나 쿼터를 넘겼으면 나머지 게시물도 전부 실패한다 → 즉시 중단
+      if (e instanceof ThreadsApiError && (e.isAuthError || e.isRateLimited)) break
+      continue
+    }
+
+    // REPOST_FACADE 게시물은 빈 배열이 온다 → 0 으로 저장하면 성과가 0 인 글로 오해된다
+    if (!hasAnyValue(insights)) {
+      result.postsSkipped++
+      continue
+    }
+
+    insert.run({
+      post_id: post.id,
+      views: insights.views ?? null,
+      likes: insights.likes ?? null,
+      replies: insights.replies ?? null,
+      reposts: insights.reposts ?? null,
+      quotes: insights.quotes ?? null,
+      shares: insights.shares ?? null,
+    })
+    result.postsUpdated++
+  }
+
+  const summary = `지표 수집 완료 — 게시물 ${result.postsUpdated}건${
+    result.postsSkipped > 0 ? `, 값 없음 ${result.postsSkipped}건` : ''
+  }`
+  if (result.errors.length > 0) {
+    logWarn('metrics', `${summary} (실패 ${result.errors.length}건)`, {
+      errors: result.errors.slice(0, 5),
+    })
+  } else {
+    logInfo('metrics', summary)
+  }
+  return result
+}
+
+/* ── 분석 집계 ─────────────────────────────────────────────── */
+
+/**
+ * 두 스냅샷의 차이. 누적값끼리 빼서 "이 기간에 늘어난 양" 을 만든다.
+ * 기준 스냅샷이 없거나 어느 한쪽 값이 null 이면 null — 0 과 구분해야 한다
+ * ("변화 없음" 과 "알 수 없음" 은 다른 정보다).
+ */
+export function diff(a: number | null | undefined, b: number | null | undefined): number | null {
+  if (typeof a !== 'number' || typeof b !== 'number') return null
+  return a - b
+}
+
+export type AnglePerformance = {
+  angle: string
+  posts: number
+  avgViews: number | null
+  avgLikes: number | null
+  avgReplies: number | null
+}
+
+/**
+ * 글의 결(angle)별 평균 성과.
+ *
+ * 이 화면의 목적은 순위 자체가 아니라 **"다음에 어떤 결로 쓸지" 를 정하는 것**이다.
+ * 그래서 게시물별 최신 지표만 쓰고(시계열 평균이 아니라), 표본이 적은 결도 숨기지 않고
+ * 게시물 수를 함께 보여 준다 — 1건짜리 평균을 신뢰하지 않도록.
+ */
+export function anglePerformance(): AnglePerformance[] {
+  return getDb()
+    .prepare(
+      `SELECT p.angle AS angle,
+              COUNT(*) AS posts,
+              AVG(m.views)   AS avgViews,
+              AVG(m.likes)   AS avgLikes,
+              AVG(m.replies) AS avgReplies
+         FROM posts p
+         ${LATEST_METRIC_JOIN}
+        WHERE p.angle IS NOT NULL AND p.status='published'
+        GROUP BY p.angle
+        ORDER BY avgViews DESC`,
+    )
+    .all() as AnglePerformance[]
+}
+
+export type PostPerformance = {
+  id: number
+  text: string
+  angle: string | null
+  media_type: string
+  permalink: string | null
+  published_at: string | null
+  views: number | null
+  likes: number | null
+  replies: number | null
+}
+
+/** 성과 상위 게시물. 조회수 기준 — 노출이 팔로워 증가의 선행 지표다. */
+export function topPosts(limit = 10): PostPerformance[] {
+  return getDb()
+    .prepare(
+      `SELECT p.id, p.text, p.angle, p.media_type, p.permalink, p.published_at,
+              m.views, m.likes, m.replies
+         FROM posts p
+         ${LATEST_METRIC_JOIN}
+        WHERE p.status='published'
+        ORDER BY COALESCE(m.views, -1) DESC, p.published_at DESC
+        LIMIT ?`,
+    )
+    .all(limit) as PostPerformance[]
+}
+
+export type HourPerformance = { hour: number; posts: number; avgViews: number | null }
+
+/**
+ * 게시 시각대별 평균 조회수 (Asia/Seoul).
+ *
+ * `published_at` 은 UTC 로 저장돼 있어 SQL 에서 +9시간 해서 시(hour)를 뽑는다.
+ * 자동 게시 시각을 사람이 조정할 근거로 쓰는 값이라, 표본 수(posts)를 반드시 함께 준다.
+ */
+export function hourPerformance(): HourPerformance[] {
+  return getDb()
+    .prepare(
+      `SELECT CAST(strftime('%H', p.published_at, '+9 hours') AS INTEGER) AS hour,
+              COUNT(*) AS posts,
+              AVG(m.views) AS avgViews
+         FROM posts p
+         ${LATEST_METRIC_JOIN}
+        WHERE p.status='published' AND p.published_at IS NOT NULL
+        GROUP BY hour
+        ORDER BY hour`,
+    )
+    .all() as HourPerformance[]
+}

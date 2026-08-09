@@ -1,0 +1,112 @@
+'use server'
+
+/**
+ * 답글 관리 Server Action.
+ *
+ * ⚠️ `draftNow` 와 `checkNow` 는 **수십 초 걸린다** (Claude 호출 + 게시물 수만큼 API 조회).
+ * 버튼 쪽에서 진행 표시를 반드시 해야 사용자가 두 번 누르지 않는다.
+ *
+ * 서비스 모듈은 액션 안에서 동적 import 한다 — reply-monitor 는 content-generator →
+ * sharp 까지 끌고 오므로, 답글 화면을 그냥 열기만 하는 요청이 그 비용을 물면 안 된다.
+ */
+import { revalidatePath } from 'next/cache'
+import { isClaudeConfigured } from '@/lib/clients/claude'
+import { isMockMode } from '@/lib/env'
+import { hasToken } from '@/lib/settings'
+
+export type ActionResult = { ok: boolean; message: string }
+
+function revalidateAll() {
+  revalidatePath('/replies')
+  revalidatePath('/queue')
+  revalidatePath('/')
+}
+
+/**
+ * '지금 확인' — 잡의 주기를 기다리지 않고 답글을 수집한다.
+ *
+ * 잡과 달리 `last_reply_check_at` 을 건드리지 않는다. 사람이 눌러 본 것 때문에 다음
+ * 자동 확인이 한 주기 밀리면 오히려 답글 대응이 늦어진다.
+ */
+export async function checkNow(): Promise<ActionResult> {
+  if (!hasToken() && !isMockMode()) {
+    return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }
+  }
+
+  const { fetchNewReplies } = await import('@/lib/services/reply-monitor')
+  const r = await fetchNewReplies()
+  revalidateAll()
+
+  if (r.postsChecked === 0 && r.errors.length === 0) {
+    return {
+      ok: true,
+      message: '최근 7일 안에 게시된 글이 없어 확인할 대상이 없습니다.',
+    }
+  }
+  const failed = r.errors.length ? ` (${r.errors.length}건 조회 실패: ${r.errors[0]})` : ''
+  if (r.added === 0) {
+    return {
+      ok: r.errors.length === 0,
+      message: `게시물 ${r.postsChecked}개를 확인했습니다. 새 답글이 없습니다.${failed}`,
+    }
+  }
+  const spam = r.spam ? ` 스팸 의심 ${r.spam}개를 표시했습니다.` : ''
+  return {
+    ok: r.errors.length === 0,
+    message: `새 답글 ${r.added}개를 수집했습니다.${spam}${failed}`,
+  }
+}
+
+/** 답글 하나에 되질문형 초안을 만든다 (30~60초). */
+export async function draftNow(replyId: number): Promise<ActionResult> {
+  if (!isClaudeConfigured()) {
+    return { ok: false, message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
+  }
+  const { draftReplyFor } = await import('@/lib/services/reply-monitor')
+  const r = await draftReplyFor(replyId)
+  revalidateAll()
+
+  if (!r.ok) return { ok: false, message: r.error }
+  return {
+    ok: true,
+    message: r.mocked
+      ? `목업 초안을 만들었습니다 (#${r.postId}). 그대로 보내지 말고 고쳐 주세요.`
+      : `답글 초안을 만들었습니다. 승인 큐에서 확인하세요. (#${r.postId})`,
+  }
+}
+
+/** 숨기기/해제 — 사람이 눌러야만 실행된다 (자동 숨김은 어디에도 없다). */
+export async function toggleHide(replyId: number, hide: boolean): Promise<ActionResult> {
+  if (!hasToken() && !isMockMode()) {
+    return { ok: false, message: '토큰이 없어 숨기기를 실행할 수 없습니다.' }
+  }
+  const { hideReply } = await import('@/lib/services/reply-monitor')
+  const r = await hideReply(replyId, hide)
+  revalidatePath('/replies')
+  return r
+}
+
+export async function ignore(replyId: number): Promise<ActionResult> {
+  const { ignoreReply } = await import('@/lib/services/reply-monitor')
+  const r = ignoreReply(replyId)
+  revalidateAll()
+  return r
+}
+
+export async function reset(replyId: number): Promise<ActionResult> {
+  const { resetReply } = await import('@/lib/services/reply-monitor')
+  const r = resetReply(replyId)
+  revalidateAll()
+  return r
+}
+
+/**
+ * 스팸 표시를 사람이 뒤집는다.
+ * 판정이 틀렸을 때 되돌리지 못하면 그 답글은 자동 초안 대상에서 영구히 빠진다.
+ */
+export async function setSpam(replyId: number, isSpam: boolean): Promise<ActionResult> {
+  const { markSpam } = await import('@/lib/services/reply-monitor')
+  const r = markSpam(replyId, isSpam)
+  revalidateAll()
+  return r
+}

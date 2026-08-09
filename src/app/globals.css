@@ -1,26 +1,199 @@
-@import "tailwindcss";
+@import 'tailwindcss';
+
+/* ─────────────────────────────────────────────────────────────
+   design-system/threads-auto/MASTER.md 의 토큰을 옮긴 것.
+   컴포넌트에서는 raw hex 를 쓰지 않고 항상 토큰을 경유한다.
+   - Tailwind 유틸리티: bg-card / text-muted-foreground / border-border ...
+   - raw CSS 필요 시: var(--c-primary), var(--status-published) ...
+   (@theme inline 에서 자기 참조가 되면 순환이 되므로 raw 는 --c-* 로 둔다)
+   ───────────────────────────────────────────────────────────── */
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Light (기본) — Calendar & Scheduling 팔레트 */
+  --c-primary: #2563eb;
+  --c-on-primary: #ffffff;
+  --c-secondary: #3b82f6;
+  --c-accent: #059669;
+  --c-on-accent: #ffffff;
+  --c-background: #f8fafc;
+  --c-foreground: #0f172a;
+  --c-card: #ffffff;
+  --c-card-foreground: #0f172a;
+  --c-muted: #f1f5fd;
+  --c-muted-foreground: #64748b;
+  --c-border: #e4ecfc;
+  --c-destructive: #dc2626;
+  --c-on-destructive: #ffffff;
+  --c-ring: #2563eb;
+
+  /* 상태 색 — 색만으로 구분하지 않고 항상 아이콘 + 한글 라벨 동반 */
+  --status-draft: #64748b;
+  --status-pending: #b45309;
+  --status-approved: #1d4ed8;
+  --status-publishing: #1d4ed8;
+  --status-published: #15803d;
+  --status-failed: #dc2626;
+  --status-rejected: #64748b;
+
+  /* 차트 */
+  --chart-1: #2563eb;
+  --chart-2: #059669;
+  --chart-3: #b45309;
+  --chart-4: #7c3aed;
+
+  /* 스페이싱 — Density 8/10 */
+  --space-xs: 2px;
+  --space-sm: 4px;
+  --space-md: 8px;
+  --space-lg: 12px;
+  --space-xl: 16px;
+  --space-2xl: 24px;
+  --space-3xl: 32px;
+
+  /* 레이아웃 상수 */
+  --sidebar-width: 240px;
+  --header-height: 56px;
+  --table-row-height: 36px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 4px 6px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 10px 15px rgba(15, 23, 42, 0.1);
+}
+
+.dark {
+  --c-primary: #60a5fa;
+  --c-on-primary: #0f172a;
+  --c-secondary: #3b82f6;
+  --c-accent: #34d399;
+  --c-on-accent: #052e1b;
+  --c-background: #0b1120;
+  --c-foreground: #e2e8f0;
+  --c-card: #131c2e;
+  --c-card-foreground: #e2e8f0;
+  --c-muted: #1b2438;
+  --c-muted-foreground: #94a3b8;
+  --c-border: #26314a;
+  --c-destructive: #f87171;
+  --c-on-destructive: #1a0505;
+  --c-ring: #60a5fa;
+
+  --status-draft: #94a3b8;
+  --status-pending: #fbbf24;
+  --status-approved: #60a5fa;
+  --status-publishing: #60a5fa;
+  --status-published: #4ade80;
+  --status-failed: #f87171;
+  --status-rejected: #94a3b8;
+
+  --chart-1: #60a5fa;
+  --chart-2: #34d399;
+  --chart-3: #fbbf24;
+  --chart-4: #a78bfa;
+
+  /* 다크에서는 그림자 대신 border 로 위계를 만든다 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.45);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-primary: var(--c-primary);
+  --color-on-primary: var(--c-on-primary);
+  --color-secondary: var(--c-secondary);
+  --color-accent: var(--c-accent);
+  --color-on-accent: var(--c-on-accent);
+  --color-background: var(--c-background);
+  --color-foreground: var(--c-foreground);
+  --color-card: var(--c-card);
+  --color-card-foreground: var(--c-card-foreground);
+  --color-muted: var(--c-muted);
+  --color-muted-foreground: var(--c-muted-foreground);
+  --color-border: var(--c-border);
+  --color-destructive: var(--c-destructive);
+  --color-on-destructive: var(--c-on-destructive);
+  --color-ring: var(--c-ring);
+
+  --color-draft: var(--status-draft);
+  --color-pending: var(--status-pending);
+  --color-approved: var(--status-approved);
+  --color-publishing: var(--status-publishing);
+  --color-published: var(--status-published);
+  --color-failed: var(--status-failed);
+  --color-rejected: var(--status-rejected);
+
+  --font-sans: var(--font-fira-sans), system-ui, sans-serif;
+  --font-mono: var(--font-fira-code), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    background: var(--c-background);
+    color: var(--c-foreground);
+    font-family: var(--font-fira-sans), system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 지표 숫자 자리수 흔들림 방지 */
+  .tnum,
+  table td,
+  table th {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 포커스 링은 절대 제거하지 않는다 */
+  :focus-visible {
+    outline: 2px solid var(--c-ring);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--c-border);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* Motion 3/10 — subtle. transform/opacity 만 애니메이션한다 */
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-in {
+  animation: fade-in-up 280ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

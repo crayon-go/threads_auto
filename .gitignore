@@ -32,6 +32,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# 값이 빈 템플릿이라 커밋해야 한다. 위의 .env* 가 삼키므로 예외 처리.
+!.env.example
 
 # vercel
 .vercel
@@ -39,3 +41,21 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# threads_auto
+/data/*.db
+/data/*.db-journal
+/data/*.db-wal
+/data/*.db-shm
+# 런타임 로그. pm2·launchd 출력에는 API 응답 원문이 섞여 들어올 수 있어 절대 커밋하지 않는다.
+# (README 4절이 launchd 로그를 data/ 에 쓰도록 안내한다)
+/data/*.log
+*.log
+/media/inbox/*
+/media/used/*
+/media/generated/*
+!/media/*/.gitkeep
+/certificates
+.playwright-mcp/
+# 브라우저 검증용 스크린샷이 루트에 떨어진다
+/*.png

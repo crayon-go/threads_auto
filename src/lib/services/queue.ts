@@ -1,0 +1,111 @@
+import { getDb } from '@/lib/db'
+import type { MediaType, PostStatus, PostType } from '@/lib/status'
+
+export type PostRow = {
+  id: number
+  type: PostType
+  status: PostStatus
+  text: string
+  media_type: MediaType
+  topic_tag: string | null
+  link_attachment: string | null
+  reply_to_threads_id: string | null
+  parent_post_id: number | null
+  threads_container_id: string | null
+  threads_media_id: string | null
+  permalink: string | null
+  scheduled_at: string | null
+  published_at: string | null
+  attempt_count: number
+  error: string | null
+  /** 글의 결 — content-generator 의 ANGLES 키. 사람이 직접 쓴 글은 null */
+  angle: string | null
+  /** 'ai' | 'mock' | null(사람이 직접 씀). 목업 글이 실수로 게시되지 않게 UI 가 본다 */
+  generated_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type PostMediaRow = {
+  id: number
+  post_id: number
+  kind: 'image' | 'video'
+  local_path: string
+  generated_path: string | null
+  r2_key: string | null
+  r2_url: string | null
+  alt_text: string | null
+  position: number
+}
+
+export function getPendingCount(): number {
+  try {
+    const row = getDb()
+      .prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'pending'")
+      .get() as { c: number }
+    return row.c
+  } catch {
+    // DB 초기화 전(최초 부팅)에도 레이아웃 렌더가 죽지 않게 한다
+    return 0
+  }
+}
+
+export function countByStatus(): Record<PostStatus, number> {
+  const rows = getDb()
+    .prepare('SELECT status, COUNT(*) AS c FROM posts GROUP BY status')
+    .all() as { status: PostStatus; c: number }[]
+  const out = {
+    draft: 0,
+    pending: 0,
+    approved: 0,
+    publishing: 0,
+    published: 0,
+    failed: 0,
+    rejected: 0,
+  } as Record<PostStatus, number>
+  for (const r of rows) out[r.status] = r.c
+  return out
+}
+
+export function listPosts(opts: { status?: PostStatus[]; limit?: number } = {}): PostRow[] {
+  const { status, limit = 100 } = opts
+  const db = getDb()
+  if (status?.length) {
+    const marks = status.map(() => '?').join(',')
+    return db
+      .prepare(
+        `SELECT * FROM posts WHERE status IN (${marks}) ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT ?`,
+      )
+      .all(...status, limit) as PostRow[]
+  }
+  return db
+    .prepare('SELECT * FROM posts ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT ?')
+    .all(limit) as PostRow[]
+}
+
+export function getPost(id: number): PostRow | undefined {
+  return getDb().prepare('SELECT * FROM posts WHERE id = ?').get(id) as PostRow | undefined
+}
+
+export function getPostMedia(postId: number): PostMediaRow[] {
+  return getDb()
+    .prepare('SELECT * FROM post_media WHERE post_id = ? ORDER BY position')
+    .all(postId) as PostMediaRow[]
+}
+
+/**
+ * 오늘(Asia/Seoul)의 게시 타임라인 — 홈 화면용.
+ *
+ * 예약 슬롯만 보면 수동으로 바로 올린 글이 화면에서 사라지므로,
+ * 오늘 예약된 것과 오늘 실제로 게시된 것을 합쳐서 시간순으로 돌려준다.
+ */
+export function todaysSchedule(dayStartIso: string, dayEndIso: string): PostRow[] {
+  return getDb()
+    .prepare(
+      `SELECT * FROM posts
+        WHERE (scheduled_at  >= @start AND scheduled_at  < @end)
+           OR (published_at  >= @start AND published_at  < @end)
+        ORDER BY COALESCE(published_at, scheduled_at)`,
+    )
+    .all({ start: dayStartIso, end: dayEndIso }) as PostRow[]
+}

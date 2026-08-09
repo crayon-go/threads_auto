@@ -1,0 +1,136 @@
+import fs from 'node:fs/promises'
+import { Images, Upload } from 'lucide-react'
+import { Alert, Card, CardTitle, EmptyState, PageHeader, Stat } from '@/components/ui'
+import { isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { mediaPreviewUrl } from '@/lib/clients/media-host'
+import { formatBytes } from '@/lib/media/spec'
+import {
+  MAX_VARIATION_ATTEMPTS,
+  listAssets,
+  variationPath,
+} from '@/lib/services/media-manager'
+import { getSettings } from '@/lib/settings'
+import { timeAgo } from '@/lib/time'
+import { AssetCard, type AssetView } from './asset-card'
+import { UploadForm } from './upload-form'
+
+export const dynamic = 'force-dynamic'
+
+export default async function MediaPage() {
+  const assets = listAssets()
+  const settings = getSettings()
+  const azureReady = isAzureImageConfigured()
+
+  const views: AssetView[] = await Promise.all(
+    assets.map(async (a) => {
+      // 파일이 실제로 있는지 확인한다 — 없으면 깨진 <img> 대신 안내를 보여 준다
+      const exists = await fs
+        .access(a.path)
+        .then(() => true)
+        .catch(() => false)
+      const gen = a.kind === 'image' ? await variationPath(a.path) : null
+      return {
+        id: a.id,
+        filename: a.filename,
+        kind: a.kind,
+        status: exists ? a.status : 'missing',
+        size: a.bytes ? formatBytes(a.bytes) : '—',
+        when: timeAgo(a.used_at ?? a.created_at),
+        note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
+        previewUrl: exists ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined) : null,
+        fullUrl: exists ? mediaPreviewUrl(a.path) : null,
+        variationUrl: gen ? mediaPreviewUrl(gen, 900) : null,
+        // 변형을 한도까지 실패한 사진 — 잡이 더 이상 집지 않으므로 원본으로 게시된다.
+        // 오류가 아니라 "이 사진은 원본으로 간다" 는 상태라서 note 와 색을 구분해야 한다.
+        variationGaveUp:
+          a.kind === 'image' && !gen && a.variation_attempts >= MAX_VARIATION_ATTEMPTS,
+        usedByPostId: a.used_by_post_id,
+      }
+    }),
+  )
+
+  const inbox = views.filter((v) => v.status === 'inbox')
+  const reserved = views.filter((v) => v.status === 'reserved')
+  const used = views.filter((v) => v.status === 'used')
+  const blocked = views.filter((v) => v.status === 'rejected' || v.status === 'missing')
+  const varied = views.filter((v) => v.variationUrl).length
+
+  return (
+    <>
+      <PageHeader
+        title="미디어"
+        description="사진·비디오를 관리합니다. 사진은 1회 게시 후 media/used 로 아카이브됩니다."
+      />
+
+      <div className="flex flex-col gap-3">
+        <section className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          <Stat
+            label="사용 가능"
+            value={inbox.length}
+            sub={reserved.length ? `게시 예정 ${reserved.length}개` : undefined}
+          />
+          <Stat label="사용 완료" value={used.length} />
+          <Stat label="변형 준비됨" value={varied} tone={varied > 0 ? 'accent' : 'default'} />
+          <Stat
+            label="게시 불가"
+            value={blocked.length}
+            tone={blocked.length > 0 ? 'danger' : 'default'}
+            sub={blocked.length ? '아래 목록에서 사유를 확인하세요' : undefined}
+          />
+        </section>
+
+        {blocked.length > 0 ? (
+          <Alert tone="warn" title={`게시할 수 없는 파일이 ${blocked.length}개 있습니다`}>
+            {blocked[0].note ?? '사유를 확인할 수 없습니다.'}
+            {blocked.length > 1 ? ` (외 ${blocked.length - 1}개)` : ''} — 파일을 고친 뒤 각 카드의
+            &lsquo;다시 검사&rsquo; 를 누르세요.
+          </Alert>
+        ) : null}
+
+        <Card as="section">
+          <CardTitle icon={Upload}>파일 추가</CardTitle>
+          <UploadForm />
+        </Card>
+
+        {!azureReady ? (
+          <Alert tone="warn" title="이미지 변형이 비활성 상태입니다">
+            <code className="font-mono">AZURE_OPENAI_API_KEY</code> 가 없어 사진이 원본 그대로
+            게시됩니다.
+          </Alert>
+        ) : !settings.image_variation_enabled ? (
+          <Alert tone="info" title="이미지 변형이 설정에서 꺼져 있습니다">
+            사진은 원본 그대로 게시됩니다. 설정 화면에서 다시 켤 수 있습니다.
+          </Alert>
+        ) : (
+          <Alert tone="info" title="변형은 미리 만들어 둡니다">
+            gpt-image-2 편집은 1장에 약 2분, 약 $0.26 이 듭니다. 그래서 게시 시점에 만들지 않고 잡이
+            미리 준비하며, 준비되지 않은 사진은 원본으로 게시됩니다.
+          </Alert>
+        )}
+
+        <Card as="section">
+          <CardTitle
+            icon={Images}
+            action={<span className="text-xs text-muted-foreground">{views.length}개</span>}
+          >
+            미디어 라이브러리
+          </CardTitle>
+          {views.length === 0 ? (
+            <EmptyState
+              icon={Images}
+              title="등록된 미디어가 없습니다"
+              description="위에서 파일을 업로드하거나, Finder 로 media/inbox 폴더에 넣고 'inbox 다시 스캔' 을 누르세요."
+            />
+          ) : (
+            <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+              {views.map((v, i) => (
+                // 첫 줄(최대 5장)만 priority — 그 아래는 lazy 로 둔다
+                <AssetCard key={v.id} asset={v} priority={i < 5} />
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+    </>
+  )
+}

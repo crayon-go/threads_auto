@@ -1,0 +1,31 @@
+import { getDb } from '@/lib/db'
+import { logInfo } from '@/lib/activity-log'
+import { isSchedulerEnabled } from '@/lib/env'
+
+declare global {
+  var __threadsAutoBooted: boolean | undefined
+}
+
+/**
+ * 부팅 시 1회: DB 마이그레이션 → (설정 시) 스케줄러 등록.
+ * HMR 로 이 모듈이 다시 평가될 수 있으므로 globalThis 플래그로 막는다.
+ */
+if (!globalThis.__threadsAutoBooted) {
+  globalThis.__threadsAutoBooted = true
+
+  try {
+    getDb() // 스키마 적용 + 기본 설정 시딩 (멱등)
+    logInfo('boot', 'DB 준비 완료')
+  } catch (err) {
+    console.error('[boot] DB 초기화 실패', err)
+  }
+
+  if (isSchedulerEnabled()) {
+    // 잡 등록 + 부팅 직후 따라잡기(그날 계획, publishing 갇힌 글 정리)
+    import('@/lib/scheduler')
+      .then((m) => m.startScheduler())
+      .catch((err) => console.error('[boot] 스케줄러 시작 실패', err))
+  } else {
+    logInfo('boot', '스케줄러 비활성 (ENABLE_SCHEDULER=1 이면 실행)')
+  }
+}

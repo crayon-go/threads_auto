@@ -1,0 +1,363 @@
+import {
+  ArrowUpRight,
+  BarChart3,
+  Clock,
+  LineChart as LineChartIcon,
+  MousePointerClick,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react'
+import {
+  Alert,
+  Badge,
+  Card,
+  CardTitle,
+  EmptyState,
+  PageHeader,
+  Stat,
+  Table,
+  Td,
+  Th,
+} from '@/components/ui'
+import { isMockMode } from '@/lib/env'
+import { ANGLES } from '@/lib/services/content-generator'
+import {
+  anglePerformance,
+  diff,
+  hourPerformance,
+  latestSnapshot,
+  listSnapshots,
+  snapshotBefore,
+  topPosts,
+} from '@/lib/services/metrics-collector'
+import { hasToken } from '@/lib/settings'
+import { TZ, formatSeoul, parseDbTime, timeAgo, toIso } from '@/lib/time'
+import { CompareChart, TrendChart, type ChartRow } from './charts'
+import { CollectButton } from './collect-button'
+
+export const dynamic = 'force-dynamic'
+
+/** 차트를 그릴 최소 점 개수. 이보다 적으면 선이 아니라 수치를 보여 주는 게 정직하다. */
+const MIN_POINTS = 4
+
+/** 숫자 셀 공통 클래스 — 자릿수가 흔들리지 않게 tabular-nums 를 쓴다. */
+const NUM_CELL = 'tnum font-mono'
+
+/** X축 라벨. 연도를 빼고 '8/7 21시' 형태로 줄여 눈금이 겹치지 않게 한다. */
+function axisLabel(iso: string): string {
+  const d = parseDbTime(iso)
+  if (!d) return '-'
+  return new Intl.DateTimeFormat('ko-KR', {
+    timeZone: TZ,
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    hour12: false,
+  }).format(d)
+}
+
+/** 지난주 대비 증감 문구. 기준 스냅샷이 없으면 아무 말도 하지 않는다 (0으로 단정하지 않음). */
+function delta(now: number | null, before: number | null): string | undefined {
+  const d = diff(now, before)
+  if (d === null) return undefined
+  if (d === 0) return '지난주와 같음'
+  return `지난주 대비 ${d > 0 ? '+' : ''}${d.toLocaleString('ko-KR')}`
+}
+
+function num(v: number | null | undefined): string {
+  return typeof v === 'number' ? v.toLocaleString('ko-KR') : '—'
+}
+
+function round(v: number | null | undefined): string {
+  return typeof v === 'number' ? Math.round(v).toLocaleString('ko-KR') : '—'
+}
+
+function angleLabel(angle: string | null): string {
+  if (!angle) return '직접 작성'
+  return ANGLES[angle as keyof typeof ANGLES]?.label ?? angle
+}
+
+export default function AnalyticsPage() {
+  const snapshots = listSnapshots()
+  const latest = latestSnapshot()
+  const canCallApi = hasToken() || isMockMode()
+
+  // 7일 전 기준값. 정확히 그 시점의 스냅샷이 없으면(수집 실패·서버 정지) 그 이전 가장
+  // 가까운 값을 기준으로 삼는다 — 증감을 아예 못 보여 주는 것보다 낫다.
+  const weekAgo = snapshotBefore(toIso(new Date(Date.now() - 7 * 86_400_000)))
+
+  const trend: ChartRow[] = snapshots.map((s) => ({
+    label: axisLabel(s.taken_at),
+    followers: s.followers_count,
+    views: s.views,
+    likes: s.likes,
+    replies: s.replies,
+  }))
+
+  const angles = anglePerformance()
+  const top = topPosts(8)
+  const hours = hourPerformance()
+
+  // 평균 이상인 시간대만 진하게 칠한다 — 막대가 전부 같은 색이면 어디가 좋은지 안 보인다
+  const hourAvg = hours.length
+    ? hours.reduce((a, h) => a + (h.avgViews ?? 0), 0) / hours.length
+    : 0
+  const hourRows: ChartRow[] = hours
+    .filter((h) => h.avgViews !== null)
+    .map((h) => ({
+      label: `${String(h.hour).padStart(2, '0')}시`,
+      views: Math.round(h.avgViews!),
+      good: (h.avgViews ?? 0) >= hourAvg ? 1 : 0,
+    }))
+
+  const topRows: ChartRow[] = top
+    .filter((p) => p.views !== null)
+    .map((p) => ({ label: `#${p.id}`, views: p.views }))
+
+  return (
+    <>
+      <PageHeader
+        title="분석"
+        description="팔로워·조회수 추이와 어떤 글이 잘 먹혔는지 확인합니다."
+        action={<CollectButton canCallApi={canCallApi} />}
+      />
+
+      <div className="flex flex-col gap-3">
+        {!canCallApi ? (
+          <Alert tone="warn" title="토큰이 없어 지표를 수집할 수 없습니다">
+            설정 화면에서 Threads 액세스 토큰을 등록하면 6시간마다 자동으로 스냅샷을 남깁니다.
+          </Alert>
+        ) : null}
+
+        {/* ── 요약 ── */}
+        <section className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          <Stat
+            label="팔로워"
+            value={num(latest?.followers_count)}
+            sub={delta(latest?.followers_count ?? null, weekAgo?.followers_count ?? null)}
+            tone="accent"
+          />
+          <Stat
+            label="누적 조회수"
+            value={num(latest?.views)}
+            sub={delta(latest?.views ?? null, weekAgo?.views ?? null)}
+          />
+          <Stat
+            label="누적 좋아요"
+            value={num(latest?.likes)}
+            sub={delta(latest?.likes ?? null, weekAgo?.likes ?? null)}
+          />
+          <Stat label="링크 클릭" value={num(latest?.clicks)} sub="쿠팡파트너스 링크 성과 지표" />
+        </section>
+
+        {latest ? (
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <Clock size={13} aria-hidden />
+            마지막 수집 {timeAgo(latest.taken_at)} ({formatSeoul(latest.taken_at)})
+            <span aria-hidden>·</span>
+            스냅샷 {snapshots.length}건
+          </p>
+        ) : null}
+
+        {/* ── 추이 ── */}
+        <Card as="section">
+          <CardTitle icon={TrendingUp}>지표 추이</CardTitle>
+          {trend.length < MIN_POINTS ? (
+            <EmptyState
+              icon={LineChartIcon}
+              title="차트를 그리기에 데이터가 부족합니다"
+              description={
+                trend.length === 0
+                  ? '지표 수집 잡이 6시간마다 스냅샷을 남깁니다. 지금 보고 싶으면 "지금 수집"을 누르세요.'
+                  : `현재 스냅샷 ${trend.length}건. ${MIN_POINTS}건 이상 모이면 추이 차트를 표시합니다 (자동 수집만으로는 약 ${
+                      (MIN_POINTS - trend.length) * 6
+                    }시간 후).`
+              }
+            />
+          ) : (
+            <div className="flex flex-col gap-4">
+              <div>
+                <p className="mb-1 text-xs font-semibold text-muted-foreground">팔로워</p>
+                <TrendChart
+                  data={trend}
+                  unit="명"
+                  series={[{ key: 'followers', name: '팔로워', color: 1 }]}
+                />
+              </div>
+              <div>
+                <p className="mb-1 text-xs font-semibold text-muted-foreground">누적 반응</p>
+                <TrendChart
+                  data={trend}
+                  unit="건"
+                  series={[
+                    { key: 'views', name: '조회수', color: 2 },
+                    { key: 'likes', name: '좋아요', color: 3, dash: '6 3' },
+                    { key: 'replies', name: '답글', color: 4, dash: '2 3' },
+                  ]}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                선이 끊긴 구간은 수집이 실패한 시점입니다 (0이 아니라 값이 없다는 뜻입니다).
+                조회수는 좋아요·답글보다 값이 훨씬 커서 아래쪽 두 선이 낮게 눌려 보일 수 있습니다.
+              </p>
+            </div>
+          )}
+        </Card>
+
+        {/* ── 글의 결별 성과 ── */}
+        <Card as="section">
+          <CardTitle icon={Sparkles} action={<Badge tone="neutral">다음 글의 방향 결정용</Badge>}>
+            글의 결별 성과
+          </CardTitle>
+          {angles.length === 0 ? (
+            <EmptyState
+              icon={Sparkles}
+              title="아직 비교할 글이 없습니다"
+              description="AI가 만든 글이 게시되고 지표가 수집되면 어떤 결이 잘 먹혔는지 여기서 비교합니다."
+            />
+          ) : (
+            <>
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>결</Th>
+                    <Th align="right">글 수</Th>
+                    <Th align="right">평균 조회수</Th>
+                    <Th align="right">평균 좋아요</Th>
+                    <Th align="right">평균 답글</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {angles.map((a) => (
+                    <tr key={a.angle}>
+                      <Td>{angleLabel(a.angle)}</Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {a.posts}
+                      </Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {round(a.avgViews)}
+                      </Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {round(a.avgLikes)}
+                      </Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {round(a.avgReplies)}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+              <p className="mt-2 text-xs text-muted-foreground">
+                글 수가 2~3건인 결의 평균은 아직 우연일 수 있습니다. 10건쯤 모인 뒤에 판단하세요.
+              </p>
+            </>
+          )}
+        </Card>
+
+        {/* ── 게시물 성과 ── */}
+        <Card as="section">
+          <CardTitle icon={BarChart3}>게시물 성과</CardTitle>
+          {top.length === 0 ? (
+            <EmptyState
+              icon={BarChart3}
+              title="수집된 게시물 지표가 없습니다"
+              description="게시된 글이 있으면 6시간마다 조회수·좋아요·답글 수를 기록합니다."
+            />
+          ) : (
+            <>
+              {topRows.length >= MIN_POINTS ? (
+                <div className="mb-3">
+                  <CompareChart data={topRows} valueKey="views" name="조회수" unit="회" color={2} />
+                </div>
+              ) : null}
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>글</Th>
+                    <Th className="hidden md:table-cell">결</Th>
+                    <Th align="right">조회수</Th>
+                    <Th align="right">좋아요</Th>
+                    <Th align="right">답글</Th>
+                    <Th>게시</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {top.map((p) => (
+                    <tr key={p.id}>
+                      <Td>
+                        <span className="line-clamp-2 max-w-[26rem]">
+                          {p.text.trim() || '(본문 없음)'}
+                        </span>
+                      </Td>
+                      <Td className="hidden md:table-cell">{angleLabel(p.angle)}</Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {num(p.views)}
+                      </Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {num(p.likes)}
+                      </Td>
+                      <Td align="right" className={NUM_CELL}>
+                        {num(p.replies)}
+                      </Td>
+                      <Td>
+                        {p.permalink ? (
+                          <a
+                            href={p.permalink}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap text-accent hover:underline"
+                          >
+                            {formatSeoul(p.published_at)}
+                            <ArrowUpRight size={12} aria-hidden />
+                          </a>
+                        ) : (
+                          <span className="whitespace-nowrap">{formatSeoul(p.published_at)}</span>
+                        )}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </>
+          )}
+        </Card>
+
+        {/* ── 시간대별 반응 ── */}
+        <Card as="section">
+          <CardTitle icon={Clock}>게시 시각대별 반응</CardTitle>
+          {hourRows.length < MIN_POINTS ? (
+            <EmptyState
+              icon={Clock}
+              title="시간대를 비교하기에 글이 적습니다"
+              description={`서로 다른 시각에 게시된 글이 ${MIN_POINTS}개 시간대 이상 모이면 어느 시간대가 잘 먹혔는지 비교합니다. 현재 ${hourRows.length}개 시간대.`}
+            />
+          ) : (
+            <>
+              <CompareChart
+                data={hourRows}
+                valueKey="views"
+                name="평균 조회수"
+                unit="회"
+                color={1}
+                highlightKey="good"
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                진한 막대가 전체 평균 이상인 시간대입니다. 설정에서 활동 시간대를 좁히면 자동 게시가
+                이 구간에 몰립니다.
+              </p>
+            </>
+          )}
+        </Card>
+
+        {/* ── 링크 클릭 안내 ── */}
+        {latest && latest.clicks === null ? (
+          <Alert tone="info" icon={MousePointerClick} title="링크 클릭 데이터가 아직 없습니다">
+            링크 클릭수는 <code className="font-mono">link_attachment</code>로 링크를 붙인 글이 있을
+            때만 집계됩니다. 쿠팡파트너스 링크를 올리기 시작하면 이 지표가 수익화의 핵심 신호가
+            됩니다.
+          </Alert>
+        ) : null}
+      </div>
+    </>
+  )
+}

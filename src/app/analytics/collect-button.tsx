@@ -1,0 +1,44 @@
+'use client'
+
+import { useState, useTransition } from 'react'
+import { RefreshCw } from 'lucide-react'
+import { Alert } from '@/components/ui'
+import { Button } from '@/components/button'
+import { collectNow, type ActionResult } from './actions'
+
+/**
+ * 지금 수집.
+ *
+ * 게시물 수만큼 API 호출이 나가서 수십 초 걸릴 수 있다 → 진행 문구를 aria-live 로 알린다.
+ */
+export function CollectButton({ canCallApi }: { canCallApi: boolean }) {
+  const [pending, start] = useTransition()
+  const [result, setResult] = useState<ActionResult | null>(null)
+
+  return (
+    <div className="flex flex-col items-end gap-1.5">
+      <Button
+        variant="primary"
+        icon={RefreshCw}
+        loading={pending}
+        disabled={!canCallApi}
+        title={
+          canCallApi
+            ? '계정과 최근 게시물의 지표를 지금 수집합니다'
+            : '토큰을 먼저 등록하세요'
+        }
+        onClick={() => start(async () => setResult(await collectNow()))}
+      >
+        지금 수집
+      </Button>
+
+      {pending ? (
+        <p aria-live="polite" className="text-xs text-muted-foreground">
+          인사이트를 불러오는 중입니다. 게시물이 많으면 1분 이상 걸립니다.
+        </p>
+      ) : result ? (
+        <Alert tone={result.ok ? 'success' : 'danger'}>{result.message}</Alert>
+      ) : null}
+    </div>
+  )
+}

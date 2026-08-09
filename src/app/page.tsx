@@ -1,103 +1,265 @@
-import Image from "next/image";
+import { Suspense } from 'react'
+import Link from 'next/link'
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  CalendarClock,
+  Inbox,
+  KeyRound,
+  MessageCircle,
+  Settings as SettingsIcon,
+} from 'lucide-react'
+import {
+  Alert,
+  Card,
+  CardTitle,
+  EmptyState,
+  LinkButton,
+  PageHeader,
+  Stat,
+  StatusBadge,
+} from '@/components/ui'
+import { QuotaCard } from '@/components/quota-card'
+import { countByStatus, todaysSchedule } from '@/lib/services/queue'
+import { tokenStatus } from '@/lib/services/token-status'
+import { getSettings } from '@/lib/settings'
+import { getPersona } from '@/lib/services/persona'
+import { recentLogs } from '@/lib/activity-log'
+import { integrationReadiness } from '@/lib/env'
+import { formatSeoul, seoulDateKey, seoulToUtc, timeAgo, toIso } from '@/lib/time'
+import { getDb } from '@/lib/db'
+import { POST_TYPE_LABEL } from '@/lib/status'
 
-export default function Home() {
+export const dynamic = 'force-dynamic'
+
+export default function HomePage() {
+  const settings = getSettings()
+  const token = tokenStatus(settings)
+  const persona = getPersona()
+  const counts = countByStatus()
+  const ready = integrationReadiness()
+
+  const dayKey = seoulDateKey()
+  const dayStart = toIso(seoulToUtc(dayKey, 0, 0))
+  const dayEnd = toIso(seoulToUtc(dayKey, 24, 0))
+  const schedule = todaysSchedule(dayStart, dayEnd)
+
+  const followers = getDb()
+    .prepare(
+      'SELECT followers_count, taken_at FROM metrics_snapshots ORDER BY taken_at DESC LIMIT 1',
+    )
+    .get() as { followers_count: number | null; taken_at: string } | undefined
+
+  const logs = recentLogs(8)
+  const publishedToday = schedule.filter((p) => p.status === 'published').length
+
+  const setupNeeded = [
+    !token.hasToken && 'Threads 액세스 토큰',
+    !ready.metaApp && 'Meta 앱 정보',
+    !ready.anthropic && 'Claude 키 (Bedrock 또는 Anthropic)',
+    !ready.r2 && 'Cloudflare R2 자격증명',
+  ].filter(Boolean) as string[]
+
   return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+    <>
+      <PageHeader
+        title="홈"
+        description={`페르소나 ${persona.name} · ${settings.auto_publish ? '자동 게시 모드' : '승인 모드'}`}
+        action={
+          <LinkButton href="/settings" icon={SettingsIcon}>
+            설정
+          </LinkButton>
+        }
+      />
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+      <div className="flex flex-col gap-3">
+        {token.severity === 'critical' || token.severity === 'warn' ? (
+          <Alert
+            tone={token.severity === 'critical' ? 'danger' : 'warn'}
+            icon={token.severity === 'critical' ? AlertTriangle : KeyRound}
+            title="토큰 확인 필요"
           >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+            <p>{token.message}</p>
+            <Link href="/settings" className="mt-1 inline-block underline">
+              설정에서 토큰 관리
+            </Link>
+          </Alert>
+        ) : null}
+
+        {setupNeeded.length > 0 ? (
+          <Alert tone="info" icon={SettingsIcon} title="초기 설정이 남아 있습니다">
+            <p>{setupNeeded.join(' · ')} 이(가) 아직 준비되지 않았습니다.</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              <code className="font-mono">docs/SETUP_META.md</code> 와{' '}
+              <code className="font-mono">docs/SETUP_R2.md</code> 를 따라 진행하세요.
+            </p>
+          </Alert>
+        ) : null}
+
+        <section className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          <Stat
+            label="오늘 게시"
+            value={`${publishedToday} / ${schedule.length}`}
+            sub={`허용 시간대 ${settings.active_hours_start}시–${settings.active_hours_end}시`}
+          />
+          <Stat
+            label="승인 대기"
+            value={counts.pending}
+            tone={counts.pending > 0 ? 'warn' : 'default'}
+            sub={counts.pending > 0 ? '승인 큐에서 확인하세요' : '대기 중인 글 없음'}
+          />
+          <Stat
+            label="팔로워"
+            value={followers?.followers_count ?? '—'}
+            sub={followers ? `${timeAgo(followers.taken_at)} 수집` : '아직 수집된 지표 없음'}
+          />
+          <Stat
+            label="실패"
+            value={counts.failed}
+            tone={counts.failed > 0 ? 'danger' : 'default'}
+            sub={counts.failed > 0 ? '게시물 화면에서 원인 확인' : '오류 없음'}
+          />
+        </section>
+
+        <div className="grid gap-3 lg:grid-cols-[1.4fr_1fr]">
+          <Card as="section">
+            <CardTitle
+              icon={CalendarClock}
+              action={
+                <Link href="/queue" className="text-xs text-primary underline">
+                  승인 큐
+                </Link>
+              }
+            >
+              오늘 예약 타임라인
+            </CardTitle>
+            {schedule.length === 0 ? (
+              <EmptyState
+                icon={CalendarClock}
+                title="오늘 예약된 게시가 없습니다"
+                description="매일 00:05에 스케줄러가 그날의 게시 개수와 시각을 정합니다. 스케줄러가 정지 상태면 예약이 만들어지지 않습니다."
+              />
+            ) : (
+              <ol className="flex flex-col">
+                {schedule.map((p) => (
+                  <li
+                    key={p.id}
+                    className="flex items-center gap-2.5 border-b border-border py-2 last:border-b-0"
+                  >
+                    <span className="tnum w-12 shrink-0 font-mono text-xs text-muted-foreground">
+                      {formatSeoul(p.published_at ?? p.scheduled_at).split(' ').pop()}
+                    </span>
+                    <StatusBadge status={p.status} />
+                    <span className="min-w-0 flex-1 truncate text-[13px]">
+                      {p.text ? (
+                        p.text.replace(/\n/g, ' ')
+                      ) : (
+                        <span className="text-muted-foreground">
+                          아직 생성 전 슬롯 ({POST_TYPE_LABEL[p.type]})
+                        </span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </Card>
+
+          <Card as="section">
+            <CardTitle icon={Activity}>최근 활동</CardTitle>
+            {logs.length === 0 ? (
+              <EmptyState
+                icon={Activity}
+                title="기록된 활동이 없습니다"
+                description="게시·수집·오류가 발생하면 여기에 남습니다."
+              />
+            ) : (
+              <ul className="flex flex-col">
+                {logs.map((l) => (
+                  <li
+                    key={l.id}
+                    className="flex items-start gap-2 border-b border-border py-1.5 last:border-b-0"
+                  >
+                    <span
+                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{
+                        background:
+                          l.level === 'error'
+                            ? 'var(--c-destructive)'
+                            : l.level === 'warn'
+                              ? 'var(--status-pending)'
+                              : 'var(--status-published)',
+                      }}
+                      aria-hidden
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs">
+                        <span className="font-mono text-muted-foreground">{l.category}</span>{' '}
+                        {l.message}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {timeAgo(l.at)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
+
+        <Suspense fallback={null}>
+          <QuotaCard />
+        </Suspense>
+
+        <div className="grid gap-3 lg:grid-cols-3">
+          <NavCard
+            href="/queue"
+            icon={Inbox}
+            title="승인 큐"
+            description={counts.pending > 0 ? `${counts.pending}건 대기 중` : '대기 중인 글 없음'}
           />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
+          <NavCard
+            href="/replies"
+            icon={MessageCircle}
+            title="답글 관리"
+            description="받은 답글에 되질문으로 대화를 이어갑니다"
           />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
+          <NavCard
+            href="/analytics"
+            icon={BarChart3}
+            title="분석"
+            description="팔로워·조회수 추이와 게시물 성과"
           />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
-  );
+        </div>
+      </div>
+    </>
+  )
+}
+
+function NavCard({
+  href,
+  icon: Icon,
+  title,
+  description,
+}: {
+  href: string
+  icon: React.ComponentType<{ size?: number; 'aria-hidden'?: boolean; className?: string }>
+  title: string
+  description: string
+}) {
+  return (
+    <Link href={href} className="block">
+      <Card className="cursor-pointer transition-shadow duration-[180ms] hover:shadow-[var(--shadow-md)]">
+        <div className="flex items-center gap-2.5">
+          <Icon size={18} aria-hidden className="text-primary" />
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold">{title}</p>
+            <p className="truncate text-xs text-muted-foreground">{description}</p>
+          </div>
+        </div>
+      </Card>
+    </Link>
+  )
 }

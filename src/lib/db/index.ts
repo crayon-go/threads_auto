@@ -1,0 +1,158 @@
+import Database from 'better-sqlite3'
+import { mkdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { DEFAULT_SETTINGS } from '@/lib/default-settings'
+
+const DB_PATH = path.join(process.cwd(), 'data', 'app.db')
+const SCHEMA_PATH = path.join(process.cwd(), 'src', 'lib', 'db', 'schema.sql')
+
+/**
+ * 컬럼이 없을 때만 추가한다.
+ *
+ * `schema.sql` 에 새 컬럼을 넣으면 **새 DB 에는 이미 있고 기존 DB 에는 없다.**
+ * 그런데 `ALTER TABLE ADD COLUMN` 은 이미 있으면 에러라, 조건 없이 쓰면 새 DB 에서
+ * 마이그레이션이 깨진다. (`ADD COLUMN IF NOT EXISTS` 는 SQLite 에 없다.)
+ */
+function addColumnIfMissing(db: Database.Database, table: string, column: string, decl: string) {
+  const cols = db.pragma(`table_info(${table})`) as { name: string }[]
+  if (cols.some((c) => c.name === column)) return
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`)
+}
+
+/** 마이그레이션 한 단계 — SQL 문 목록이거나, 조건이 필요하면 함수. */
+type Migration = string[] | ((db: Database.Database) => void)
+
+/**
+ * schema.sql 이후에 생긴 변경을 순서대로 적용한다.
+ * user_version 을 카운터로 써서 이미 적용된 것은 건너뛴다.
+ * 규칙: 한 번 추가한 항목은 절대 수정/삭제하지 않고 뒤에만 붙인다.
+ */
+const migrations: Migration[] = [
+  // 1) 시각 저장 형식을 ISO+Z 로 통일한다.
+  //    예전 기본값이던 datetime('now') 는 'YYYY-MM-DD HH:MM:SS' (타임존 표시 없음) 을 남겨서
+  //    JS 가 로컬(KST)로 해석해 9시간 과거로 표시되고, ISO 형식과 섞이면 정렬도 뒤집힌다.
+  //    ('T' > ' ' 이므로 문자열 비교가 어긋난다.) DEFAULT 는 schema.sql 에서 이미 고쳤고
+  //    여기서는 남아 있는 값만 바꾼다.
+  [
+    `UPDATE personas          SET updated_at = replace(updated_at,' ','T')||'Z' WHERE updated_at LIKE '% %'`,
+    `UPDATE posts             SET created_at = replace(created_at,' ','T')||'Z' WHERE created_at LIKE '% %'`,
+    `UPDATE posts             SET updated_at = replace(updated_at,' ','T')||'Z' WHERE updated_at LIKE '% %'`,
+    `UPDATE posts             SET scheduled_at = replace(scheduled_at,' ','T')||'Z' WHERE scheduled_at LIKE '% %'`,
+    `UPDATE posts             SET published_at = replace(published_at,' ','T')||'Z' WHERE published_at LIKE '% %'`,
+    `UPDATE incoming_replies  SET fetched_at = replace(fetched_at,' ','T')||'Z' WHERE fetched_at LIKE '% %'`,
+    `UPDATE incoming_replies  SET hidden_at  = replace(hidden_at,' ','T')||'Z'  WHERE hidden_at LIKE '% %'`,
+    `UPDATE keyword_candidates SET found_at  = replace(found_at,' ','T')||'Z'   WHERE found_at LIKE '% %'`,
+    `UPDATE media_assets      SET created_at = replace(created_at,' ','T')||'Z' WHERE created_at LIKE '% %'`,
+    `UPDATE media_assets      SET used_at    = replace(used_at,' ','T')||'Z'    WHERE used_at LIKE '% %'`,
+    `UPDATE metrics_snapshots SET taken_at   = replace(taken_at,' ','T')||'Z'   WHERE taken_at LIKE '% %'`,
+    `UPDATE post_metrics      SET taken_at   = replace(taken_at,' ','T')||'Z'   WHERE taken_at LIKE '% %'`,
+    `UPDATE activity_log      SET at         = replace(at,' ','T')||'Z'         WHERE at LIKE '% %'`,
+  ],
+
+  // 2) media_assets 에 'rejected' 상태와 note 컬럼을 추가한다.
+  //    종횡비 10:1 초과처럼 리사이즈로 고칠 수 없는 사진이 'inbox' 로 남으면 게시 슬롯에
+  //    배정된 뒤 검증에서 실패해 재시도 예산만 태운다. 아예 배정 대상에서 빼고 사람에게
+  //    이유를 보여 줘야 한다. status 는 CHECK 제약이라 값을 늘리려면 테이블을 다시 만든다.
+  //    (media_assets 를 참조하는 테이블은 없으므로 재작성이 안전하다.)
+  [
+    `CREATE TABLE media_assets_new (
+       id           INTEGER PRIMARY KEY AUTOINCREMENT,
+       filename     TEXT NOT NULL,
+       path         TEXT NOT NULL UNIQUE,
+       kind         TEXT NOT NULL CHECK (kind IN ('image','video')),
+       bytes        INTEGER,
+       status       TEXT NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','reserved','used','missing','rejected')),
+       note         TEXT,
+       used_by_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+       created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+       used_at      TEXT
+     )`,
+    `INSERT INTO media_assets_new (id, filename, path, kind, bytes, status, used_by_post_id, created_at, used_at)
+       SELECT id, filename, path, kind, bytes, status, used_by_post_id, created_at, used_at FROM media_assets`,
+    `DROP TABLE media_assets`,
+    `ALTER TABLE media_assets_new RENAME TO media_assets`,
+    `CREATE INDEX IF NOT EXISTS idx_media_status ON media_assets(status)`,
+  ],
+
+  // 3) posts 에 angle(글의 결) / generated_by 를 추가한다.
+  //    어느 결의 글이 반응을 얻었는지 Phase 7 분석에서 보려면 생성 시점에 남겨야 한다.
+  //    (게시 후에는 본문만 보고 되짚을 수 없다.) generated_by 는 AI 글과 사람 글, 그리고
+  //    키 없이 만들어진 목업 글을 구분해 — 목업이 실수로 게시되지 않게 UI 에서 경고한다.
+  //    schema.sql 에도 넣었으므로 새 DB 에는 이미 있다 → 조건부로 추가한다.
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'angle', 'TEXT')
+    addColumnIfMissing(db, 'posts', 'generated_by', 'TEXT')
+  },
+
+  // 4) media_assets 에 variation_attempts 를 추가한다.
+  //    변형 잡은 30분마다 돌고 1장에 ~$0.26 이다. 실패(콘텐츠 필터·API 오류)를 세지 않으면
+  //    같은 사진을 영원히 다시 시도해 하루 $12 이상이 조용히 새어 나간다.
+  //    한도를 넘긴 사진은 변형 없이 원본으로 게시한다 (사진을 버리지는 않는다).
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'variation_attempts', 'INTEGER NOT NULL DEFAULT 0')
+  },
+]
+
+function applySchema(db: Database.Database) {
+  db.pragma('journal_mode = WAL')
+  db.pragma('foreign_keys = ON')
+  db.exec(readFileSync(SCHEMA_PATH, 'utf8'))
+
+  const current = db.pragma('user_version', { simple: true }) as number
+  for (let i = current; i < migrations.length; i++) {
+    const step = migrations[i]
+    const tx = db.transaction(() => {
+      if (typeof step === 'function') step(db)
+      else for (const stmt of step) db.exec(stmt)
+      db.pragma(`user_version = ${i + 1}`)
+    })
+    tx()
+  }
+
+  // 기본 설정 시딩 — 이미 있는 키는 건드리지 않는다
+  const insert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+  const seed = db.transaction(() => {
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+      insert.run(key, JSON.stringify(value))
+    }
+  })
+  seed()
+
+  // 페르소나가 하나도 없으면 기본 페르소나를 만든다
+  const personaCount = db.prepare('SELECT COUNT(*) AS c FROM personas').get() as { c: number }
+  if (personaCount.c === 0) {
+    db.prepare(
+      `INSERT INTO personas (name, age, job, tone, interests, bio, system_prompt_extra)
+       VALUES (@name, @age, @job, @tone, @interests, @bio, @extra)`,
+    ).run({
+      name: '지우',
+      age: 32,
+      job: '사무직 직장인',
+      tone: '담백하고 솔직한 반말체. 과장·홍보 말투 금지. 이모지는 문단당 1개 이하.',
+      interests: '홈트, 러닝, 식단 관리, 체중 기록, 아침 루틴, 카페, 주말 산책',
+      bio:
+        '평일엔 앉아서 일하고 퇴근 후에 홈트와 러닝으로 버티는 32세 직장인. ' +
+        '작년에 8kg 빼고 유지 중이라 다이어트의 현실적인 어려움을 잘 안다. ' +
+        '요란한 성공담보다 오늘 하루 지킨 작은 습관을 기록하는 쪽을 좋아한다.',
+      extra:
+        '- 전문가처럼 단정하지 말고 내 경험으로만 말한다.\n' +
+        '- 의학적 효능이나 수치 보장을 주장하지 않는다.\n' +
+        '- 특정 제품이나 브랜드를 먼저 언급하지 않는다.',
+    })
+  }
+}
+
+declare global {
+  // dev HMR 에서 커넥션이 계속 새로 열리는 것을 막는다
+  var __threadsAutoDb: Database.Database | undefined
+}
+
+export function getDb(): Database.Database {
+  if (globalThis.__threadsAutoDb) return globalThis.__threadsAutoDb
+
+  mkdirSync(path.dirname(DB_PATH), { recursive: true })
+  const db = new Database(DB_PATH)
+  applySchema(db)
+  globalThis.__threadsAutoDb = db
+  return db
+}

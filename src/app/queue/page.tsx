@@ -1,0 +1,72 @@
+import { Inbox } from 'lucide-react'
+import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui'
+import { listPosts } from '@/lib/services/queue'
+import { listAssets } from '@/lib/services/media-manager'
+import { formatSeoul } from '@/lib/time'
+import { hasToken, getSettings } from '@/lib/settings'
+import { isMockMode } from '@/lib/env'
+import { isClaudeConfigured } from '@/lib/clients/claude'
+import { QueueCard } from './queue-card'
+import { GeneratePanel } from './generate-panel'
+
+export const dynamic = 'force-dynamic'
+
+export default function QueuePage() {
+  const posts = listPosts({ status: ['pending', 'draft'], limit: 50 })
+  const settings = getSettings()
+  const canPublish = hasToken() || isMockMode()
+
+  // 첨부 선택지에 실제 재고를 보여 준다 — 없는 사진을 고르고 나서야 알게 되는 걸 막는다
+  const inbox = listAssets(['inbox'])
+  const inboxImages = inbox.filter((a) => a.kind === 'image').length
+  const inboxVideos = inbox.filter((a) => a.kind === 'video').length
+
+  return (
+    <>
+      <PageHeader
+        title="승인 큐"
+        description="생성된 글을 확인하고 승인·수정·거절합니다. 승인 전에는 게시되지 않습니다."
+        action={<LinkButton href="/posts">직접 작성</LinkButton>}
+      />
+
+      <div className="flex flex-col gap-3">
+        {settings.auto_publish ? (
+          <Alert tone="warn" title="자동 게시 모드가 켜져 있습니다">
+            스케줄러가 만든 글은 이 큐를 거치지 않고 바로 게시됩니다. 아래에서 직접 생성한 글은
+            자동 게시 모드여도 항상 승인을 거칩니다. 설정에서 끌 수 있습니다.
+          </Alert>
+        ) : null}
+
+        <GeneratePanel
+          claudeReady={isClaudeConfigured()}
+          inboxImages={inboxImages}
+          inboxVideos={inboxVideos}
+        />
+
+        {posts.length === 0 ? (
+          <Card>
+            <EmptyState
+              icon={Inbox}
+              title="승인 대기 중인 글이 없습니다"
+              description="스케줄러가 예약 시각에 맞춰 글을 생성하면 여기에 쌓입니다. 지금 직접 써 보려면 게시물 화면의 수동 작성을 쓰세요."
+            />
+          </Card>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {posts.map((p) => (
+              <li key={p.id}>
+                <QueueCard
+                  post={p}
+                  canPublish={canPublish}
+                  scheduledLabel={
+                    p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
+  )
+}
