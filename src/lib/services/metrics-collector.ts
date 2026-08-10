@@ -304,6 +304,37 @@ export function anglePerformance(): AnglePerformance[] {
     .all() as AnglePerformance[]
 }
 
+export type VoicePerformance = {
+  voice: string
+  posts: number
+  avgViews: number | null
+  avgLikes: number | null
+  avgReplies: number | null
+}
+
+/**
+ * 말투(voice)별 평균 성과. anglePerformance 와 같은 방식이다.
+ *
+ * 결과 말투를 따로 보는 이유: 같은 질문글이어도 친구에게 말하듯 쓴 글과 혼잣말체 글의
+ * 반응이 다를 수 있고, 어느 쪽이 이 계정에 맞는지는 실제 숫자로만 알 수 있다.
+ */
+export function voicePerformance(): VoicePerformance[] {
+  return getDb()
+    .prepare(
+      `SELECT p.voice AS voice,
+              COUNT(*) AS posts,
+              AVG(m.views)   AS avgViews,
+              AVG(m.likes)   AS avgLikes,
+              AVG(m.replies) AS avgReplies
+         FROM posts p
+         ${LATEST_METRIC_JOIN}
+        WHERE p.voice IS NOT NULL AND p.status='published'
+        GROUP BY p.voice
+        ORDER BY avgViews DESC`,
+    )
+    .all() as VoicePerformance[]
+}
+
 export type PostPerformance = {
   id: number
   text: string

@@ -3,6 +3,7 @@ import {
   BarChart3,
   Clock,
   LineChart as LineChartIcon,
+  MessageSquare,
   MousePointerClick,
   Sparkles,
   TrendingUp,
@@ -29,7 +30,9 @@ import {
   listSnapshots,
   snapshotBefore,
   topPosts,
+  voicePerformance,
 } from '@/lib/services/metrics-collector'
+import { VOICES, type VoiceKey } from '@/lib/services/voice'
 import { hasToken } from '@/lib/settings'
 import { TZ, formatSeoul, parseDbTime, timeAgo, toIso } from '@/lib/time'
 import { CompareChart, TrendChart, type ChartRow } from './charts'
@@ -77,6 +80,11 @@ function angleLabel(angle: string | null): string {
   return ANGLES[angle as keyof typeof ANGLES]?.label ?? angle
 }
 
+function voiceLabel(voice: string | null): string {
+  if (!voice) return '직접 작성'
+  return VOICES[voice as VoiceKey]?.label ?? voice
+}
+
 export default function AnalyticsPage() {
   const snapshots = listSnapshots()
   const latest = latestSnapshot()
@@ -95,6 +103,7 @@ export default function AnalyticsPage() {
   }))
 
   const angles = anglePerformance()
+  const voices = voicePerformance()
   const top = topPosts(8)
   const hours = hourPerformance()
 
@@ -251,6 +260,51 @@ export default function AnalyticsPage() {
                 글 수가 2~3건인 결의 평균은 아직 우연일 수 있습니다. 10건쯤 모인 뒤에 판단하세요.
               </p>
             </>
+          )}
+        </Card>
+
+        {/* ── 말투별 성과 ── */}
+        <Card as="section">
+          <CardTitle icon={MessageSquare} action={<Badge tone="neutral">말투 결정용</Badge>}>
+            말투별 성과
+          </CardTitle>
+          {voices.length === 0 ? (
+            <EmptyState
+              icon={MessageSquare}
+              title="아직 비교할 글이 없습니다"
+              description="말투를 기록하기 시작한 뒤에 게시된 글부터 집계됩니다. 어느 말투가 이 계정에 맞는지 숫자로 보입니다."
+            />
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>말투</Th>
+                  <Th align="right">글 수</Th>
+                  <Th align="right">평균 조회수</Th>
+                  <Th align="right">평균 좋아요</Th>
+                  <Th align="right">평균 답글</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {voices.map((v) => (
+                  <tr key={v.voice}>
+                    <Td>{voiceLabel(v.voice)}</Td>
+                    <Td align="right" className={NUM_CELL}>
+                      {v.posts}
+                    </Td>
+                    <Td align="right" className={NUM_CELL}>
+                      {round(v.avgViews)}
+                    </Td>
+                    <Td align="right" className={NUM_CELL}>
+                      {round(v.avgLikes)}
+                    </Td>
+                    <Td align="right" className={NUM_CELL}>
+                      {round(v.avgReplies)}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
           )}
         </Card>
 
