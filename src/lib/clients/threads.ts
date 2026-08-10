@@ -708,8 +708,6 @@ export type PublishingLimit = {
   quotaTotal: number
   replyUsage: number
   replyTotal: number
-  deleteUsage: number
-  deleteTotal: number
 }
 
 type LimitRow = {
@@ -717,20 +715,23 @@ type LimitRow = {
   config?: { quota_total?: number; quota_duration?: number }
   reply_quota_usage?: number
   reply_config?: { quota_total?: number }
-  delete_quota_usage?: number
-  delete_config?: { quota_total?: number }
 }
 
 /**
  * 게시 쿼터 사용량. 게시 직전에 확인해 한도에 닿으면 skip 한다.
  * 필드명이 응답에서 스네이크케이스라 여기서 한 번만 정규화한다.
+ *
+ * `delete_quota_usage` / `delete_config` 는 요청하지 않는다 — 실측 결과 이 두 필드는
+ * 단독으로 요청해도 Threads API 가 500 `{"code":1,"message":"An unknown error occurred"}`
+ * 을 돌려주고, 다른 필드와 같이 넣으면 응답 전체가 500 이 된다(2026-08 확인).
+ * 우리는 게시물을 삭제하지 않으므로 삭제 쿼터는 애초에 필요가 없다.
  */
 export async function getPublishingLimit(): Promise<PublishingLimit> {
   if (isMockMode()) {
-    return { quotaUsage: 0, quotaTotal: 250, replyUsage: 0, replyTotal: 1000, deleteUsage: 0, deleteTotal: 100 }
+    return { quotaUsage: 0, quotaTotal: 250, replyUsage: 0, replyTotal: 1000 }
   }
   const res = await request<{ data?: LimitRow[] }>('GET', `${userId()}/threads_publishing_limit`, {
-    fields: 'quota_usage,config,reply_quota_usage,reply_config,delete_quota_usage,delete_config',
+    fields: 'quota_usage,config,reply_quota_usage,reply_config',
     access_token: accessToken(),
   }, { label: 'getPublishingLimit' })
 
@@ -740,8 +741,6 @@ export async function getPublishingLimit(): Promise<PublishingLimit> {
     quotaTotal: row.config?.quota_total ?? 250,
     replyUsage: row.reply_quota_usage ?? 0,
     replyTotal: row.reply_config?.quota_total ?? 1000,
-    deleteUsage: row.delete_quota_usage ?? 0,
-    deleteTotal: row.delete_config?.quota_total ?? 100,
   }
 }
 

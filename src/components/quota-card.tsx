@@ -31,7 +31,6 @@ export async function QuotaCard() {
       <div className="flex flex-col gap-2.5">
         <QuotaBar label="게시" used={limit.quotaUsage} total={limit.quotaTotal} />
         <QuotaBar label="답글" used={limit.replyUsage} total={limit.replyTotal} />
-        <QuotaBar label="삭제" used={limit.deleteUsage} total={limit.deleteTotal} />
       </div>
     </Card>
   )
