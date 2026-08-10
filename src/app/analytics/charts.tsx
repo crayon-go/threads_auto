@@ -42,7 +42,7 @@ function full(n: number): string {
 
 const AXIS = {
   stroke: 'var(--c-border)',
-  tick: { fill: 'var(--c-muted-foreground)', fontSize: 11 },
+  tick: { fill: 'var(--c-muted-foreground)', fontSize: 13 },
 }
 
 /** 툴팁·범례는 카드 배경과 구분돼야 하므로 팝오버 토큰을 쓴다. */
@@ -50,7 +50,7 @@ const TOOLTIP_STYLE = {
   backgroundColor: 'var(--c-card)',
   border: '1px solid var(--c-border)',
   borderRadius: 'var(--radius-md)',
-  fontSize: 12,
+  fontSize: 14,
   color: 'var(--c-foreground)',
   boxShadow: 'var(--shadow-md)',
 }
@@ -105,7 +105,7 @@ export function TrendChart({
               value: unit,
               angle: -90,
               position: 'insideLeft',
-              style: { fill: 'var(--c-muted-foreground)', fontSize: 11 },
+              style: { fill: 'var(--c-muted-foreground)', fontSize: 13 },
             }}
           />
           <Tooltip
@@ -114,7 +114,7 @@ export function TrendChart({
             formatter={(v) => (typeof v === 'number' ? full(v) : '수집 안 됨')}
           />
           <Legend
-            wrapperStyle={{ fontSize: 12, color: 'var(--c-muted-foreground)', paddingTop: 4 }}
+            wrapperStyle={{ fontSize: 14, color: 'var(--c-muted-foreground)', paddingTop: 4 }}
           />
           {series.map((s) => (
             <Line
@@ -177,7 +177,7 @@ export function CompareChart({
               value: unit,
               angle: -90,
               position: 'insideLeft',
-              style: { fill: 'var(--c-muted-foreground)', fontSize: 11 },
+              style: { fill: 'var(--c-muted-foreground)', fontSize: 13 },
             }}
           />
           <Tooltip
@@ -187,7 +187,7 @@ export function CompareChart({
             formatter={(v) => (typeof v === 'number' ? full(v) : '—')}
           />
           <Legend
-            wrapperStyle={{ fontSize: 12, color: 'var(--c-muted-foreground)', paddingTop: 4 }}
+            wrapperStyle={{ fontSize: 14, color: 'var(--c-muted-foreground)', paddingTop: 4 }}
           />
           <Bar
             dataKey={valueKey}

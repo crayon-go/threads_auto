@@ -34,7 +34,7 @@ export function LinkButton({
   return (
     <Link
       href={href}
-      className={`inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-md)] border px-3.5 text-[13px] font-semibold transition-[background-color,filter] duration-[180ms] md:min-h-[36px] ${variantClass}`}
+      className={`inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-md)] border px-3.5 text-[15px] font-semibold transition-[background-color,filter] duration-[180ms] md:min-h-[36px] ${variantClass}`}
     >
       {Icon ? <Icon size={14} aria-hidden /> : null}
       {children}
@@ -73,7 +73,7 @@ export function CardTitle({
 }) {
   return (
     <div className="mb-3 flex items-center justify-between gap-2">
-      <h2 className="flex items-center gap-2 text-[13px] font-semibold text-muted-foreground">
+      <h2 className="flex items-center gap-2 text-[15px] font-semibold text-muted-foreground">
         {Icon ? <Icon size={14} aria-hidden /> : null}
         {children}
       </h2>
@@ -212,7 +212,7 @@ export function EmptyState({
 export function Table({ children }: { children: ReactNode }) {
   return (
     <div className="w-full overflow-x-auto">
-      <table className="w-full border-separate border-spacing-0 text-[13px]">{children}</table>
+      <table className="w-full border-separate border-spacing-0 text-[15px]">{children}</table>
     </div>
   )
 }
@@ -279,7 +279,7 @@ export function Alert({
   return (
     <div
       role={tone === 'danger' ? 'alert' : 'status'}
-      className="flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-[13px]"
+      className="flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-[15px]"
       style={{
         borderColor: `color-mix(in srgb, ${color} 35%, transparent)`,
         background: `color-mix(in srgb, ${color} 8%, transparent)`,

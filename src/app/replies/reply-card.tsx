@@ -78,7 +78,7 @@ export function ReplyCard(props: ReplyCardProps) {
         </p>
       ) : null}
 
-      <p className="text-[13px] whitespace-pre-wrap">{props.text ?? '(내용 없음)'}</p>
+      <p className="text-[15px] whitespace-pre-wrap">{props.text ?? '(내용 없음)'}</p>
 
       {isSpam && props.spamReason ? (
         <p className="mt-1.5 text-xs text-muted-foreground">
@@ -94,7 +94,7 @@ export function ReplyCard(props: ReplyCardProps) {
           <p className="mb-1 text-xs font-semibold text-muted-foreground">
             내 답글 초안{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
           </p>
-          <p className="text-[13px] whitespace-pre-wrap">{props.draftText}</p>
+          <p className="text-[15px] whitespace-pre-wrap">{props.draftText}</p>
         </div>
       ) : null}
 

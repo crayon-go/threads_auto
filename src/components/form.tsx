@@ -32,7 +32,7 @@ export function Field({
 }
 
 const CONTROL_CLASS =
-  'w-full rounded-[var(--radius-md)] border border-border bg-card px-2.5 py-2 text-[13px] text-foreground transition-[border-color,box-shadow] duration-[180ms] placeholder:text-muted-foreground/70 focus-visible:border-ring disabled:opacity-60'
+  'w-full rounded-[var(--radius-md)] border border-border bg-card px-2.5 py-2 text-[15px] text-foreground transition-[border-color,box-shadow] duration-[180ms] placeholder:text-muted-foreground/70 focus-visible:border-ring disabled:opacity-60'
 
 export function Input({ className = '', ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...rest} className={`${CONTROL_CLASS} min-h-[40px] md:min-h-[36px] ${className}`} />
@@ -98,7 +98,7 @@ export function Checkbox({
         className="mt-[3px] h-4 w-4 cursor-pointer accent-[var(--c-primary)]"
       />
       <span className="min-w-0">
-        <span className="block text-[13px] font-medium">{label}</span>
+        <span className="block text-[15px] font-medium">{label}</span>
         {description ? (
           <span className="block text-xs text-muted-foreground">{description}</span>
         ) : null}

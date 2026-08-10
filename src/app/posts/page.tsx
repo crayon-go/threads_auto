@@ -86,18 +86,18 @@ export default function PostsPage() {
                         {p.text || <span className="text-muted-foreground">—</span>}
                       </span>
                       {p.topic_tag ? (
-                        <span className="block truncate text-[11px] text-muted-foreground">
+                        <span className="block truncate text-[13px] text-muted-foreground">
                           #{p.topic_tag}
                         </span>
                       ) : null}
                       {p.error ? (
-                        <span className="block truncate font-mono text-[11px] text-destructive">
+                        <span className="block truncate font-mono text-[13px] text-destructive">
                           {p.error}
                           {p.attempt_count > 0 ? ` (${p.attempt_count}회 시도)` : ''}
                         </span>
                       ) : null}
                       {/* 좁은 화면에서 숨긴 열을 여기서 대신 보여준다 */}
-                      <span className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground xl:hidden">
+                      <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground xl:hidden">
                         {formatSeoul(p.published_at ?? p.scheduled_at)}
                         <span aria-hidden>·</span>
                         {POST_TYPE_LABEL[p.type]}

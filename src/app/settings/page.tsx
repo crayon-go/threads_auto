@@ -196,8 +196,8 @@ export default async function SettingsPage({
                 key={job.name}
                 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-border pb-1.5 last:border-0 last:pb-0"
               >
-                <span className="text-[13px] font-medium">{job.label}</span>
-                <span className="tnum text-[11px] text-muted-foreground">{job.every}</span>
+                <span className="text-[15px] font-medium">{job.label}</span>
+                <span className="tnum text-[13px] text-muted-foreground">{job.every}</span>
                 {job.nextRun ? (
                   <Badge tone="info" icon={Clock}>
                     다음 {formatSeoul(job.nextRun)}
@@ -207,7 +207,7 @@ export default async function SettingsPage({
                     정지
                   </Badge>
                 )}
-                <span className="w-full text-[11px] text-muted-foreground">{job.description}</span>
+                <span className="w-full text-[13px] text-muted-foreground">{job.description}</span>
               </li>
             ))}
           </ul>
@@ -232,13 +232,13 @@ function ReadyRow({ ok, label, hint }: { ok: boolean; label: string; hint: strin
         style={{ color: ok ? 'var(--status-published)' : 'var(--c-muted-foreground)' }}
       />
       <span className="min-w-0">
-        <span className="block text-[13px] font-medium">
+        <span className="block text-[15px] font-medium">
           {label}
           <span className="ml-1.5 text-xs font-normal text-muted-foreground">
             {ok ? '설정됨' : '미설정'}
           </span>
         </span>
-        <span className="block font-mono text-[11px] text-muted-foreground">{hint}</span>
+        <span className="block font-mono text-[13px] text-muted-foreground">{hint}</span>
       </span>
     </li>
   )

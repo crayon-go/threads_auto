@@ -157,13 +157,13 @@ function LogItem({ row }: { row: ActivityLogRow }) {
           {timeAgo(row.at)}
         </span>
       </div>
-      <p className="mt-1 text-[13px]">{row.message}</p>
+      <p className="mt-1 text-[15px]">{row.message}</p>
       {row.detail_json ? (
         <details className="mt-1">
           <summary className="cursor-pointer text-xs text-muted-foreground select-none hover:text-foreground">
             상세 보기
           </summary>
-          <pre className="mt-1 max-h-64 overflow-auto rounded-[var(--radius-md)] bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">
+          <pre className="mt-1 max-h-64 overflow-auto rounded-[var(--radius-md)] bg-muted p-2 font-mono text-[13px] whitespace-pre-wrap">
             {prettyDetail(row.detail_json)}
           </pre>
         </details>

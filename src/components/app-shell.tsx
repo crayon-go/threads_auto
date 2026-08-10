@@ -131,7 +131,7 @@ function NavList({ pathname, pendingCount }: { pathname: string; pendingCount: n
             key={href}
             href={href}
             aria-current={active ? 'page' : undefined}
-            className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[13px] font-medium transition-colors duration-[180ms] md:min-h-[36px] ${
+            className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[15px] font-medium transition-colors duration-[180ms] md:min-h-[36px] ${
               active
                 ? 'bg-muted text-primary'
                 : 'text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -141,7 +141,7 @@ function NavList({ pathname, pendingCount }: { pathname: string; pendingCount: n
             <span className="flex-1">{label}</span>
             {href === '/queue' && pendingCount > 0 ? (
               <span
-                className="tnum inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[11px] font-semibold"
+                className="tnum inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[13px] font-semibold"
                 style={{
                   background: 'color-mix(in srgb, var(--status-pending) 18%, transparent)',
                   color: 'var(--status-pending)',
@@ -170,9 +170,9 @@ function BrandHeader() {
       >
         @
       </span>
-      <span className="text-[13px] leading-tight font-semibold">
+      <span className="text-[15px] leading-tight font-semibold">
         Threads Auto
-        <span className="block text-[11px] font-normal text-muted-foreground">자동화 대시보드</span>
+        <span className="block text-[13px] font-normal text-muted-foreground">자동화 대시보드</span>
       </span>
     </div>
   )

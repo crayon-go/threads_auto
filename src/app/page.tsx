@@ -151,7 +151,7 @@ export default function HomePage() {
                       {formatSeoul(p.published_at ?? p.scheduled_at).split(' ').pop()}
                     </span>
                     <StatusBadge status={p.status} />
-                    <span className="min-w-0 flex-1 truncate text-[13px]">
+                    <span className="min-w-0 flex-1 truncate text-[15px]">
                       {p.text ? (
                         p.text.replace(/\n/g, ' ')
                       ) : (
@@ -199,7 +199,7 @@ export default function HomePage() {
                         {l.message}
                       </p>
                     </div>
-                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                    <span className="shrink-0 text-[13px] text-muted-foreground">
                       {timeAgo(l.at)}
                     </span>
                   </li>
@@ -255,7 +255,7 @@ function NavCard({
         <div className="flex items-center gap-2.5">
           <Icon size={18} aria-hidden className="text-primary" />
           <div className="min-w-0">
-            <p className="text-[13px] font-semibold">{title}</p>
+            <p className="text-[15px] font-semibold">{title}</p>
             <p className="truncate text-xs text-muted-foreground">{description}</p>
           </div>
         </div>

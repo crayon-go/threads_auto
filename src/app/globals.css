@@ -127,6 +127,29 @@
 
   --font-sans: var(--font-fira-sans), system-ui, sans-serif;
   --font-mono: var(--font-fira-code), ui-monospace, monospace;
+
+  /* ── 타이포 스케일 (기본값 +2px) ────────────────────────────────
+     Tailwind 기본은 text-xs=12px / sm=14px / base=16px 인데, 대시보드를
+     오래 보기에 작다는 피드백을 받아 한 단계씩 올렸다. 여기만 고치면
+     text-xs 를 쓰는 78곳이 한꺼번에 따라온다 (개별 파일 수정 불필요).
+
+     px 로 고정한 이유: rem 으로 두고 html font-size 를 키우면 폰트뿐 아니라
+     rem 기반 여백·아이콘·터치 타깃까지 전부 커져 밀도 8 레이아웃이 깨진다.
+     글씨만 키우는 것이 요청이므로 폰트 축만 건드린다. */
+  --text-xs: 14px;
+  --text-xs--line-height: 1.5;
+  --text-sm: 15px;
+  --text-sm--line-height: 1.5;
+  --text-base: 16px;
+  --text-base--line-height: 1.5;
+  --text-lg: 19px;
+  --text-lg--line-height: 1.45;
+  --text-xl: 22px;
+  --text-xl--line-height: 1.4;
+  --text-2xl: 27px;
+  --text-2xl--line-height: 1.3;
+  --text-3xl: 33px;
+  --text-3xl--line-height: 1.25;
 }
 
 @layer base {
@@ -141,7 +164,7 @@
     background: var(--c-background);
     color: var(--c-foreground);
     font-family: var(--font-fira-sans), system-ui, sans-serif;
-    font-size: 14px;
+    font-size: 16px; /* 기존 14px — 글씨가 작다는 피드백으로 한 단계 올림 */
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }

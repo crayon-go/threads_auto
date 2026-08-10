@@ -61,12 +61,12 @@ export function QueueCard({
           {POST_TYPE_LABEL[post.type]} · {MEDIA_TYPE_LABEL[post.media_type]}
         </span>
         {angleLabel ? (
-          <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
+          <span className="rounded-full border border-border px-2 py-0.5 text-[13px] text-muted-foreground">
             {angleLabel}
           </span>
         ) : null}
         {post.topic_tag ? (
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[13px] text-muted-foreground">
             #{post.topic_tag}
           </span>
         ) : null}
@@ -86,7 +86,7 @@ export function QueueCard({
         <EditForm post={post} onDone={closeEdit} />
       ) : (
         <>
-          <p className="text-[13px] whitespace-pre-wrap">
+          <p className="text-[15px] whitespace-pre-wrap">
             {post.text || (
               <span className="text-muted-foreground">
                 아직 본문이 생성되지 않은 예약 슬롯입니다.
@@ -94,7 +94,7 @@ export function QueueCard({
             )}
           </p>
           {post.link_attachment ? (
-            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
+            <p className="mt-1 truncate font-mono text-[13px] text-muted-foreground">
               링크 {post.link_attachment}
             </p>
           ) : null}

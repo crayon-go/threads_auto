@@ -17,7 +17,7 @@ const VARIANT_CLASS: Record<Variant, string> = {
 // 데스크톱 조밀 UI(36px) / 모바일 터치 타깃(44px)
 const SIZE_CLASS: Record<Size, string> = {
   sm: 'min-h-[44px] md:min-h-[32px] px-2 text-xs',
-  md: 'min-h-[44px] md:min-h-[36px] px-3.5 text-[13px]',
+  md: 'min-h-[44px] md:min-h-[36px] px-3.5 text-[15px]',
 }
 
 export function Button({

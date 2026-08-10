@@ -57,7 +57,7 @@ export function CandidateCard(props: {
         ) : null}
       </div>
 
-      <p className="text-[13px] whitespace-pre-wrap">{props.text ?? '(내용 없음)'}</p>
+      <p className="text-[15px] whitespace-pre-wrap">{props.text ?? '(내용 없음)'}</p>
 
       {props.aiComment ? (
         <p className="mt-1.5 text-xs text-muted-foreground">{props.aiComment}</p>
@@ -66,7 +66,7 @@ export function CandidateCard(props: {
       {props.draftText ? (
         <div className="mt-2 rounded-[var(--radius-md)] bg-muted p-2">
           <p className="mb-1 text-xs font-semibold text-muted-foreground">내 댓글 초안</p>
-          <p className="text-[13px] whitespace-pre-wrap">{props.draftText}</p>
+          <p className="text-[15px] whitespace-pre-wrap">{props.draftText}</p>
         </div>
       ) : null}
 

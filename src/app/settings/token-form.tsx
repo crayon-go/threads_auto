@@ -115,7 +115,7 @@ export function TokenForm({
       {shown ? <Alert tone={shown.ok ? 'success' : 'danger'}>{shown.message}</Alert> : null}
 
       <div className="rounded-[var(--radius-md)] border border-border bg-muted p-2.5">
-        <p className="flex items-center gap-1.5 text-[13px] font-medium">
+        <p className="flex items-center gap-1.5 text-[15px] font-medium">
           <KeyRound size={14} aria-hidden />
           OAuth로 연결 (선택)
         </p>
@@ -140,7 +140,7 @@ export function TokenForm({
           {/* 라우트 핸들러가 state 쿠키를 심고 리다이렉트한다 */}
           <a
             href="/api/token/start"
-            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-card px-3.5 text-[13px] font-semibold transition-colors duration-[180ms] hover:bg-muted md:min-h-[36px] ${
+            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-card px-3.5 text-[15px] font-semibold transition-colors duration-[180ms] hover:bg-muted md:min-h-[36px] ${
               metaAppReady ? 'cursor-pointer' : 'pointer-events-none opacity-50'
             }`}
             aria-disabled={!metaAppReady}
