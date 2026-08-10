@@ -26,6 +26,14 @@ const ANGLE_OPTIONS = [
   { value: 'progress', label: '변화 기록' },
 ] as const
 
+/** 서버의 VOICES 와 같은 순서. 비워 두면 결·사진 유무를 보고 서버가 고른다. */
+const VOICE_OPTIONS = [
+  { value: '', label: '결에 맞게 자동 (추천)' },
+  { value: 'chat', label: '친구한테 말하듯 — "다들 어떻게 해?"' },
+  { value: 'casual', label: '혼잣말·감탄 섞어 — "이거 진짜 편해졌음"' },
+  { value: 'scene', label: '장면을 그리듯 — 사진 있는 글에' },
+] as const
+
 const MEDIA_OPTIONS = [
   { value: 'none', label: '텍스트만' },
   { value: 'auto', label: '자동 (재고·설정 확률에 맡김)' },
@@ -85,6 +93,20 @@ export function GeneratePanel({
           >
             <Select id="media" name="media" defaultValue="none">
               {MEDIA_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+
+          <Field
+            label="말투"
+            htmlFor="voice"
+            hint="자동으로 두면 질문글은 대화체, 사진 글은 장면체로 씁니다"
+          >
+            <Select id="voice" name="voice" defaultValue="">
+              {VOICE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
                 </option>

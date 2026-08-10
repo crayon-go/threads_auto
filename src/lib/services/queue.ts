@@ -20,6 +20,8 @@ export type PostRow = {
   error: string | null
   /** 글의 결 — content-generator 의 ANGLES 키. 사람이 직접 쓴 글은 null */
   angle: string | null
+  /** 말투 — voice.ts 의 VOICES 키. 사람이 직접 쓴 글은 null */
+  voice: string | null
   /** 'ai' | 'mock' | null(사람이 직접 씀). 목업 글이 실수로 게시되지 않게 UI 가 본다 */
   generated_by: string | null
   created_at: string

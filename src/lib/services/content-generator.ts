@@ -37,6 +37,7 @@ import { getPersona, personaPrompt } from '@/lib/services/persona'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { SQL_NOW } from '@/lib/time'
+import { isVoiceKey, pickVoice, VOICE_BANS, VOICES, type VoiceKey } from '@/lib/services/voice'
 
 /* ── 글의 결(angle) ───────────────────────────────────────────
  * 매번 "일상글 써 줘" 라고만 하면 비슷한 글이 나온다. 결을 골라 지시에 넣으면
@@ -48,8 +49,9 @@ export const ANGLES = {
     label: '질문',
     /** 참여 유도가 목적 — 사용자가 명시적으로 원한 유형이라 비중을 높게 잡는다 */
     prompt:
-      '독자에게 묻는 글. 내 경험을 2~3문장으로 먼저 꺼내 놓고, 마지막에 답하기 쉬운 질문 하나로 닫는다. ' +
+      '독자에게 묻는 글. 내 상황을 2~3문장으로 먼저 꺼내 놓고, 마지막에 답하기 쉬운 질문 하나로 닫는다. ' +
       '질문은 예/아니오로 끝나지 않게, 각자의 경험을 말하게 만드는 형태로 쓴다. ' +
+      '"혹시 다들 이런 적 있어?", "다들 어떻게 해?" 처럼 친구에게 묻듯이 쓴다. ' +
       '선택지를 번호로 제시하면 답글이 잘 달린다 — 어울리는 소재라면 써도 좋다.',
   },
   daily: {
@@ -61,20 +63,22 @@ export const ANGLES = {
   struggle: {
     label: '솔직한 어려움',
     prompt:
-      '잘 안 됐던 일이나 흔들린 날을 솔직하게 쓰는 글. 변명이나 자기비하로 흐르지 않고 담백하게. ' +
-      '해결책을 제시하지 않아도 된다. 공감이 목적이다.',
+      '잘 안 됐던 일이나 흔들린 날을 솔직하게 쓰는 글. 변명이나 자기비하로 흐르지 않게. ' +
+      '해결책을 제시하지 않아도 된다. 공감이 목적이니 속마음을 그대로 털어놓는 쪽이 낫다. ' +
+      '마지막에 "다들 이럴 때 어떻게 해?" 처럼 슬쩍 물어도 좋다.',
   },
   tip: {
     label: '내가 써 본 방법',
     prompt:
       '내가 직접 해 보고 남은 방법 하나를 공유하는 글. 전문가처럼 단정하지 말고 ' +
-      '"나는 이렇게 했다" 로 한정한다. 효능·수치를 보장하지 않는다.',
+      '"난 이렇게 했음" 정도로 한정한다. 효능·수치를 보장하지 않는다. ' +
+      '"이거 알고 나서 편해졌음" 같은 발견의 느낌이 살면 좋다.',
   },
   progress: {
     label: '변화 기록',
     prompt:
       '조금씩 달라진 지점을 기록하는 글. 숫자를 쓰더라도 자랑이 아니라 관찰로 쓴다. ' +
-      '남과 비교하지 않는다.',
+      '남과 비교하지 않는다. 혼잣말처럼 툭 던지는 느낌이 어울린다.',
   },
 } as const
 
@@ -106,7 +110,26 @@ function recentTexts(limit = 12): string[] {
   ).map((r) => r.text)
 }
 
-function systemPrompt(): string {
+/**
+ * 이 글에 이모지를 넣을지 여부를 **코드에서** 정한다.
+ *
+ * 왜 모델에게 맡기지 않는가: "0~2개, 감정이 실리는 자리에" 라고 하면 세 글이 전부 🥹 로
+ * 끝났고, "절반은 없어야 한다" 로 고치면 세 글이 전부 이모지 없이 나왔다. 모델은 한 번의
+ * 호출 안에서 자기 빈도를 볼 수 없으니 매번 극단으로 간다. 확률은 우리가 굴리고 모델에는
+ * 이번 글의 결론만 준다.
+ *
+ * 최근 글을 보고 확률을 낮추는 이유: 사용자 요청은 "이모티콘도 조금씩 더" 였다. 연속으로
+ * 달렸으면 다음 글은 쉬어 가는 게 그 "조금씩" 에 맞는다.
+ */
+function wantsEmoji(recent: string[], base = 0.6): boolean {
+  const EMOJI = /\p{Extended_Pictographic}/u
+  const streak = recent.slice(0, 2).filter((t) => EMOJI.test(t)).length
+  // 최근 2개에 연달아 있었으면 이번엔 쉬고, 하나였으면 확률을 낮춘다
+  const p = streak >= 2 ? 0 : streak === 1 ? base / 2 : base
+  return Math.random() < p
+}
+
+function systemPrompt(voice: VoiceKey = 'chat', emoji = false): string {
   const persona = getPersona()
   return [
     '너는 아래 인물로서 한국어 Threads(스레드) 게시물을 쓴다. AI 가 아니라 그 사람으로 쓴다.',
@@ -114,12 +137,25 @@ function systemPrompt(): string {
     '## 인물',
     personaPrompt(persona),
     '',
+    `## 말투: ${VOICES[voice].label}`,
+    VOICES[voice].prompt,
+    '',
+    '말투에서 지켜야 할 것:',
+    VOICE_BANS,
+    '',
     '## 형식 규칙',
     `- 본문은 ${TEXT_LIMIT}자 이하. 실제로는 120~300자가 가장 잘 읽힌다.`,
     '- 문단은 1~3개. 긴 글을 한 덩어리로 쓰지 않는다.',
     '- 해시태그를 본문에 넣지 않는다 (태그는 topic_tag 로 따로 낸다).',
     '- 마케팅 말투, 구독 유도, "여러분~" 같은 방송 말투를 쓰지 않는다.',
-    '- 이모지는 없거나 문단당 1개까지.',
+    // 넣을지 말지는 wantsEmoji() 가 이미 정했다. 여기서는 "이번 글은 이렇게 해라" 만 준다.
+    emoji
+      ? '- **이번 글에는 이모지를 1개 넣는다.** 감정이 실제로 나오는 자리에 넣고, ' +
+        '마지막 줄 끝에 습관처럼 붙이지는 않는다 — 문장 중간이 더 자연스러울 때가 많다. ' +
+        '😂 😁 🙌 😭 🥹 🫠 처럼 사람들이 실제로 쓰는 것만 쓰고, ✨ 💫 🌿 같은 장식용은 ' +
+        '홍보 계정처럼 보여서 쓰지 않는다.'
+      : '- **이번 글에는 이모지를 넣지 않는다.** 감정은 "ㅋㅋ", ";;", ".." 같은 표기나 ' +
+        '말투로 낸다.',
     '- 줄바꿈은 실제 개행으로 넣는다. \\n 같은 문자를 그대로 쓰지 않는다.',
     '',
     '## 금지',
@@ -127,6 +163,20 @@ function systemPrompt(): string {
     '- 특정 제품·브랜드를 먼저 언급하는 것',
     '- 남을 가르치거나 훈계하는 어조',
   ].join('\n')
+}
+
+/**
+ * 최근 글을 프롬프트에 넣을 때 쓰는 발췌.
+ *
+ * 앞에서 자르지 않고 **앞뒤를 남기고 가운데를 접는다.** 앞 120자만 넣었을 때 세 글이
+ * 연달아 같은 이모지로 끝나는 일이 있었다 — 끝맺음이 잘려 나가 모델이 자기가 뭘 반복하는지
+ * 볼 수 없었다. 시작 문장과 끝맺음이 둘 다 반복을 피해야 하는 지점이다.
+ */
+function excerpt(text: string, head = 90, tail = 60): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  const chars = [...flat]
+  if (chars.length <= head + tail) return flat
+  return `${chars.slice(0, head).join('')} … ${chars.slice(-tail).join('')}`
 }
 
 function userPrompt(opts: {
@@ -160,10 +210,12 @@ function userPrompt(opts: {
   if (opts.recent.length) {
     parts.push(
       '',
-      '## 최근에 올린 글 (소재·표현·시작 문장을 반복하지 마라)',
-      ...opts.recent.map((t, i) => `${i + 1}. ${t.replace(/\s+/g, ' ').slice(0, 120)}`),
+      '## 최근에 올린 글 (소재·표현·시작 문장·끝맺음을 반복하지 마라)',
+      ...opts.recent.map((t, i) => `${i + 1}. ${excerpt(t)}`),
       '',
       '위 글들과 **다른 소재**를 골라라. 같은 소재라면 전혀 다른 각도로 접근해라.',
+      '끝맺음도 겹치지 않게 해라 — 최근 글들이 같은 형태의 질문이나 같은 문장 구조로 ' +
+        '끝나고 있으면 이번 글은 다르게 닫아라.',
     )
   }
 
@@ -305,6 +357,7 @@ export type GenerateTextResult = {
   topic_tag: string | null
   alt_texts: string[]
   angle: PostAngle
+  voice: VoiceKey
   /** 목업으로 채웠는지 — UI 가 경고를 띄운다 */
   mocked: boolean
 }
@@ -317,6 +370,8 @@ export type GenerateTextResult = {
  */
 export async function generateDraftText(opts: {
   angle?: PostAngle
+  /** 안 주면 결(angle)과 첨부 사진 유무를 보고 자동으로 고른다. */
+  voice?: VoiceKey
   assets?: { path: string; kind: string }[]
   mediaKind?: 'image' | 'video'
   extraInstruction?: string
@@ -325,16 +380,18 @@ export async function generateDraftText(opts: {
   const angle = opts.angle ?? pickAngle(settings.question_post_ratio)
   const assets = opts.assets ?? []
   const hasMedia = assets.length > 0 || opts.mediaKind === 'video'
+  const voice = opts.voice ?? pickVoice(angle, assets.some((a) => a.kind === 'image'))
 
   if (!isClaudeConfigured()) {
     const m = mockDraft(angle, hasMedia)
-    return { ...m, alt_texts: [], angle, mocked: true }
+    return { ...m, alt_texts: [], angle, voice, mocked: true }
   }
 
   const images = await visionInputsFor(assets)
   const schema = draftJsonSchema(images.length)
-  const system = systemPrompt()
   const recent = recentTexts()
+  // 이모지 빈도는 최근 글을 보고 코드가 정한다 — 모델에게 맡기면 전부 넣거나 전부 뺀다
+  const system = systemPrompt(voice, wantsEmoji(recent))
 
   const ask = (extra?: string) =>
     withRetry(() =>
@@ -391,6 +448,7 @@ export async function generateDraftText(opts: {
     topic_tag: tag,
     alt_texts: (result.alt_texts ?? []).slice(0, images.length),
     angle,
+    voice,
     mocked: false,
   }
 }
@@ -427,7 +485,7 @@ export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 
 /* ── 게시물 단위 생성 ───────────────────────────────────── */
 
 export type GenerateOutcome =
-  | { ok: true; postId: number; mocked: boolean; angle: PostAngle }
+  | { ok: true; postId: number; mocked: boolean; angle: PostAngle; voice: VoiceKey }
   | { ok: false; error: string }
 
 /**
@@ -440,6 +498,8 @@ export type GenerateOutcome =
 export async function generateNewPost(
   opts: {
     angle?: PostAngle
+    /** 안 주면 결과 사진 유무를 보고 자동으로 고른다. */
+    voice?: VoiceKey
     /** 기본 'none' (텍스트 전용). 스케줄러는 'auto' 를 쓴다. */
     media?: MediaPlan
     extraInstruction?: string
@@ -490,6 +550,7 @@ export async function generateNewPost(
     // 3) 본문 생성
     const gen = await generateDraftText({
       angle: opts.angle,
+      voice: opts.voice,
       assets,
       mediaKind: wantVideo ? 'video' : undefined,
       extraInstruction: opts.extraInstruction,
@@ -515,7 +576,7 @@ export async function generateNewPost(
       .prepare(
         `UPDATE posts
             SET text=@text, topic_tag=@topic_tag, media_type=@media_type,
-                angle=@angle, generated_by=@generated_by, status=@status,
+                angle=@angle, voice=@voice, generated_by=@generated_by, status=@status,
                 updated_at=${SQL_NOW}
           WHERE id=@id`,
       )
@@ -525,16 +586,17 @@ export async function generateNewPost(
         topic_tag: gen.topic_tag,
         media_type: mediaType,
         angle: gen.angle,
+        voice: gen.voice,
         generated_by: gen.mocked ? 'mock' : 'ai',
         status,
       })
 
-    logInfo('generator', `초안 생성 #${postId} (${ANGLES[gen.angle].label}, ${mediaType})`, {
-      mocked: gen.mocked,
-      media: assets.length,
-      length: [...gen.text].length,
-    })
-    return { ok: true, postId, mocked: gen.mocked, angle: gen.angle }
+    logInfo(
+      'generator',
+      `초안 생성 #${postId} (${ANGLES[gen.angle].label} · ${VOICES[gen.voice].label}, ${mediaType})`,
+      { mocked: gen.mocked, media: assets.length, length: [...gen.text].length },
+    )
+    return { ok: true, postId, mocked: gen.mocked, angle: gen.angle, voice: gen.voice }
   } catch (e) {
     // 예약한 사진을 반드시 되돌린다 — 안 그러면 영구히 묶인다
     releaseAssets(postId)
@@ -560,7 +622,7 @@ export async function generateNewPost(
  */
 export async function regeneratePost(
   postId: number,
-  opts: { angle?: PostAngle; extraInstruction?: string } = {},
+  opts: { angle?: PostAngle; voice?: VoiceKey; extraInstruction?: string } = {},
 ): Promise<GenerateOutcome> {
   const post = getPost(postId)
   if (!post) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
@@ -572,6 +634,9 @@ export async function regeneratePost(
   try {
     const gen = await generateDraftText({
       angle: opts.angle ?? (post.angle as PostAngle | null) ?? undefined,
+      // 말투를 바꾸려고 "다시 생성" 을 누르는 경우가 있으니, 새로 지정한 값이 있으면
+      // 그것을 쓰고 없을 때만 기존 글의 말투를 유지한다.
+      voice: opts.voice ?? (isVoiceKey(post.voice) ? post.voice : undefined),
       assets: media.map((m) => ({ path: m.generated_path ?? m.local_path, kind: m.kind })),
       mediaKind: media[0]?.kind,
       extraInstruction: opts.extraInstruction,
@@ -592,7 +657,7 @@ export async function regeneratePost(
     getDb()
       .prepare(
         `UPDATE posts
-            SET text=@text, topic_tag=@topic_tag, angle=@angle,
+            SET text=@text, topic_tag=@topic_tag, angle=@angle, voice=@voice,
                 generated_by=@generated_by, updated_at=${SQL_NOW}
           WHERE id=@id`,
       )
@@ -601,14 +666,16 @@ export async function regeneratePost(
         text: gen.text,
         topic_tag: gen.topic_tag,
         angle: gen.angle,
+        voice: gen.voice,
         generated_by: gen.mocked ? 'mock' : 'ai',
       })
 
-    logInfo('generator', `본문 재생성 #${postId} (${ANGLES[gen.angle].label})`, {
-      mocked: gen.mocked,
-      length: [...gen.text].length,
-    })
-    return { ok: true, postId, mocked: gen.mocked, angle: gen.angle }
+    logInfo(
+      'generator',
+      `본문 재생성 #${postId} (${ANGLES[gen.angle].label} · ${VOICES[gen.voice].label})`,
+      { mocked: gen.mocked, length: [...gen.text].length },
+    )
+    return { ok: true, postId, mocked: gen.mocked, angle: gen.angle, voice: gen.voice }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     logWarn('generator', `본문 재생성 실패 #${postId}: ${error}`)
@@ -651,6 +718,7 @@ export async function generateSelfThreadText(
           '- 원글에서 일부러 안 쓴 뒷이야기, 구체적인 장면, 혹은 솔직한 덧말을 더한다.',
           '- 200자 이내. 원글보다 짧게.',
           '- 원글이 질문으로 끝났다면 답을 대신 말해 버리지 말고, 내 경우를 덧붙이는 정도로만 쓴다.',
+          '- 원글과 같은 말투로 이어 쓴다. 원글이 반말이면 반말로, 음체면 음체로.',
         ].join('\n'),
         {
           type: 'object',
@@ -659,7 +727,12 @@ export async function generateSelfThreadText(
         },
         Schema,
         {
-          system: systemPrompt(),
+          // 원글의 말투를 그대로 이어야 하므로 원글에 기록된 voice 를 쓴다.
+          // 이모지는 최근 글(원글 포함)을 보고 정한다 — 원글에 이미 있으면 이어글에는 잘 안 붙는다.
+          system: systemPrompt(
+            isVoiceKey(parent.voice) ? parent.voice : 'chat',
+            wantsEmoji(recentTexts(), 0.4),
+          ),
           toolName: 'write_thread',
           toolDescription: '원글에 이어붙일 본문을 반환한다.',
           maxTokens: 3000,
@@ -742,12 +815,18 @@ export async function generateReplyText(
     '규칙:',
     '- 120자 이내. 짧을수록 좋다. 두 문장이면 충분하다.',
     '- 되질문은 반드시 1개. 두 개 이상 묻지 않는다 (답하기 부담스러워진다).',
-    '- 상대 말을 그대로 되풀이하지 않는다. "맞아요 저도 그래요" 로만 끝내지 않는다.',
+    '- 상대 말을 그대로 되풀이하지 않는다. "맞아 나도 그래" 로만 끝내지 않는다.',
     '- 조언하거나 가르치지 않는다. 내 경험으로만 말한다.',
-    '- 상대가 칭찬만 남겼다면(예: "멋지네요"), 고맙다는 말 뒤에 그 사람 이야기를 묻는다.',
+    '- 상대가 칭찬만 남겼다면(예: "멋져요"), 고맙다는 말 뒤에 그 사람 이야기를 묻는다.',
     '- 상대가 부정적이거나 시비를 거는 말이면, 반박하지 말고 담백하게 받고 대화를 닫는 ' +
       '한 문장으로 끝낸다. 이 경우에만 되질문을 생략해도 된다.',
-    '- 해시태그·이모지 남발 금지. 이모지는 넣지 않는 편이 낫다.',
+    '',
+    '말투:',
+    '- **상대가 쓴 말투에 맞춘다.** 상대가 존댓말이면 존댓말로, 반말이면 반말로 답한다. ' +
+      '이것만은 위의 말투 지시보다 우선한다 — 반말로 온 답글에 존댓말로 답하면 거리를 두는 것처럼 ' +
+      '읽히고, 존댓말로 온 답글에 반말로 답하면 무례하게 읽힌다.',
+    '- 상대가 반말이면 해체(-어/-아/-네/-더라/-거든)로 쓴다. 해라체("-다")는 쓰지 않는다.',
+    '- 해시태그는 넣지 않는다.',
   )
 
   const Schema = z.object({ text: z.string().min(1) })
@@ -764,7 +843,10 @@ export async function generateReplyText(
         },
         Schema,
         {
-          system: systemPrompt(),
+          // 대화이므로 chat(친구에게 말하듯)을 바탕으로 두고, 위 프롬프트에서
+          // "상대 말투에 맞춘다" 가 이를 덮어쓴다.
+          // 이모지는 상대가 썼을 때만 쓴다 — 대화에서는 빈도가 아니라 상대를 따라가는 게 맞다.
+          system: systemPrompt('chat', /\p{Extended_Pictographic}/u.test(reply)),
           toolName: 'write_reply',
           toolDescription: '받은 답글에 달 답글 본문을 반환한다.',
           maxTokens: 2000,
@@ -810,6 +892,9 @@ export async function generateOutboundComment(
           '- 칭찬만 하는 댓글, "좋은 글 감사합니다" 류의 빈 댓글은 쓰지 않는다.',
           '- 내 계정·글·제품을 언급하거나 링크를 넣지 않는다. 홍보로 읽히면 실패다.',
           '- 조언·훈계·평가하지 않는다.',
+          '- **말투는 원문에 맞춘다.** 원문이 반말이면 반말(해체: -어/-네/-더라)로, ' +
+            '존댓말이면 존댓말로 쓴다. 처음 말을 거는 자리라 애매하면 존댓말이 안전하다.',
+          '- 해라체("-다" 종결)는 쓰지 않는다.',
           '- 글의 결이 광고·판매·정치·논쟁이면 댓글을 쓸 가치가 없다. ' +
             'text 를 정확히 "SKIP" 한 단어로만 반환해라.',
         ].join('\n'),
@@ -822,7 +907,8 @@ export async function generateOutboundComment(
         },
         Schema,
         {
-          system: systemPrompt(),
+          // 처음 말을 거는 자리라 이모지도 상대가 먼저 쓴 경우에만 쓴다
+          system: systemPrompt('chat', /\p{Extended_Pictographic}/u.test(body)),
           toolName: 'write_comment',
           toolDescription: '남의 게시물에 남길 댓글 본문을 반환한다.',
           maxTokens: 2000,

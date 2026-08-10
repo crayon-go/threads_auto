@@ -21,6 +21,7 @@ import {
 import { createSelfThread } from '@/lib/services/composer'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { logInfo } from '@/lib/activity-log'
+import { VOICES, type VoiceKey } from '@/lib/services/voice'
 
 export type ActionResult = { ok: boolean; message: string }
 
@@ -31,10 +32,13 @@ function revalidateAll() {
 }
 
 const ANGLE_KEYS = Object.keys(ANGLES) as [PostAngle, ...PostAngle[]]
+const VOICE_KEYS = Object.keys(VOICES) as [VoiceKey, ...VoiceKey[]]
 
 const generateSchema = z.object({
   // 빈 문자열 = 무작위로 고르게 둔다
   angle: z.enum(ANGLE_KEYS, { error: '글의 결 값이 올바르지 않습니다.' }).nullable(),
+  // 빈 문자열 = 결·사진 유무를 보고 서버가 고른다
+  voice: z.enum(VOICE_KEYS, { error: '말투 값이 올바르지 않습니다.' }).nullable(),
   media: z.enum(['auto', 'none', 'video', '1', '2', '3'], {
     error: '첨부 방식 값이 올바르지 않습니다.',
   }),
@@ -53,16 +57,18 @@ export async function generatePostAction(
 ): Promise<ActionResult> {
   const parsed = generateSchema.safeParse({
     angle: emptyToNull(formData.get('angle')),
+    voice: emptyToNull(formData.get('voice')),
     media: String(formData.get('media') ?? 'none'),
     extra: emptyToNull(formData.get('extra')),
   })
   if (!parsed.success) {
     return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
   }
-  const { angle, media, extra } = parsed.data
+  const { angle, voice, media, extra } = parsed.data
 
   const result = await generateNewPost({
     angle: angle ?? undefined,
+    voice: voice ?? undefined,
     media: toMediaPlan(media),
     extraInstruction: extra ?? undefined,
     // 생성된 글은 사람이 반드시 한 번 본다. 자동 게시 모드여도 수동 생성은 큐에 세운다.
@@ -75,17 +81,18 @@ export async function generatePostAction(
     ok: true,
     message: result.mocked
       ? `목업 초안을 만들었습니다 (#${result.postId}). Claude 키가 없어 실제 문장은 생성되지 않았습니다.`
-      : `${ANGLES[result.angle].label} 글을 생성했습니다. (#${result.postId})`,
+      : `${ANGLES[result.angle].label} 글을 ${VOICES[result.voice].label} 말투로 생성했습니다. (#${result.postId})`,
   }
 }
 
 /** 이미 있는 초안의 본문을 다시 생성한다. 붙어 있는 미디어는 그대로 둔다. */
 export async function regenerateAction(
   postId: number,
-  opts: { angle?: PostAngle; extra?: string } = {},
+  opts: { angle?: PostAngle; voice?: VoiceKey; extra?: string } = {},
 ): Promise<ActionResult> {
   const result = await regeneratePost(postId, {
     angle: opts.angle,
+    voice: opts.voice,
     extraInstruction: opts.extra,
   })
   revalidateAll()
@@ -94,7 +101,7 @@ export async function regenerateAction(
     ok: true,
     message: result.mocked
       ? '목업 문장으로 채웠습니다. Claude 키를 설정하세요.'
-      : `${ANGLES[result.angle].label} 결로 다시 썼습니다.`,
+      : `${ANGLES[result.angle].label} 결 · ${VOICES[result.voice].label} 말투로 다시 썼습니다.`,
   }
 }
 

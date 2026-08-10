@@ -7,6 +7,7 @@ import { Button, SubmitButton } from '@/components/button'
 import { Field, Input, Textarea } from '@/components/form'
 import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, TEXT_LIMIT, validateTopicTag } from '@/lib/status'
 import type { PostRow } from '@/lib/services/queue'
+import type { VoiceKey } from '@/lib/services/voice'
 import { regenerateAction } from './actions'
 import {
   approveAction,
@@ -25,6 +26,26 @@ const ANGLE_LABEL: Record<string, string> = {
   progress: '변화 기록',
 }
 
+/** 말투 라벨 — 서버의 VOICES 와 같은 키. 어떤 말투로 쓴 글인지 승인 전에 보인다. */
+const VOICE_LABEL: Record<string, string> = {
+  chat: '친구한테 말하듯',
+  casual: '혼잣말·감탄',
+  scene: '장면을 그리듯',
+}
+
+/**
+ * "다시 생성" 옆의 말투 선택.
+ *
+ * 말투가 마음에 안 들어서 다시 누르는 경우가 대부분이라, 같은 말투로 또 쓰게 하면
+ * 몇 번을 눌러도 비슷한 글이 나온다. 비워 두면 기존 말투를 유지한다.
+ */
+const VOICE_CHOICES = [
+  { value: '', label: '말투 유지' },
+  { value: 'chat', label: '친구한테 말하듯' },
+  { value: 'casual', label: '혼잣말·감탄' },
+  { value: 'scene', label: '장면을 그리듯' },
+] as const
+
 export function QueueCard({
   post,
   canPublish,
@@ -41,6 +62,8 @@ export function QueueCard({
   const [regenerating, startRegenerate] = useTransition()
   const [result, setResult] = useState<ActionResult | null>(null)
   const [editing, setEditing] = useState(false)
+  // 재생성 시 바꿀 말투. '' 면 기존 말투를 그대로 쓴다.
+  const [nextVoice, setNextVoice] = useState('')
 
   function run(fn: () => Promise<ActionResult>) {
     startTransition(async () => setResult(await fn()))
@@ -52,6 +75,7 @@ export function QueueCard({
   const empty = !post.text
   const mocked = post.generated_by === 'mock'
   const angleLabel = post.angle ? ANGLE_LABEL[post.angle] : null
+  const voiceLabel = post.voice ? VOICE_LABEL[post.voice] : null
 
   return (
     <Card as="article">
@@ -63,6 +87,11 @@ export function QueueCard({
         {angleLabel ? (
           <span className="rounded-full border border-border px-2 py-0.5 text-[13px] text-muted-foreground">
             {angleLabel}
+          </span>
+        ) : null}
+        {voiceLabel ? (
+          <span className="rounded-full border border-border px-2 py-0.5 text-[13px] text-muted-foreground">
+            {voiceLabel}
           </span>
         ) : null}
         {post.topic_tag ? (
@@ -135,11 +164,30 @@ export function QueueCard({
                   : '같은 미디어로 본문만 다시 씁니다 (30~60초)'
               }
               onClick={() =>
-                startRegenerate(async () => setResult(await regenerateAction(post.id)))
+                startRegenerate(async () =>
+                  setResult(
+                    await regenerateAction(post.id, {
+                      voice: nextVoice === '' ? undefined : (nextVoice as VoiceKey),
+                    }),
+                  ),
+                )
               }
             >
               {empty ? 'AI 생성' : '다시 생성'}
             </Button>
+            <select
+              aria-label="다시 생성할 때 쓸 말투"
+              value={nextVoice}
+              onChange={(e) => setNextVoice(e.target.value)}
+              disabled={regenerating || pending}
+              className="min-h-[36px] cursor-pointer rounded-[var(--radius-md)] border border-border bg-card px-2 text-[13px] text-muted-foreground disabled:opacity-60"
+            >
+              {VOICE_CHOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
             <Button
               size="sm"
               variant="ghost"

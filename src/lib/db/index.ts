@@ -91,6 +91,14 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'variation_attempts', 'INTEGER NOT NULL DEFAULT 0')
   },
+
+  // 5) posts 에 voice(말투)를 추가한다.
+  //    angle 이 "무엇을 쓰나" 라면 voice 는 "어떻게 말하나" 다. 같은 질문글이어도
+  //    친구에게 말하듯 쓴 글과 혼잣말체 글의 반응이 다를 수 있어, 분석에서 비교하려면
+  //    angle 과 마찬가지로 생성 시점에 남겨야 한다.
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'voice', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {
@@ -128,7 +136,9 @@ function applySchema(db: Database.Database) {
       name: '지우',
       age: 32,
       job: '사무직 직장인',
-      tone: '담백하고 솔직한 반말체. 과장·홍보 말투 금지. 이모지는 문단당 1개 이하.',
+      // 종결어미 지시는 여기 쓰지 않는다 — voice.ts 가 담당한다. 여기엔 "성격" 만 적는다.
+      // ("반말체" 라고만 쓰면 모델이 일기 문체("~한다")로 해석한다. 실제로 그렇게 나왔다.)
+      tone: '솔직하고 담담한 사람. 과장하지 않고 홍보 말투를 쓰지 않는다.',
       interests: '홈트, 러닝, 식단 관리, 체중 기록, 아침 루틴, 카페, 주말 산책',
       bio:
         '평일엔 앉아서 일하고 퇴근 후에 홈트와 러닝으로 버티는 32세 직장인. ' +
