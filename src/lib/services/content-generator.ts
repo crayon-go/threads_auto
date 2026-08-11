@@ -55,10 +55,16 @@ export const ANGLES = {
       '선택지를 번호로 제시하면 답글이 잘 달린다 — 어울리는 소재라면 써도 좋다.',
   },
   daily: {
-    label: '일상 기록',
+    label: '일상에서 있었던 일',
+    // 이전 지시는 "장면과 감각에서 끝낸다" 였다. 그 결과 냉장고 문을 열고 두부를 굽는
+    // 장면만 나열하다 끝나는 글이 나왔다 — 사용자가 "무슨 말을 하려는지 모르겠다" 고 한
+    // 그 글이다. 교훈을 막으려던 지시가 **할 말 자체를 없앴다.** 사건을 요구하도록 바꾼다.
     prompt:
-      '오늘 있었던 작은 장면 하나를 그대로 적는 글. 교훈으로 정리하지 말고 장면과 감각에서 끝낸다. ' +
-      '"오늘도 해냈다" 류의 결론을 붙이지 않는다.',
+      '오늘 있었던 일 중 **누군가에게 말할 만한 것 하나**를 쓴다. 기준은 이거다: ' +
+      '친구를 만나서 "야 오늘 이런 일 있었어" 라고 꺼낼 만한 일인가? ' +
+      '예상과 달랐던 일, 웃겼던 일, 좀 짜증났던 일, 새로 알게 된 것, 남이 한 말 — 이런 게 사건이다. ' +
+      '냉장고를 열고 두부를 굽고 설거지를 하는 것은 사건이 아니다. ' +
+      '교훈으로 정리하거나 "오늘도 해냈다" 로 닫지는 않는다. 사건 자체가 재미면 그걸로 끝나도 된다.',
   },
   struggle: {
     label: '솔직한 어려움',
@@ -77,8 +83,11 @@ export const ANGLES = {
   progress: {
     label: '변화 기록',
     prompt:
-      '조금씩 달라진 지점을 기록하는 글. 숫자를 쓰더라도 자랑이 아니라 관찰로 쓴다. ' +
-      '남과 비교하지 않는다. 혼잣말처럼 툭 던지는 느낌이 어울린다.',
+      '전에는 안 됐는데 지금은 되는 것 하나를 쓴다. **뭐가 어떻게 달라졌는지 구체적으로** 쓴다 — ' +
+      '전에는 이랬고 지금은 이렇다가 둘 다 있어야 한다. 숫자·거리·시간·횟수를 넣으면 좋다. ' +
+      '자랑이 아니라 관찰로 쓰고 남과 비교하지 않는다. ' +
+      // "영수증도 기록이었구나 싶었음" 같은 마무리가 여기서 나왔다.
+      '사소한 변화에서 인생의 교훈을 끌어내려 하지 마라. 달라진 사실만 말하고 끝낸다.',
   },
 } as const
 
@@ -129,8 +138,21 @@ function wantsEmoji(recent: string[], base = 0.6): boolean {
   return Math.random() < p
 }
 
-function systemPrompt(voice: VoiceKey = 'chat', emoji = false): string {
+/**
+ * 시스템 프롬프트.
+ *
+ * `kind` 로 게시물용과 답글용을 나눈다. 나누는 이유: 아래 "글의 요건"·"예시" 블록은
+ * **게시물에만** 맞는 지시다. 120자 답글에 "사건이 있어야 한다", "빈 줄 덩어리 2~4개",
+ * "구체적인 숫자를 넣어라" 를 걸면 답글이 작은 게시물처럼 길어진다. 답글에는 시(詩)를
+ * 쓰지 말라는 최소 규칙만 남긴다.
+ */
+function systemPrompt(
+  voice: VoiceKey = 'chat',
+  emoji = false,
+  kind: 'post' | 'reply' = 'post',
+): string {
   const persona = getPersona()
+  const forPost = kind === 'post'
   return [
     '너는 아래 인물로서 한국어 Threads(스레드) 게시물을 쓴다. AI 가 아니라 그 사람으로 쓴다.',
     '',
@@ -143,21 +165,13 @@ function systemPrompt(voice: VoiceKey = 'chat', emoji = false): string {
     '말투에서 지켜야 할 것:',
     VOICE_BANS,
     '',
+    // 여기까지의 지시는 전부 "어떻게 말하나" 였다. "무슨 말을 하나" 를 요구하는 규칙이
+    // 하나도 없었고, 그래서 장면만 예쁘게 나열하다 끝나는 글이 나왔다.
+    // 사용자 지적: "이거는 대체 무슨말을 하려는건지도 모르겠어."
+    ...(forPost ? postContentRules() : REPLY_CONTENT_RULES),
     '## 형식 규칙',
-    `- 본문은 ${TEXT_LIMIT}자 이하. 실제로는 120~300자가 가장 잘 읽힌다.`,
-    // 스레드는 좁은 화면에서 읽는다. 문단 단위로만 끊으면 문단 하나가 통째로 벽이 된다.
-    // "문단 1~3개" 라고만 했더니 실제로 그렇게 나왔다 → 줄 단위 규칙을 따로 준다.
-    '- **한 줄은 짧게 쓴다.** 한 줄에 한 호흡, 길어도 40자 안쪽이다. ' +
-      '문장이 완전히 끝나지 않아도 의미가 끊기는 자리에서 개행한다 — ' +
-      '스레드는 좁은 화면에서 읽어서 줄이 길면 그냥 넘긴다.',
-    '- 개행을 넣는 자리: 화제가 바뀌는 곳, 시간이 넘어가는 곳("근데", "그래서", "요즘은"), ' +
-      '한 박자 쉬어야 하는 곳. 접속사나 조사 뒤에서 끊어도 자연스럽다.',
-    // 답글도 이 시스템 프롬프트를 쓴다. 120자 답글에 빈 줄 덩어리를 2~4개 만들면 안 된다.
-    '- 게시물 본문이라면 빈 줄로 묶은 덩어리를 2~4개 둔다. 그 안에서도 위처럼 줄을 나눈다. ' +
-      '답글처럼 짧은 글은 빈 줄 없이 한두 줄로 끝내도 된다.',
-    '- 선택지·목록을 낼 때는 **항목마다 개행한다.** 한 줄에 몰아 쓰지 않는다.',
-    '- 해시태그를 본문에 넣지 않는다 (태그는 topic_tag 로 따로 낸다).',
-    '- 마케팅 말투, 구독 유도, "여러분~" 같은 방송 말투를 쓰지 않는다.',
+    ...(forPost ? postFormatRules() : []),
+    // 이모지 지시와 개행 표기 규칙은 게시물·답글 공통이다.
     // 넣을지 말지는 wantsEmoji() 가 이미 정했다. 여기서는 "이번 글은 이렇게 해라" 만 준다.
     emoji
       ? '- **이번 글에는 이모지를 1개 넣는다.** 감정이 실제로 나오는 자리에 넣고, ' +
@@ -166,28 +180,95 @@ function systemPrompt(voice: VoiceKey = 'chat', emoji = false): string {
         '홍보 계정처럼 보여서 쓰지 않는다.'
       : '- **이번 글에는 이모지를 넣지 않는다.** 감정은 "ㅋㅋ", ";;", ".." 같은 표기나 ' +
         '말투로 낸다.',
+    '- 해시태그를 본문에 넣지 않는다.',
+    '- 마케팅 말투, 구독 유도, "여러분~" 같은 방송 말투를 쓰지 않는다.',
     '- 줄바꿈은 실제 개행으로 넣는다. \\n 같은 문자를 그대로 쓰지 않는다.',
     '',
-    // 규칙만으로는 "짧게" 가 안 지켜진다. 같은 내용을 두 형태로 나란히 보여 준다.
-    '## 줄 나누기 예시',
-    '이렇게 쓰지 않는다 (한 줄이 길다):',
-    '「사무실에 간식 서랍이 있어. 누가 여행 다녀오면 채워지고, 오후 3시쯤 되면 다들 하나씩 ' +
-      '꺼내가거든. 나는 딱히 배가 고픈 것도 아닌데 서랍 열리는 소리 들리면 손이 같이 가더라;;」',
-    '',
-    '이렇게 쓴다 (같은 내용, 호흡대로 끊음):',
-    '「사무실에 간식 서랍이 있어.',
-    '누가 여행 다녀오면 채워지고,',
-    '오후 3시쯤 되면 다들 하나씩 꺼내가거든.',
-    '',
-    '나는 딱히 배가 고픈 것도 아닌데',
-    '서랍 열리는 소리 들리면 손이 같이 가더라;;」',
-    '',
+    ...(forPost ? POST_EXAMPLE : []),
     '## 금지',
     '- 의학적 효능·체중 감량 수치를 보장하는 표현',
     '- 특정 제품·브랜드를 먼저 언급하는 것',
     '- 남을 가르치거나 훈계하는 어조',
   ].join('\n')
 }
+
+/** 답글에 걸리는 최소 규칙. 게시물 요건(사건·숫자·덩어리)을 답글에 걸면 답글이 길어진다. */
+const REPLY_CONTENT_RULES = [
+  '## 쓰지 않는 것',
+  '- 분위기·감각 묘사로 여운을 남기는 문장 ("기름 튀는 소리가 저녁 배경음" 류). 시를 쓰는 게 아니다.',
+  '- 사소한 일에서 교훈이나 깨달음을 끌어내는 마무리.',
+  '- 명사로 끝나는 조각을 늘어놓는 것.',
+  '',
+]
+
+/** 게시물에만 걸리는 내용 요건. 답글에는 넣지 않는다. */
+function postContentRules(): string[] {
+  return [
+    '## 글의 요건 (형식보다 이게 먼저다)',
+    '**한 문장으로 요약할 수 있는 내용이 있어야 한다.** 쓰기 전에 스스로 물어라 — ' +
+      '"이 글을 한 줄로 말하면 뭔데?" 답이 안 나오면 그 글은 쓰지 않는다.',
+    '읽는 사람이 얻는 게 하나는 있어야 한다. 셋 중 하나면 된다:',
+    '- 웃긴다 (예상 밖의 일, 내가 좀 웃겨진 순간)',
+    '- 공감된다 (나도 저런다 싶은 구체적인 상황)',
+    '- 새로 알았다 (해 보니 이랬다, 이런 게 있더라)',
+    '',
+    '**구체적인 사실을 넣어라.** 숫자, 시간, 가격, 누가 한 말, 브랜드 없는 물건 이름. ' +
+      '"운동을 좀 했어" 가 아니라 "3km 뛰려다 1.8km 에서 걸었어" 다. ' +
+      '구체적인 게 없으면 읽는 사람이 붙잡을 데가 없다.',
+    '',
+    // 아래 목록은 전부 실제로 나온 글에서 뽑았다. 규칙으로만 막으면 또 나온다.
+    '### 절대 쓰지 않는 글 (AI 가 쓴 것처럼 읽히는 것들)',
+    '- **장면만 늘어놓고 끝나는 글.** 냉장고를 열고, 서서 보다가, 두부를 굽고, 문을 다시 ' +
+      '열었다 — 이건 무슨 말을 하려는 글인지 알 수 없다. 아무 일도 일어나지 않았기 때문이다.',
+    '- **감각·분위기 묘사로 여운을 남기는 글.** "기름 튀는 소리가 오늘 저녁 배경음", ' +
+      '"찬 바람 나오는 소리랑 냉장고 조명 하나" — 시를 쓰는 게 아니다.',
+    '- **사소한 것에서 억지로 의미를 찾는 마무리.** "영수증도 기록이었구나 싶었음", ' +
+      '"이런 게 하나씩 눈에 띄면 좀 안심돼", "빈자리 하나 생긴 게 눈에 들어오네" 같은 ' +
+      '깨달음 투의 닫는 문장은 쓰지 않는다. 그냥 있었던 일에서 끝내라.',
+    '- **아무 일도 안 일어나는 글.** 문을 열고 서 있다가 뭘 만들어 먹은 건 사건이 아니다. ' +
+      '예상과 다른 일이 생겼거나, 남이 뭘 했거나, 내가 뭘 잘못했거나 해야 사건이다.',
+    '',
+  ]
+}
+
+/** 게시물 본문의 형식 규칙 (길이·줄 나누기·덩어리). 답글에는 걸지 않는다. */
+function postFormatRules(): string[] {
+  return [
+    `- 본문은 ${TEXT_LIMIT}자 이하. 실제로는 120~300자가 가장 잘 읽힌다.`,
+    // 스레드는 좁은 화면에서 읽는다. 문단 단위로만 끊으면 문단 하나가 통째로 벽이 된다.
+    // "문단 1~3개" 라고만 했더니 실제로 그렇게 나왔다 → 줄 단위 규칙을 따로 준다.
+    '- **한 줄은 짧게 쓴다.** 한 줄에 한 호흡, 길어도 40자 안쪽이다. ' +
+      '**첫 줄도 예외가 아니다** — 첫 줄이 길면 그 자리에서 넘긴다. ' +
+      '문장이 완전히 끝나지 않아도 의미가 끊기는 자리에서 개행한다.',
+    '- 개행을 넣는 자리: 화제가 바뀌는 곳, 시간이 넘어가는 곳("근데", "그래서", "요즘은"), ' +
+      '한 박자 쉬어야 하는 곳. 접속사나 조사 뒤에서 끊어도 자연스럽다.',
+    '- 빈 줄로 묶은 덩어리를 2~4개 둔다. 그 안에서도 위처럼 줄을 나눈다.',
+    '- 선택지·목록을 낼 때는 **항목마다 개행한다.** 한 줄에 몰아 쓰지 않는다.',
+  ]
+}
+
+// 규칙만으로는 안 지켜진다. **나쁜 글 / 좋은 글**을 나란히 보여 준다.
+// 예시 자체가 "사건이 있는 글" 이어야 한다 — 예시가 분위기 글이면 그걸 따라 쓴다.
+const POST_EXAMPLE = [
+  '## 예시',
+    '이렇게 쓰지 않는다 (아무 일도 안 일어나고, 줄도 길다):',
+    '「퇴근하고 냉장고 열었는데 어제 사둔 두부가 뒤쪽에 그대로. 한참 서서 문만 열고 있었어. ' +
+      '결국 두부 꺼내서 팬에 그냥 구웠음. 기름 튀는 소리가 오늘 저녁 배경음.」',
+    '→ 무슨 말을 하려는 글인지 알 수 없다. 사건이 없고 묘사만 있다.',
+    '',
+    '이렇게 쓴다 (사건이 있고, 호흡대로 끊음):',
+    '「퇴근하고 두부 부쳐 먹으려고 냉장고 열었는데',
+    '두부가 없어.',
+    '분명 어제 사왔는데.',
+    '',
+    '한참 찾다가 결국 라면 끓였고',
+    '먹고 나서 장바구니 그대로 현관에 있는 걸 봤어;;',
+    '두부는 거기 들어 있었음ㅋㅋ',
+    '',
+  '냉장고에 넣은 기억까지 있는 게 제일 무서워..」',
+  '→ 예상과 다른 일이 일어나고, 내가 좀 웃겨졌다. 한 줄 요약이 된다.',
+  '',
+]
 
 /**
  * 최근 글을 프롬프트에 넣을 때 쓰는 발췌.
@@ -226,7 +307,10 @@ function userPrompt(opts: {
       parts.push(
         '## 첨부: 아래 이미지',
         '함께 올라갈 실제 사진이다. **사진에 보이는 것과 이어지는 글**을 쓴다. ' +
-          '사진을 그대로 묘사("~가 있다")하지 말고, 그 장면에서 시작해 내 이야기로 넘어간다.',
+          '사진을 그대로 묘사("~가 있다")하지 말고, 그 장면에서 시작해 내 이야기로 넘어간다. ' +
+          // 사진이 붙으면 묘사로만 채우려는 경향이 강하다. 사진은 이미 보이니 설명이 필요 없다.
+          '사진이 이미 보여 주는 것을 글로 다시 설명하지 마라 — 사진에 안 나오는 이야기를 써라. ' +
+          '무슨 일이 있었는지, 왜 찍었는지, 그때 뭐가 예상과 달랐는지.',
       )
     }
   }
@@ -249,7 +333,11 @@ function userPrompt(opts: {
 
   parts.push(
     '',
-    'topic_tag 은 이 글의 주제를 나타내는 한국어 낱말 하나로 낸다 (예: 아침루틴, 홈트, 식단기록). ' +
+    '## 쓰는 순서',
+    '1. 먼저 `point` 에 이 글의 한 줄 요약을 쓴다. **사건이 담긴 한 문장**이어야 한다. ' +
+      '분위기나 상황만 적히면 그 소재를 버리고 다른 소재로 바꿔라.',
+    '2. 그 다음 `text` 에 본문을 쓴다. point 에 적은 그 이야기를 쓴다.',
+    '3. `topic_tag` 은 이 글의 주제를 나타내는 한국어 낱말 하나로 낸다 (예: 아침루틴, 홈트, 식단기록). ' +
       '마침표(.)와 앰퍼샌드(&)는 쓸 수 없고 50자 이하다. 해시 기호(#)는 붙이지 않는다.',
   )
   return parts.join('\n')
@@ -258,6 +346,12 @@ function userPrompt(opts: {
 /* ── 응답 스키마 ─────────────────────────────────────────── */
 
 const DraftResult = z.object({
+  /**
+   * 본문보다 **먼저** 채우게 하는 필드. 순서가 요점이다 — 도구 인자를 위에서 아래로
+   * 채우므로, 한 줄 요약을 먼저 쓰게 하면 그것이 본문의 방향을 잡는다. 나중에 요약하게
+   * 하면 이미 쓴 분위기 글에 사후 설명을 붙일 뿐이다.
+   */
+  point: z.string().min(1),
   text: z.string().min(1),
   topic_tag: z.string().min(1),
   alt_texts: z.array(z.string()).optional(),
@@ -266,9 +360,20 @@ type DraftResult = z.infer<typeof DraftResult>
 
 function draftJsonSchema(imageCount: number) {
   const props: Record<string, unknown> = {
+    // properties 순서 = 모델이 채우는 순서. point 를 맨 앞에 두는 것이 의도다.
+    point: {
+      type: 'string',
+      description:
+        '본문을 쓰기 전에 먼저 채운다. 이 글을 한 문장으로 말하면 무엇인가? ' +
+        '예: "두부 사놓고 못 찾아서 라면 끓였는데 장바구니에 그대로 있었다". ' +
+        '"냉장고를 열고 저녁을 준비하는 장면" 처럼 분위기만 적으면 안 된다 — 사건을 적어라. ' +
+        '여기에 쓸 말이 없으면 글 소재를 바꿔라.',
+    },
     text: {
       type: 'string',
-      description: `게시물 본문. ${TEXT_LIMIT}자 이하. 해시태그를 넣지 않는다.`,
+      description:
+        `게시물 본문. ${TEXT_LIMIT}자 이하. 해시태그를 넣지 않는다. ` +
+        'point 에 적은 그 이야기를 쓴다.',
     },
     topic_tag: {
       type: 'string',
@@ -285,7 +390,7 @@ function draftJsonSchema(imageCount: number) {
   return {
     type: 'object' as const,
     properties: props,
-    required: ['text', 'topic_tag'],
+    required: ['point', 'text', 'topic_tag'],
   }
 }
 
@@ -366,6 +471,7 @@ async function visionInputsFor(assets: { path: string; kind: string }[]): Promis
  */
 function mockDraft(angle: PostAngle, hasMedia: boolean): DraftResult {
   return {
+    point: '[목업] 이 글의 한 줄 요약이 들어갈 자리입니다.',
     text:
       `[목업] ${ANGLES[angle].label} 결의 글이 들어갈 자리입니다.` +
       (hasMedia ? ' 첨부된 사진과 이어지는 내용이 됩니다.' : '') +
@@ -379,6 +485,8 @@ function mockDraft(angle: PostAngle, hasMedia: boolean): DraftResult {
 export type GenerateTextResult = {
   text: string
   topic_tag: string | null
+  /** 모델이 본문을 쓰기 전에 스스로 적은 한 줄 요약. 승인 화면에서 사람이 본다. */
+  point: string | null
   alt_texts: string[]
   angle: PostAngle
   voice: VoiceKey
@@ -410,6 +518,7 @@ export async function generateDraftText(opts: {
     const m = mockDraft(angle, hasMedia)
     return { ...m, alt_texts: [], angle, voice, mocked: true }
   }
+
 
   const images = await visionInputsFor(assets)
   const schema = draftJsonSchema(images.length)
@@ -470,6 +579,7 @@ export async function generateDraftText(opts: {
   return {
     text: fitted.text,
     topic_tag: tag,
+    point: result.point.trim() || null,
     alt_texts: (result.alt_texts ?? []).slice(0, images.length),
     angle,
     voice,
@@ -600,7 +710,8 @@ export async function generateNewPost(
       .prepare(
         `UPDATE posts
             SET text=@text, topic_tag=@topic_tag, media_type=@media_type,
-                angle=@angle, voice=@voice, generated_by=@generated_by, status=@status,
+                angle=@angle, voice=@voice, point=@point,
+                generated_by=@generated_by, status=@status,
                 updated_at=${SQL_NOW}
           WHERE id=@id`,
       )
@@ -611,6 +722,7 @@ export async function generateNewPost(
         media_type: mediaType,
         angle: gen.angle,
         voice: gen.voice,
+        point: gen.point,
         generated_by: gen.mocked ? 'mock' : 'ai',
         status,
       })
@@ -682,7 +794,7 @@ export async function regeneratePost(
       .prepare(
         `UPDATE posts
             SET text=@text, topic_tag=@topic_tag, angle=@angle, voice=@voice,
-                generated_by=@generated_by, updated_at=${SQL_NOW}
+                point=@point, generated_by=@generated_by, updated_at=${SQL_NOW}
           WHERE id=@id`,
       )
       .run({
@@ -691,6 +803,7 @@ export async function regeneratePost(
         topic_tag: gen.topic_tag,
         angle: gen.angle,
         voice: gen.voice,
+        point: gen.point,
         generated_by: gen.mocked ? 'mock' : 'ai',
       })
 
@@ -870,7 +983,7 @@ export async function generateReplyText(
           // 대화이므로 chat(친구에게 말하듯)을 바탕으로 두고, 위 프롬프트에서
           // "상대 말투에 맞춘다" 가 이를 덮어쓴다.
           // 이모지는 상대가 썼을 때만 쓴다 — 대화에서는 빈도가 아니라 상대를 따라가는 게 맞다.
-          system: systemPrompt('chat', /\p{Extended_Pictographic}/u.test(reply)),
+          system: systemPrompt('chat', /\p{Extended_Pictographic}/u.test(reply), 'reply'),
           toolName: 'write_reply',
           toolDescription: '받은 답글에 달 답글 본문을 반환한다.',
           maxTokens: 2000,
@@ -932,7 +1045,7 @@ export async function generateOutboundComment(
         Schema,
         {
           // 처음 말을 거는 자리라 이모지도 상대가 먼저 쓴 경우에만 쓴다
-          system: systemPrompt('chat', /\p{Extended_Pictographic}/u.test(body)),
+          system: systemPrompt('chat', /\p{Extended_Pictographic}/u.test(body), 'reply'),
           toolName: 'write_comment',
           toolDescription: '남의 게시물에 남길 댓글 본문을 반환한다.',
           maxTokens: 2000,

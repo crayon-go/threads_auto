@@ -115,6 +115,13 @@ export function QueueCard({
         <EditForm post={post} onDone={closeEdit} />
       ) : (
         <>
+          {/* 모델이 본문을 쓰기 전에 적은 한 줄. 이게 시시하면 본문도 시시해서,
+              전문을 다 읽지 않고도 거절할지 판단할 수 있다. */}
+          {post.point ? (
+            <p className="mb-2 border-l-2 border-border pl-2 text-[13px] text-muted-foreground">
+              한 줄 요약 · {post.point}
+            </p>
+          ) : null}
           <p className="text-[15px] whitespace-pre-wrap">
             {post.text || (
               <span className="text-muted-foreground">

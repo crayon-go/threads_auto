@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS posts (
   error                TEXT,
   angle                TEXT,              -- 글의 결(question/daily/...). 어느 결이 잘 먹혔는지 분석용
   voice                TEXT,              -- 말투(chat/casual/scene). 어느 말투가 잘 먹혔는지 분석용
+  point                TEXT,              -- 모델이 스스로 요약한 "이 글의 한 줄". 승인 전에 사람이 보는 검증용
   generated_by         TEXT,              -- 'ai' | 'mock' | NULL(사람이 직접 씀)
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))

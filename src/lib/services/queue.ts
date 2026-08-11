@@ -22,6 +22,12 @@ export type PostRow = {
   angle: string | null
   /** 말투 — voice.ts 의 VOICES 키. 사람이 직접 쓴 글은 null */
   voice: string | null
+  /**
+   * 모델이 본문을 쓰기 전에 스스로 적은 "이 글의 한 줄".
+   * 승인 화면에서 이것만 읽어도 무슨 말을 하려는 글인지 판단할 수 있다 —
+   * 한 줄이 시시하면 본문도 시시하다.
+   */
+  point: string | null
   /** 'ai' | 'mock' | null(사람이 직접 씀). 목업 글이 실수로 게시되지 않게 UI 가 본다 */
   generated_by: string | null
   created_at: string
