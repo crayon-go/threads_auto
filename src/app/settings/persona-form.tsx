@@ -108,7 +108,7 @@ export function PersonaForm({ persona }: { persona: Persona }) {
         </Field>
 
         <Field label="말투" htmlFor="tone" hint="예: 담백한 반말체, 이모지 최소, 과장 금지">
-          <GrowTextarea id="tone" name="tone" maxLength={600} defaultValue={persona.tone ?? ''} />
+          <GrowTextarea id="tone" name="tone" maxLength={1000} defaultValue={persona.tone ?? ''} />
         </Field>
 
         <Field

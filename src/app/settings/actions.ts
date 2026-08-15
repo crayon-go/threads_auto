@@ -12,7 +12,7 @@ const personaSchema = z.object({
   name: z.string().trim().min(1, '이름을 입력하세요.').max(40),
   age: z.coerce.number().int().min(1).max(120).nullable(),
   job: z.string().trim().max(80).nullable(),
-  tone: z.string().trim().max(600).nullable(),
+  tone: z.string().trim().max(1000).nullable(),
   // 여러 줄로 적을 수 있게 열어 뒀으므로 한 줄이던 때보다 한도를 넉넉히 둔다
   interests: z.string().trim().max(1200).nullable(),
   bio: z.string().trim().max(2000).nullable(),
