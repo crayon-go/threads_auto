@@ -1,12 +1,67 @@
 'use client'
 
-import { useActionState } from 'react'
+import { useActionState, useEffect, useRef, useState } from 'react'
 import { Save, UserRound } from 'lucide-react'
 import { Card, CardTitle, Alert } from '@/components/ui'
 import { Field, Input, Textarea } from '@/components/form'
 import { SubmitButton } from '@/components/button'
 import { savePersona, type ActionResult } from './actions'
 import type { Persona } from '@/lib/services/persona'
+
+/**
+ * 글자 수 한도에 맞춰 기본 높이를 잡고, 입력이 길어지면 스크롤 대신 세로로 늘어나는 입력칸.
+ *
+ * `rows` 를 손으로 정하지 않는 이유: 한도가 600자인 칸과 2000자인 칸이 같은 높이면
+ * 긴 칸은 계속 스크롤해야 한다. 한도에서 높이를 계산하면 둘이 저절로 비례한다.
+ * 150 으로 나누는 건 실측 대신 눈금 맞추기다 — 600/1200/2000자가 각각 4·8·12줄이 되어
+ * 차이가 눈에 보이고, 12줄을 넘기면 저장 버튼이 화면 밖으로 밀려난다.
+ * 어차피 넘치는 만큼은 아래 `fit()` 이 입력하는 대로 늘려 준다.
+ */
+function GrowTextarea({
+  maxLength,
+  defaultValue,
+  ...rest
+}: {
+  id: string
+  name: string
+  maxLength: number
+  defaultValue: string
+  className?: string
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const [len, setLen] = useState(defaultValue.length)
+  const rows = Math.min(12, Math.max(4, Math.round(maxLength / 150)))
+
+  // 내용에 맞춰 높이를 맞춘다. 처음 그릴 때도 한 번 해야 이미 저장된 긴 글이 잘리지 않는다.
+  const fit = (el: HTMLTextAreaElement) => {
+    el.style.height = 'auto'
+    // 기본 높이(rows)보다 작아지지는 않게 둔다 — 빈 칸이 한 줄로 쪼그라들면 눌러쓰기 어렵다
+    el.style.height = `${Math.max(el.scrollHeight, el.clientHeight)}px`
+  }
+  useEffect(() => {
+    if (ref.current) fit(ref.current)
+  }, [])
+
+  return (
+    <>
+      <Textarea
+        {...rest}
+        ref={ref}
+        rows={rows}
+        maxLength={maxLength}
+        defaultValue={defaultValue}
+        onInput={(e) => {
+          const el = e.currentTarget
+          setLen(el.value.length)
+          fit(el)
+        }}
+      />
+      <p className="tnum text-right font-mono text-xs text-muted-foreground">
+        {len} / {maxLength}
+      </p>
+    </>
+  )
+}
 
 export function PersonaForm({ persona }: { persona: Persona }) {
   const [state, action] = useActionState<ActionResult | null, FormData>(savePersona, null)
@@ -42,18 +97,18 @@ export function PersonaForm({ persona }: { persona: Persona }) {
         <Field
           label="관심사"
           htmlFor="interests"
-          hint="콤마로 구분. 글 주제를 뽑는 재료가 됩니다."
+          hint="줄바꿈 또는 콤마로 여러 개를 적을 수 있습니다. 글 주제를 뽑는 재료가 됩니다."
         >
-          <Input
+          <GrowTextarea
             id="interests"
             name="interests"
+            maxLength={1200}
             defaultValue={persona.interests ?? ''}
-            maxLength={600}
           />
         </Field>
 
         <Field label="말투" htmlFor="tone" hint="예: 담백한 반말체, 이모지 최소, 과장 금지">
-          <Textarea id="tone" name="tone" rows={2} defaultValue={persona.tone ?? ''} maxLength={600} />
+          <GrowTextarea id="tone" name="tone" maxLength={600} defaultValue={persona.tone ?? ''} />
         </Field>
 
         <Field
@@ -61,7 +116,7 @@ export function PersonaForm({ persona }: { persona: Persona }) {
           htmlFor="bio"
           hint="어떤 사람인지. 경험이 구체적이면 글이 덜 뻔해집니다."
         >
-          <Textarea id="bio" name="bio" rows={4} defaultValue={persona.bio ?? ''} maxLength={2000} />
+          <GrowTextarea id="bio" name="bio" maxLength={2000} defaultValue={persona.bio ?? ''} />
         </Field>
 
         <Field
@@ -69,12 +124,11 @@ export function PersonaForm({ persona }: { persona: Persona }) {
           htmlFor="system_prompt_extra"
           hint="프롬프트 끝에 그대로 덧붙습니다. 금지 표현이나 지켜야 할 규칙을 적으세요."
         >
-          <Textarea
+          <GrowTextarea
             id="system_prompt_extra"
             name="system_prompt_extra"
-            rows={4}
-            defaultValue={persona.system_prompt_extra ?? ''}
             maxLength={2000}
+            defaultValue={persona.system_prompt_extra ?? ''}
             className="font-mono text-xs"
           />
         </Field>

@@ -1,4 +1,9 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
+import type {
+  ComponentPropsWithRef,
+  InputHTMLAttributes,
+  ReactNode,
+  SelectHTMLAttributes,
+} from 'react'
 
 /** 라벨은 항상 보이게 한다 (placeholder를 라벨로 쓰지 않는다) */
 export function Field({
@@ -38,10 +43,9 @@ export function Input({ className = '', ...rest }: InputHTMLAttributes<HTMLInput
   return <input {...rest} className={`${CONTROL_CLASS} min-h-[40px] md:min-h-[36px] ${className}`} />
 }
 
-export function Textarea({
-  className = '',
-  ...rest
-}: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+// ref 를 받는다 — 내용에 맞춰 높이를 늘리려면 부르는 쪽이 DOM 노드를 잡아야 한다.
+// React 19 는 함수 컴포넌트가 ref 를 그냥 prop 으로 받으므로 forwardRef 가 필요 없다.
+export function Textarea({ className = '', ...rest }: ComponentPropsWithRef<'textarea'>) {
   return <textarea {...rest} className={`${CONTROL_CLASS} resize-y leading-relaxed ${className}`} />
 }
 
