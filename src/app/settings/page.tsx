@@ -1,11 +1,9 @@
 import { CheckCircle2, Clock, KeyRound, Plug, RefreshCw, Timer, XCircle } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle, PageHeader } from '@/components/ui'
-import { PersonaForm } from './persona-form'
 import { ScheduleForm } from './schedule-form'
 import { TokenForm } from './token-form'
 import type { ActionResult } from './actions'
 import { getSettings, publicSettings } from '@/lib/settings'
-import { getPersona } from '@/lib/services/persona'
 import { tokenStatus } from '@/lib/services/token-status'
 import {
   claudeBackend,
@@ -27,7 +25,6 @@ export default async function SettingsPage({
 }) {
   const params = await searchParams
   const settings = getSettings()
-  const persona = getPersona()
   const token = tokenStatus(settings)
   const ready = integrationReadiness()
   const backend = claudeBackend()
@@ -51,7 +48,10 @@ export default async function SettingsPage({
 
   return (
     <>
-      <PageHeader title="설정" description="페르소나, 게시 스케줄, 연동 상태를 관리합니다." />
+      <PageHeader
+        title="설정"
+        description="게시 스케줄, 연동 상태, 토큰을 관리합니다. 페르소나는 왼쪽 메뉴의 '페르소나' 에서 편집합니다."
+      />
 
       <div className="flex flex-col gap-3">
         <Card as="section">
@@ -213,7 +213,6 @@ export default async function SettingsPage({
           </ul>
         </Card>
 
-        <PersonaForm persona={persona} />
         {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
         <ScheduleForm settings={publicSettings(settings)} />
       </div>

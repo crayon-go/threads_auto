@@ -70,8 +70,7 @@ export function PersonaForm({ persona }: { persona: Persona }) {
     <Card as="section">
       <CardTitle icon={UserRound}>작성자 페르소나</CardTitle>
       <p className="mb-3 text-xs text-muted-foreground">
-        여기 적은 내용이 글과 답글 생성 프롬프트에 그대로 들어갑니다. 구체적인 경험과 말투를 적을수록
-        일관된 글이 나옵니다.
+        구체적인 경험과 말투를 적을수록 일관된 글이 나옵니다. 저장하면 다음 생성부터 반영됩니다.
       </p>
 
       <form action={action} className="flex flex-col gap-3">

@@ -14,6 +14,7 @@ import {
   ScrollText,
   Search,
   Settings,
+  UserRound,
   Wand2,
   X,
   type LucideIcon,
@@ -33,6 +34,8 @@ const NAV: NavItem[] = [
   { href: '/studio', label: '이미지 생성', icon: Wand2 },
   { href: '/analytics', label: '분석', icon: BarChart3 },
   { href: '/logs', label: '활동 로그', icon: ScrollText },
+  // 페르소나·설정은 둘 다 "한 번 정해 두는 값" 이라 붙여 둔다
+  { href: '/persona', label: '페르소나', icon: UserRound },
   { href: '/settings', label: '설정', icon: Settings },
 ]
 
