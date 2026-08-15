@@ -1,10 +1,12 @@
 'use client'
 
 import { useActionState, useCallback, useEffect, useState } from 'react'
-import { Download, Inbox, Wand2 } from 'lucide-react'
+import { Dices, Download, Inbox, Wand2 } from 'lucide-react'
 import { Alert, Badge } from '@/components/ui'
 import { Button, SubmitButton } from '@/components/button'
 import { Field, Input, Select, Textarea } from '@/components/form'
+import { AXIS_LABELS, randomVariationPrompt } from '@/lib/services/studio-prompt'
+import { SourceTile } from './source-preview'
 import {
   pollJob,
   sendSelectedToInbox,
@@ -29,6 +31,14 @@ const QUALITY = [
 
 const COUNTS = [1, 2, 3, 4, 5, 6, 7, 8]
 
+/**
+ * 기본값. 이 화면의 용도가 "같은 사진을 다른 사람이 찍은 것처럼 여러 판 뽑아 고르기" 라서,
+ * 한 장씩 확인하는 게 아니라 4장을 한 번에 뽑아 비교하는 쪽이 기본 동선이다.
+ */
+const DEFAULT_COUNT = 4
+/** 기본 모델. 없으면 배포 목록의 첫 번째로 떨어진다. */
+const DEFAULT_MODEL = 'gpt-image-2'
+
 /** 폴링 간격. 최소 45초가 걸리는 작업이라 촘촘히 물어볼 이유가 없다. */
 const POLL_MS = 3000
 
@@ -41,8 +51,14 @@ export function StudioForm({
 }) {
   const [state, action] = useActionState<StartResult | null, FormData>(startGeneration, null)
   const [quality, setQuality] = useState<string>('high')
-  const [count, setCount] = useState(1)
+  const [count, setCount] = useState(DEFAULT_COUNT)
   const [sourceName, setSourceName] = useState<string | null>(null)
+  // 랜덤 버튼으로 채운 프롬프트. 사람이 이어서 고칠 수 있어야 하므로 제어 컴포넌트로 둔다.
+  const [prompt, setPrompt] = useState('')
+  const [concept, setConcept] = useState<string | null>(null)
+
+  const defaultModel =
+    models.find((m) => m.deployment === DEFAULT_MODEL)?.deployment ?? models[0]?.deployment ?? ''
 
   const q = QUALITY.find((x) => x.value === quality) ?? QUALITY[2]
   // n 은 한 번의 API 호출로 처리되므로 시간이 장수에 비례하지 않는다 (실측).
@@ -77,14 +93,47 @@ export function StudioForm({
         <Field
           label="프롬프트"
           htmlFor="studio-prompt"
-          hint="원본을 어떻게 바꿀지 적습니다. 예: 배경만 카페로 바꾸고 인물은 그대로 두세요."
+          hint={`랜덤 생성은 ${AXIS_LABELS.join(' · ')} 중 하나를 주인공으로 잡고 다른 축을 곁들입니다. 같은 물건·같은 장소라는 조건은 항상 붙습니다.`}
         >
-          <Textarea id="studio-prompt" name="prompt" rows={3} required />
+          <Textarea
+            id="studio-prompt"
+            name="prompt"
+            rows={5}
+            required
+            value={prompt}
+            onChange={(e) => {
+              setPrompt(e.target.value)
+              setConcept(null) // 손으로 고치면 더 이상 그 컨셉 문장이 아니다
+            }}
+            placeholder="아래 '랜덤 프롬프트' 를 누르거나, 직접 적으세요."
+          />
         </Field>
+
+        <div className="-mt-1 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            icon={Dices}
+            size="sm"
+            onClick={() => {
+              const r = randomVariationPrompt()
+              setPrompt(r.prompt)
+              setConcept(r.concept)
+            }}
+          >
+            랜덤 프롬프트
+          </Button>
+          {concept ? (
+            <Badge tone="info">컨셉 · {concept}</Badge>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              누를 때마다 다른 컨셉이 나옵니다. 마음에 안 들면 다시 누르세요.
+            </span>
+          )}
+        </div>
 
         <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-4">
           <Field label="모델" htmlFor="studio-model" hint="Azure 에 배포된 모델만 나옵니다">
-            <Select id="studio-model" name="model" defaultValue={models[0]?.deployment ?? ''}>
+            <Select id="studio-model" name="model" defaultValue={defaultModel}>
               {models.map((m) => (
                 <option key={m.deployment} value={m.deployment}>
                   {m.deployment}
@@ -254,11 +303,12 @@ function JobPanel({ jobId, startMessage }: { jobId: number; startMessage: string
       {snapshot && snapshot.images.length > 0 ? (
         <>
           <p className="text-xs text-muted-foreground">
-            저장 위치 <span className="font-mono">{snapshot.outDir}</span> — 아래에서 고른 것만
-            브라우저로 내려받거나 미디어로 보낼 수 있습니다.
+            저장 위치 <span className="font-mono">{snapshot.outDir}</span> — 첫 칸이 원본이고, 고른
+            것만 브라우저로 내려받거나 미디어로 보낼 수 있습니다.
           </p>
 
           <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+            <SourceTile source={snapshot.source} />
             {snapshot.images.map((img) => {
               const on = selected.has(img.id)
               return (

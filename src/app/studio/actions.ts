@@ -98,6 +98,11 @@ export type JobSnapshot = {
   outputTokens: number | null
   /** 저장 폴더 (media/studio/...) */
   outDir: string
+  /**
+   * 업로드한 원본. 결과와 나란히 보여 주려고 함께 넘긴다 —
+   * "다른 사람이 찍은 듯하게" 가 목적이라 원본 없이 결과만 보면 판단할 수가 없다.
+   */
+  source: { name: string; previewUrl: string | null }
   images: { id: number; filename: string; previewUrl: string | null; sent: boolean }[]
   /** 다운로드 링크에 붙일 서명 */
   download: { expires: number; token: string }
@@ -124,6 +129,7 @@ export async function pollJob(jobId: number): Promise<JobSnapshot | null> {
     error: job.error,
     outputTokens: job.output_tokens,
     outDir: relativeToProject(job.out_dir),
+    source: { name: job.source_name, previewUrl: mediaPreviewUrl(job.source_path, 720) },
     images,
     download: studioDownloadToken(job.id),
   }

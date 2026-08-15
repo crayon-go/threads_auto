@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Download, History, Inbox } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
+import { SourceTile } from './source-preview'
 import {
   pollJob,
   sendSelectedToInbox,
@@ -137,9 +138,10 @@ function JobResults({ jobId, onClose }: { jobId: number; onClose: () => void }) 
   return (
     <div className="mt-2 flex flex-col gap-2">
       <p className="text-xs text-muted-foreground">
-        저장 위치 <span className="font-mono">{snapshot.outDir}</span>
+        저장 위치 <span className="font-mono">{snapshot.outDir}</span> — 첫 칸이 원본입니다.
       </p>
       <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+        <SourceTile source={snapshot.source} compact />
         {snapshot.images.map((img) => {
           const on = selected.has(img.id)
           return (
