@@ -124,6 +124,40 @@ CREATE TABLE IF NOT EXISTS media_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_media_status ON media_assets(status);
 
+-- 이미지 생성(/studio) 잡. 고품질 8장이 8분 넘게 걸려 Server Action 안에서 끝낼 수 없다.
+-- 요청은 잡 행만 만들고 즉시 돌아오며, 화면은 이 행을 폴링해 진행 상황을 본다.
+CREATE TABLE IF NOT EXISTS studio_jobs (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  status        TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed')),
+  source_path   TEXT NOT NULL,          -- 업로드된 원본 (media/studio/_source)
+  source_name   TEXT NOT NULL,          -- 사용자가 올린 원래 파일명
+  prompt        TEXT NOT NULL,
+  model         TEXT NOT NULL,          -- Azure 배포명 (gpt-image-2 등)
+  quality       TEXT NOT NULL DEFAULT 'high' CHECK (quality IN ('low','medium','high')),
+  count         INTEGER NOT NULL DEFAULT 1,   -- 요청 장수 1~8
+  out_dir       TEXT NOT NULL,          -- 저장 폴더 (media/studio 하위)
+  error         TEXT,
+  input_tokens  INTEGER,
+  output_tokens INTEGER,                -- 이미지 출력 토큰 → 실비용 산출($30/1M)
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  started_at    TEXT,
+  finished_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_studio_jobs_status ON studio_jobs(status);
+
+-- 생성된 이미지 1장
+CREATE TABLE IF NOT EXISTS studio_images (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id     INTEGER NOT NULL REFERENCES studio_jobs(id) ON DELETE CASCADE,
+  path       TEXT NOT NULL UNIQUE,
+  bytes      INTEGER,
+  position   INTEGER NOT NULL DEFAULT 0,
+  -- inbox 로 보낸 결과. 같은 이미지를 두 번 보내지 않도록 여기에 남긴다.
+  sent_asset_id INTEGER REFERENCES media_assets(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_studio_images_job ON studio_images(job_id);
+
 -- 계정 단위 지표 시계열
 CREATE TABLE IF NOT EXISTS metrics_snapshots (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,

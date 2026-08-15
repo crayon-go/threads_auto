@@ -69,10 +69,14 @@ type EditResponse = {
 }
 
 export type EditImageResult = {
-  /** 저장된 결과 파일 경로 */
+  /** 저장된 결과 파일 경로 (n>1 이면 첫 번째) */
   path: string
+  /** 저장된 결과 전체. n=1 이면 [path] 하나다. */
+  paths: string[]
   usage?: { inputTokens?: number; outputTokens?: number }
 }
+
+export type ImageQuality = 'low' | 'medium' | 'high'
 
 export type EditImageOptions = {
   /** 원본 이미지 경로 (PNG/JPG, WEBP 불가) */
@@ -84,6 +88,19 @@ export type EditImageOptions = {
   size?: string
   /** 최대 재시도 횟수 (429 대비) */
   maxAttempts?: number
+  /** 배포명 override. 생략하면 .env 의 AZURE_OPENAI_DEPLOYMENT. */
+  model?: string
+  /**
+   * 한 번에 만들 장수 (1~8).
+   *
+   * **한 번의 API 호출로 처리된다** — 실측에서 n=8(low) 43초, n=2(high) 125초로
+   * 시간이 장수에 비례해 늘지 않는다. 그래서 8장을 8번 부르지 않고 n=8 로 보낸다.
+   */
+  n?: number
+  /** 'low' 는 1장 ~$0.006·빠름, 'high' 는 1장 ~$0.21·느림 (실측). 기본 high. */
+  quality?: ImageQuality
+  /** 결과 파일 이름 접두사. 생략하면 원본 파일명. */
+  outBasename?: string
 }
 
 /**
@@ -127,11 +144,13 @@ async function editImageOnce(opts: EditImageOptions): Promise<EditImageResult> {
   // Node 의 Blob 은 Uint8Array 를 받는다. 파일명을 넘겨야 Azure 가 형식을 인식한다.
   form.set('image', new Blob([new Uint8Array(bytes)], { type: mime }), path.basename(opts.imagePath))
   form.set('prompt', opts.prompt)
-  form.set('model', deploymentName())
+  form.set('model', opts.model?.trim() || deploymentName())
   // 얼굴 보존의 핵심 파라미터
   form.set('input_fidelity', 'high')
-  form.set('quality', 'high')
-  form.set('n', '1')
+  form.set('quality', opts.quality ?? 'high')
+  // 상한 8은 API 제한이 아니라 이 앱의 UI 상한이다 (1~8 선택)
+  const count = Math.min(8, Math.max(1, Math.trunc(opts.n ?? 1)))
+  form.set('n', String(count))
   form.set('output_format', 'png')
   if (opts.size) form.set('size', opts.size)
 
@@ -166,24 +185,62 @@ async function editImageOnce(opts: EditImageOptions): Promise<EditImageResult> {
     throw new AzureImageError(message, res.status, code)
   }
 
-  const b64 = parsed.data?.[0]?.b64_json
-  if (!b64) throw new AzureImageError('응답에 이미지 데이터가 없습니다.', res.status)
+  const images = (parsed.data ?? [])
+    .map((d) => d.b64_json)
+    .filter((b): b is string => Boolean(b))
+  if (images.length === 0) throw new AzureImageError('응답에 이미지 데이터가 없습니다.', res.status)
 
   await fs.mkdir(opts.outDir, { recursive: true })
-  const base = path.basename(opts.imagePath, path.extname(opts.imagePath))
-  const outPath = path.join(opts.outDir, `${base}-gen.png`)
-  await fs.writeFile(outPath, Buffer.from(b64, 'base64'))
+  const base = opts.outBasename ?? path.basename(opts.imagePath, path.extname(opts.imagePath))
+  // n=1 은 기존 파일명 규칙(`-gen.png`)을 유지한다 — media-manager 의 variationPath 가
+  // 이 이름으로 캐시를 찾으므로 바꾸면 기존 변형본을 못 찾는다.
+  const paths = await Promise.all(
+    images.map(async (b64, i) => {
+      const name = images.length === 1 ? `${base}-gen.png` : `${base}-gen-${i + 1}.png`
+      const outPath = path.join(opts.outDir, name)
+      await fs.writeFile(outPath, Buffer.from(b64, 'base64'))
+      return outPath
+    }),
+  )
 
   // 토큰 과금이라 실비용을 알려면 usage 를 남겨야 한다
-  logInfo('azure-image', '이미지 변형 완료', {
+  logInfo('azure-image', `이미지 생성 완료 (${paths.length}장)`, {
     file: path.basename(opts.imagePath),
-    out: path.basename(outPath),
+    out: paths.map((p) => path.basename(p)),
     inputTokens: parsed.usage?.input_tokens,
     outputTokens: parsed.usage?.output_tokens,
   })
 
   return {
-    path: outPath,
+    path: paths[0],
+    paths,
     usage: { inputTokens: parsed.usage?.input_tokens, outputTokens: parsed.usage?.output_tokens },
   }
+}
+
+/* ── 사용 가능한 모델 목록 ─────────────────────────────────── */
+
+export type ImageModel = { deployment: string; model: string }
+
+/**
+ * 이 Azure 리소스에 **실제로 배포된** 이미지 모델을 조회한다.
+ *
+ * 하드코딩하지 않는 이유: 배포 이름은 리소스마다 다르고, 새 모델(gpt-image-1.5 등)이
+ * 추가되면 코드를 고쳐야 한다. 목록 API 가 있으므로 물어본다.
+ * 이 경로만 구식 `2023-03-15-preview` api-version 을 쓴다 (v1 에는 대응 경로가 없다).
+ */
+export async function listImageModels(): Promise<ImageModel[]> {
+  const endpoint = requireEnv('AZURE_OPENAI_ENDPOINT').replace(/\/+$/, '')
+  const apiKey = requireEnv('AZURE_OPENAI_API_KEY')
+  const res = await fetch(`${endpoint}/openai/deployments?api-version=2023-03-15-preview`, {
+    headers: { 'api-key': apiKey },
+  })
+  if (!res.ok) {
+    throw new AzureImageError(`배포 목록을 가져오지 못했습니다 (HTTP ${res.status})`, res.status)
+  }
+  const body = (await res.json()) as { data?: { id?: string; model?: string }[] }
+  return (body.data ?? [])
+    .filter((d) => d.id && /image/i.test(d.model ?? d.id ?? ''))
+    .map((d) => ({ deployment: d.id as string, model: d.model ?? (d.id as string) }))
+    .sort((a, b) => a.deployment.localeCompare(b.deployment))
 }

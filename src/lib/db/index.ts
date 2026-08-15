@@ -108,6 +108,41 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'posts', 'point', 'TEXT')
   },
+
+  // 7) 이미지 생성 화면(/studio)의 잡·결과 테이블.
+  //    고품질 8장이 8분을 넘겨(실측: high n=2 가 125초) Server Action 안에서 끝낼 수 없다.
+  //    그래서 요청은 잡 행만 만들고 바로 돌아오고, 화면이 이 행을 폴링한다.
+  //    schema.sql 에도 넣었으므로 새 DB 에는 이미 있다 → IF NOT EXISTS 로 둔다.
+  [
+    `CREATE TABLE IF NOT EXISTS studio_jobs (
+       id            INTEGER PRIMARY KEY AUTOINCREMENT,
+       status        TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed')),
+       source_path   TEXT NOT NULL,
+       source_name   TEXT NOT NULL,
+       prompt        TEXT NOT NULL,
+       model         TEXT NOT NULL,
+       quality       TEXT NOT NULL DEFAULT 'high' CHECK (quality IN ('low','medium','high')),
+       count         INTEGER NOT NULL DEFAULT 1,
+       out_dir       TEXT NOT NULL,
+       error         TEXT,
+       input_tokens  INTEGER,
+       output_tokens INTEGER,
+       created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+       started_at    TEXT,
+       finished_at   TEXT
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_studio_jobs_status ON studio_jobs(status)`,
+    `CREATE TABLE IF NOT EXISTS studio_images (
+       id         INTEGER PRIMARY KEY AUTOINCREMENT,
+       job_id     INTEGER NOT NULL REFERENCES studio_jobs(id) ON DELETE CASCADE,
+       path       TEXT NOT NULL UNIQUE,
+       bytes      INTEGER,
+       position   INTEGER NOT NULL DEFAULT 0,
+       sent_asset_id INTEGER REFERENCES media_assets(id) ON DELETE SET NULL,
+       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_studio_images_job ON studio_images(job_id)`,
+  ],
 ]
 
 function applySchema(db: Database.Database) {

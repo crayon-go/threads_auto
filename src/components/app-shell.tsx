@@ -14,6 +14,7 @@ import {
   ScrollText,
   Search,
   Settings,
+  Wand2,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -29,6 +30,7 @@ const NAV: NavItem[] = [
   { href: '/replies', label: '답글 관리', icon: MessageCircle },
   { href: '/discover', label: '키워드 소통', icon: Search },
   { href: '/media', label: '미디어', icon: Images },
+  { href: '/studio', label: '이미지 생성', icon: Wand2 },
   { href: '/analytics', label: '분석', icon: BarChart3 },
   { href: '/logs', label: '활동 로그', icon: ScrollText },
   { href: '/settings', label: '설정', icon: Settings },

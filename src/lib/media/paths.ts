@@ -12,11 +12,38 @@ const ROOT = process.cwd()
 export const INBOX_DIR = path.join(ROOT, 'media', 'inbox')
 export const USED_DIR = path.join(ROOT, 'media', 'used')
 export const GENERATED_DIR = path.join(ROOT, 'media', 'generated')
+/**
+ * 이미지 생성 화면(/studio)의 결과 보관소.
+ *
+ * inbox 와 섞지 않는 이유: inbox 에 들어간 파일은 스캐너가 대장에 등록하고 게시 슬롯에
+ * 배정한다. 생성 결과는 사람이 골라야 하는 후보라, 고른 것만 '보내기' 로 inbox 에 넣는다.
+ */
+export const STUDIO_DIR = path.join(ROOT, 'media', 'studio')
+/** studio 업로드 원본. 결과 폴더와 섞이면 갤러리에 원본이 같이 뜬다. */
+export const STUDIO_SRC_DIR = path.join(STUDIO_DIR, '_source')
 
 export async function ensureMediaDirs(): Promise<void> {
   await Promise.all(
-    [INBOX_DIR, USED_DIR, GENERATED_DIR].map((d) => fs.mkdir(d, { recursive: true })),
+    [INBOX_DIR, USED_DIR, GENERATED_DIR, STUDIO_DIR, STUDIO_SRC_DIR].map((d) =>
+      fs.mkdir(d, { recursive: true }),
+    ),
   )
+}
+
+/**
+ * 사용자가 입력한 저장 폴더 이름을 studio 안의 실제 경로로 바꾼다.
+ *
+ * 브라우저는 임의의 OS 경로에 파일을 쓸 수 없으므로, "다운로드 경로" 는 두 단계로 나뉜다:
+ * 여기(프로젝트 안 폴더)에 항상 저장하고, 고른 것만 브라우저로 내려받는다.
+ * `..` 이나 절대경로가 들어와도 studio 밖으로 나가지 못하게 한 칸으로 눌러 준다.
+ */
+export function studioFolderPath(folder: string | null | undefined): string {
+  const name = (folder ?? '')
+    .replace(/[\\/]+/g, '_')
+    .replace(/[^\w가-힣.-]+/g, '_')
+    .replace(/^[._]+/, '')
+    .slice(0, 60)
+  return name ? path.join(STUDIO_DIR, name) : STUDIO_DIR
 }
 
 /**
