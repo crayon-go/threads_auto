@@ -27,7 +27,15 @@ import {
 import { signMediaPath } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
 import { prepareForImageEdit } from '@/lib/media/image-prep'
-import { STUDIO_SRC_DIR, ensureMediaDirs, relativeToProject, safeFilename, uniquePath } from '@/lib/media/paths'
+import {
+  STUDIO_DIR,
+  STUDIO_SRC_DIR,
+  ensureMediaDirs,
+  isInsideMedia,
+  relativeToProject,
+  safeFilename,
+  uniquePath,
+} from '@/lib/media/paths'
 import { SQL_NOW, nowIso } from '@/lib/time'
 
 export const MIN_COUNT = 1
@@ -298,6 +306,79 @@ export function reapStaleJobs(): number {
     )
     .run(cutoff)
   return res.changes
+}
+
+/* ── 삭제 ─────────────────────────────────────────────────── */
+
+export type DeleteJobResult =
+  | { ok: true; images: number; source: boolean }
+  | { ok: false; error: string }
+
+/**
+ * 지난 생성 하나를 지운다 — DB 행 + 생성 파일 + 업로드 원본까지.
+ *
+ * **파일까지 지우는 이유**: 목록에서만 사라지면 `media/studio` 에 아무도 안 보는 파일이
+ * 계속 쌓인다. 한 번 4장을 뽑으면 원본 축소본까지 파일이 늘어나므로, 사람이 "지운다" 고
+ * 했을 때 디스크에서도 없어지는 쪽이 기대에 맞다. (미디어 화면의 '목록에서 제거' 는
+ * 반대로 파일을 남긴다 — 그건 사용자가 Finder 로 넣은 **본인 원본**이라서다.)
+ *
+ * 이미 '미디어로 보내기' 를 한 결과는 inbox 에 **복사본**이 따로 있으므로 게시 흐름은
+ * 영향을 받지 않는다. `studio_images.sent_asset_id` 는 참조만 하던 값이라 함께 사라진다.
+ *
+ * 진행 중인 잡은 거절한다: 실행이 응답 밖에서 돌고 있어 지운 뒤에 파일을 다시 쓴다.
+ */
+export async function deleteJob(jobId: number): Promise<DeleteJobResult> {
+  const job = getJob(jobId)
+  if (!job) return { ok: false, error: '이미 삭제된 생성입니다.' }
+  if (job.status === 'queued' || job.status === 'running') {
+    return { ok: false, error: '아직 생성 중입니다. 끝난 뒤에 지울 수 있습니다.' }
+  }
+
+  const images = listImages(jobId)
+  let removed = 0
+  for (const img of images) {
+    if (await unlinkInsideMedia(img.path)) removed++
+  }
+
+  // 원본은 잡마다 따로 저장되지만(uniquePath), 혹시 다른 잡이 같은 경로를 쓰고 있으면 남긴다
+  const shared = getDb()
+    .prepare('SELECT COUNT(*) AS n FROM studio_jobs WHERE source_path = ? AND id <> ?')
+    .get(job.source_path, jobId) as { n: number }
+  const sourceRemoved = shared.n === 0 ? await unlinkInsideMedia(job.source_path) : false
+
+  // studio_images 는 ON DELETE CASCADE 로 함께 지워진다
+  getDb().prepare('DELETE FROM studio_jobs WHERE id = ?').run(jobId)
+
+  // 사용자가 만든 하위 폴더가 비었으면 같이 치운다. studio 루트와 _source 는 남긴다.
+  await removeEmptyStudioFolder(job.out_dir)
+
+  logInfo('studio', `생성 #${jobId} 삭제 — 이미지 ${removed}장`, {
+    source: job.source_name,
+    sourceRemoved,
+  })
+  return { ok: true, images: removed, source: sourceRemoved }
+}
+
+/** media/ 안의 파일만 지운다 (경로 탈출 방어). 이미 없으면 false. */
+async function unlinkInsideMedia(p: string): Promise<boolean> {
+  if (!isInsideMedia(p)) {
+    logWarn('studio', 'media 밖 경로라 삭제하지 않습니다', { path: p })
+    return false
+  }
+  try {
+    await fs.unlink(p)
+    return true
+  } catch {
+    return false // 사람이 Finder 로 먼저 지웠을 수 있다 — 실패로 볼 일이 아니다
+  }
+}
+
+async function removeEmptyStudioFolder(dir: string): Promise<void> {
+  const resolved = path.resolve(dir)
+  if (resolved === path.resolve(STUDIO_DIR) || resolved === path.resolve(STUDIO_SRC_DIR)) return
+  if (!isInsideMedia(resolved)) return
+  // rmdir 은 비어 있지 않으면 실패한다 — 그 판정을 직접 하지 않아도 된다
+  await fs.rmdir(resolved).catch(() => {})
 }
 
 /* ── inbox 로 보내기 ──────────────────────────────────────── */

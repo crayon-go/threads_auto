@@ -1,11 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { Download, History, Inbox } from 'lucide-react'
+import { useCallback, useEffect, useState, useTransition } from 'react'
+import { Download, History, Inbox, Trash2 } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
 import { SourceTile } from './source-preview'
 import {
+  deleteJobAction,
   pollJob,
   sendSelectedToInbox,
   type ActionResult,
@@ -44,54 +45,112 @@ export function JobHistory({ jobs }: { jobs: JobHistoryView[] }) {
       <CardTitle icon={History}>지난 생성</CardTitle>
       <ul className="flex flex-col gap-2">
         {jobs.map((job) => (
-          <li
+          <JobItem
             key={job.id}
-            className="rounded-[var(--radius-md)] border border-border p-2"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs text-muted-foreground">#{job.id}</span>
-              {job.status === 'done' ? (
-                <Badge tone="success">완료 {job.count}장</Badge>
-              ) : job.status === 'failed' ? (
-                <Badge tone="danger">실패</Badge>
-              ) : (
-                <Badge tone="warn">생성 중</Badge>
-              )}
-              <span className="text-xs text-muted-foreground">
-                {job.model} · {QUALITY_LABEL[job.quality] ?? job.quality}
-              </span>
-              {job.outputTokens ? (
-                <span className="tnum font-mono text-xs text-muted-foreground">
-                  ${(job.outputTokens * (30 / 1_000_000)).toFixed(3)}
-                </span>
-              ) : null}
-              <span className="ml-auto text-xs text-muted-foreground">{job.when}</span>
-            </div>
-
-            <p className="mt-1 line-clamp-2 text-[15px]">{job.prompt}</p>
-            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-              {job.sourceName}
-            </p>
-
-            {job.status === 'failed' && job.error ? (
-              <p className="mt-1 text-xs text-destructive">{job.error}</p>
-            ) : null}
-
-            {job.status === 'done' ? (
-              openId === job.id ? (
-                <JobResults jobId={job.id} onClose={() => setOpenId(null)} />
-              ) : (
-                <div className="mt-2">
-                  <Button size="sm" onClick={() => setOpenId(job.id)}>
-                    결과 보기
-                  </Button>
-                </div>
-              )
-            ) : null}
-          </li>
+            job={job}
+            open={openId === job.id}
+            onOpen={() => setOpenId(job.id)}
+            onClose={() => setOpenId(null)}
+          />
         ))}
       </ul>
     </Card>
+  )
+}
+
+function JobItem({
+  job,
+  open,
+  onOpen,
+  onClose,
+}: {
+  job: JobHistoryView
+  open: boolean
+  onOpen: () => void
+  onClose: () => void
+}) {
+  // 되돌릴 수 없는 동작이라 두 번 눌러야 실행된다 (게시물·토큰 삭제와 같은 방식)
+  const [confirming, setConfirming] = useState(false)
+  const [deleting, startDelete] = useTransition()
+  const [result, setResult] = useState<ActionResult | null>(null)
+
+  // 실패한 잡도 지울 수 있어야 한다 — 오히려 그쪽이 목록에 남아 있을 이유가 없다
+  const deletable = job.status === 'done' || job.status === 'failed'
+
+  return (
+    <li className="rounded-[var(--radius-md)] border border-border p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-xs text-muted-foreground">#{job.id}</span>
+        {job.status === 'done' ? (
+          <Badge tone="success">완료 {job.count}장</Badge>
+        ) : job.status === 'failed' ? (
+          <Badge tone="danger">실패</Badge>
+        ) : (
+          <Badge tone="warn">생성 중</Badge>
+        )}
+        <span className="text-xs text-muted-foreground">
+          {job.model} · {QUALITY_LABEL[job.quality] ?? job.quality}
+        </span>
+        {job.outputTokens ? (
+          <span className="tnum font-mono text-xs text-muted-foreground">
+            ${(job.outputTokens * (30 / 1_000_000)).toFixed(3)}
+          </span>
+        ) : null}
+        <span className="ml-auto text-xs text-muted-foreground">{job.when}</span>
+      </div>
+
+      <p className="mt-1 line-clamp-2 text-[15px]">{job.prompt}</p>
+      <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{job.sourceName}</p>
+
+      {job.status === 'failed' && job.error ? (
+        <p className="mt-1 text-xs text-destructive">{job.error}</p>
+      ) : null}
+
+      {open && job.status === 'done' ? <JobResults jobId={job.id} onClose={onClose} /> : null}
+
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {job.status === 'done' && !open ? (
+          <Button size="sm" onClick={onOpen}>
+            결과 보기
+          </Button>
+        ) : null}
+
+        {deletable ? (
+          confirming ? (
+            <>
+              <Button
+                size="sm"
+                variant="destructive"
+                icon={Trash2}
+                loading={deleting}
+                onClick={() =>
+                  startDelete(async () => {
+                    const r = await deleteJobAction(job.id)
+                    // 성공하면 이 행 자체가 사라지므로 메시지는 실패했을 때만 의미가 있다
+                    if (!r.ok) setResult(r)
+                    setConfirming(false)
+                  })
+                }
+              >
+                정말 삭제
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+                취소
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                이미지 파일과 업로드 원본까지 지웁니다. 되돌릴 수 없습니다.
+              </span>
+            </>
+          ) : (
+            <Button size="sm" variant="ghost" icon={Trash2} onClick={() => setConfirming(true)}>
+              삭제
+            </Button>
+          )
+        ) : null}
+      </div>
+
+      {result ? <Alert tone="danger">{result.message}</Alert> : null}
+    </li>
   )
 }
 

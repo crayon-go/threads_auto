@@ -135,6 +135,22 @@ export async function pollJob(jobId: number): Promise<JobSnapshot | null> {
   }
 }
 
+/**
+ * 지난 생성 하나를 지운다 — 목록 행과 파일을 함께 없앤다.
+ *
+ * 화면에서 두 번 눌러야 실행된다('삭제' → '정말 삭제'). 되돌릴 수 없으므로
+ * 미리보기를 보고 있는 상태에서 한 번의 오클릭으로 지워지면 안 된다.
+ */
+export async function deleteJobAction(jobId: number): Promise<ActionResult> {
+  const { deleteJob } = await import('@/lib/services/studio')
+  const r = await deleteJob(jobId)
+  revalidatePath('/studio')
+  if (!r.ok) return { ok: false, message: r.error }
+
+  const source = r.source ? ' 업로드 원본도 지웠습니다.' : ''
+  return { ok: true, message: `생성 #${jobId} 을(를) 지웠습니다 (이미지 ${r.images}장).${source}` }
+}
+
 /** 고른 결과를 media/inbox 로 보내 게시할 수 있게 만든다. */
 export async function sendSelectedToInbox(imageIds: number[]): Promise<ActionResult> {
   if (imageIds.length === 0) return { ok: false, message: '보낼 이미지를 선택하세요.' }
