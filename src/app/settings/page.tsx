@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock, KeyRound, Plug, RefreshCw, Timer, XCircle } from 'lucide-react'
+import { Ban, CheckCircle2, Clock, KeyRound, Plug, RefreshCw, Timer, XCircle } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle, PageHeader } from '@/components/ui'
 import { ScheduleForm } from './schedule-form'
 import { TokenForm } from './token-form'
@@ -15,6 +15,8 @@ import {
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
+import { apiBlockedAt } from '@/lib/api-block'
+import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,6 +38,7 @@ export default async function SettingsPage({
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
   const schedulerOn = isSchedulerRunning()
+  const blockedAt = apiBlockedAt()
   // 토큰 카드에서 자동 갱신 시점을 함께 보여 준다 — 잡 목록까지 스크롤하지 않아도 되게
   const refresherJob = jobs.find((j) => j.name === 'token-refresher')
 
@@ -115,6 +118,22 @@ export default async function SettingsPage({
 
         <Card as="section">
           <CardTitle icon={KeyRound}>Threads 토큰</CardTitle>
+          {/* 차단 안내를 토큰 상태보다 먼저 둔다. 차단 중에는 '지금 갱신' 도 같은 오류로
+              막히므로, 아래 버튼들을 눌러 보기 전에 원인을 알려 줘야 한다. */}
+          {blockedAt ? (
+            <Alert tone="danger" icon={Ban} title="Meta 가 API 접근을 차단했습니다">
+              <p>{ACCESS_BLOCKED_INFO.summary}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {timeAgo(blockedAt)}부터 관측됨 · 아래 &lsquo;지금 갱신&rsquo; 과 &lsquo;계정 정보
+                새로고침&rsquo; 도 같은 오류로 막힙니다. 토큰 자체는 문제가 없습니다.
+              </p>
+              <ol className="mt-1.5 flex list-decimal flex-col gap-1 pl-4 text-xs">
+                {ACCESS_BLOCKED_INFO.actions.map((a) => (
+                  <li key={a}>{a}</li>
+                ))}
+              </ol>
+            </Alert>
+          ) : null}
           <Alert
             tone={
               token.severity === 'critical'

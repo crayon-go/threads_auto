@@ -3,6 +3,7 @@ import Link from 'next/link'
 import {
   Activity,
   AlertTriangle,
+  Ban,
   BarChart3,
   CalendarClock,
   Inbox,
@@ -30,6 +31,8 @@ import { integrationReadiness } from '@/lib/env'
 import { formatSeoul, seoulDateKey, seoulToUtc, timeAgo, toIso } from '@/lib/time'
 import { getDb } from '@/lib/db'
 import { POST_TYPE_LABEL } from '@/lib/status'
+import { apiBlockedAt } from '@/lib/api-block'
+import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,6 +42,7 @@ export default function HomePage() {
   const persona = getPersona()
   const counts = countByStatus()
   const ready = integrationReadiness()
+  const blockedAt = apiBlockedAt()
 
   const dayKey = seoulDateKey()
   const dayStart = toIso(seoulToUtc(dayKey, 0, 0))
@@ -74,6 +78,25 @@ export default function HomePage() {
       />
 
       <div className="flex flex-col gap-3">
+        {/*
+          차단 배너를 토큰 경고보다 위에 둔다. 차단 중에는 토큰을 새로 발급받아도 소용이
+          없으므로(재발급 호출까지 같은 오류로 막힌다) 사용자가 토큰부터 손대면 시간을 버린다.
+        */}
+        {blockedAt ? (
+          <Alert tone="danger" icon={Ban} title="Meta 가 API 접근을 차단했습니다">
+            <p>{ACCESS_BLOCKED_INFO.summary}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {timeAgo(blockedAt)}부터 관측됨 · 이 상태에서는 자동 게시·지표 수집·답글이 모두
+              실패합니다. 토큰을 다시 발급해도 풀리지 않습니다(재발급 호출까지 막혀 있습니다).
+            </p>
+            <ol className="mt-1.5 flex list-decimal flex-col gap-1 pl-4 text-xs">
+              {ACCESS_BLOCKED_INFO.actions.map((a) => (
+                <li key={a}>{a}</li>
+              ))}
+            </ol>
+          </Alert>
+        ) : null}
+
         {token.severity === 'critical' || token.severity === 'warn' ? (
           <Alert
             tone={token.severity === 'critical' ? 'danger' : 'warn'}

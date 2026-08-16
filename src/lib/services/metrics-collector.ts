@@ -79,6 +79,13 @@ export type CollectResult = {
   /** 값이 비어서 건너뛴 게시물 수 (REPOST_FACADE 등) */
   postsSkipped: number
   errors: string[]
+  /**
+   * Meta 가 계정·앱 단위로 API 를 막은 상태.
+   *
+   * 별도 필드로 두는 이유: 화면이 "수집 실패: <원문>" 을 보여 주면 사용자가 우리 코드나
+   * 토큰을 의심하게 된다. 이 경우만은 무엇을 해야 하는지 따로 안내해야 한다.
+   */
+  blocked: boolean
 }
 
 /* ── 조회 ─────────────────────────────────────────────────── */
@@ -142,7 +149,13 @@ async function collectAccountSnapshot(errors: string[]): Promise<boolean> {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     errors.push(`계정 지표: ${msg}`)
-    if (e instanceof ThreadsApiError && (e.isAuthError || e.isRateLimited)) throw e
+    // 계정 차단은 모든 엔드포인트가 같은 오류를 준다 → 팔로워 호출도 낭비다
+    if (
+      e instanceof ThreadsApiError &&
+      (e.isAuthError || e.isRateLimited || e.isAccessBlocked)
+    ) {
+      throw e
+    }
   }
 
   try {
@@ -198,15 +211,26 @@ function recentPublishedPosts(): TargetPost[] {
  * 쌓이는 것이 정상 동작보다 더 방해가 된다.
  */
 export async function collectMetrics(): Promise<CollectResult> {
-  const result: CollectResult = { snapshot: false, postsUpdated: 0, postsSkipped: 0, errors: [] }
+  const result: CollectResult = {
+    snapshot: false,
+    postsUpdated: 0,
+    postsSkipped: 0,
+    errors: [],
+    blocked: false,
+  }
   if (!hasToken() && !isMockMode()) return result
 
   try {
     result.snapshot = await collectAccountSnapshot(result.errors)
   } catch (e) {
-    // 인증 실패·쿼터 초과는 게시물 지표도 똑같이 실패한다 → 호출을 더 낭비하지 않는다
+    // 인증 실패·쿼터 초과·계정 차단은 게시물 지표도 똑같이 실패한다 → 호출을 더 낭비하지 않는다
     const msg = e instanceof Error ? e.message : String(e)
-    logError('metrics', `지표 수집 중단: ${msg}`)
+    if (e instanceof ThreadsApiError && e.isAccessBlocked) {
+      result.blocked = true
+      logError('metrics', 'Meta 가 API 접근을 차단해 지표를 수집할 수 없습니다')
+    } else {
+      logError('metrics', `지표 수집 중단: ${msg}`)
+    }
     result.errors.push(msg)
     return result
   }
@@ -224,8 +248,11 @@ export async function collectMetrics(): Promise<CollectResult> {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       result.errors.push(`#${post.id}: ${msg}`)
-      // 토큰이 죽었거나 쿼터를 넘겼으면 나머지 게시물도 전부 실패한다 → 즉시 중단
-      if (e instanceof ThreadsApiError && (e.isAuthError || e.isRateLimited)) break
+      // 토큰이 죽었거나 쿼터를 넘겼거나 차단됐으면 나머지 게시물도 전부 실패한다 → 즉시 중단
+      if (e instanceof ThreadsApiError) {
+        if (e.isAccessBlocked) result.blocked = true
+        if (e.isAuthError || e.isRateLimited || e.isAccessBlocked) break
+      }
       continue
     }
 

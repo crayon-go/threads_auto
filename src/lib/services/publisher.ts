@@ -374,7 +374,10 @@ export async function publishPost(postId: number): Promise<PublishOutcome> {
   } catch (e) {
     const retryable =
       e instanceof RetryableError ||
-      (e instanceof ThreadsApiError && (e.isRateLimited || e.status === 0 || e.status >= 500))
+      (e instanceof ThreadsApiError &&
+        // 계정 차단은 우리 글에 문제가 있어서가 아니다 → failed 로 확정하면 차단이 풀린 뒤에
+        // 사람이 글을 하나씩 다시 승인해야 한다. 재시도 대상으로 둔다.
+        (e.isRateLimited || e.isAccessBlocked || e.status === 0 || e.status >= 500))
     const message = e instanceof Error ? e.message : String(e)
     releaseWithError(postId, message, retryable)
     // 실패 시에는 즉시 정리한다 (컨테이너를 재사용할 수 없는 경우에도 안전하다)

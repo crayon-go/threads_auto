@@ -11,8 +11,14 @@
  *    않도록 media_assets.note 에 표시를 남긴다(media-manager 쪽에서 처리).
  * 4. **올릴 수 없는 상태에서 생성하지 않는다.** 토큰이 없거나 Claude 키가 없으면
  *    글을 만들지 않는다 — 목업 문장이 자동 게시 모드에서 그대로 올라가면 안 된다.
+ * 5. **Meta 가 API 를 차단한 동안에는 호출하는 잡을 쉬게 한다.** 차단은 모든 엔드포인트에
+ *    똑같이 걸려서 2분마다 게시를 시도하면 attempt_count 만 소진돼 글이 failed 로 확정되고,
+ *    차단이 풀린 뒤 사람이 하나씩 다시 승인해야 한다. 대신 지표 수집(6시간마다)은 계속
+ *    돌려서 **차단이 풀렸는지 확인하는 탐지기**로 쓴다 — 성공하면 API 클라이언트가
+ *    차단 표시를 스스로 지운다.
  */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { isApiBlocked } from '@/lib/api-block'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
@@ -279,6 +285,16 @@ export async function generateDueSlots(): Promise<void> {
     )
     return
   }
+  // 차단이 며칠 이어질 수 있다. 그동안 만들어 둔 글은 올라가지도 못하면서 Claude 비용만
+  // 쓰고, 승인 큐에 철 지난 글이 쌓인다. (이 검사는 실제로 만들 슬롯이 있을 때만 지나므로
+  // 5분마다 같은 로그가 쌓이지는 않는다.)
+  if (isApiBlocked()) {
+    logWarn(
+      'scheduler',
+      `Meta API 차단 중이라 예약 슬롯 ${fresh.length}개의 본문 생성을 건너뜁니다 — 차단이 풀린 뒤 다시 생성됩니다`,
+    )
+    return
+  }
 
   for (const slot of fresh) {
     const result = await generateNewPost({ media: 'auto', slotPostId: slot.id })
@@ -366,6 +382,9 @@ export async function publishDue(): Promise<void> {
   recoverStuckPublishing()
 
   if (!hasToken() && !isMockMode()) return
+  // 차단 중에 2분마다 시도하면 attempt_count(최대 3회)가 6분 만에 바닥나고 글이 failed 로
+  // 확정된다. 차단이 풀렸는지는 metrics-collector 가 6시간마다 확인한다.
+  if (isApiBlocked()) return
 
   const due = dueForPublish(toIso(new Date()), MAX_PUBLISH_PER_CYCLE)
   if (due.length === 0) return
@@ -428,6 +447,12 @@ export async function makeVariations(): Promise<void> {
  */
 export async function refreshTokenIfNeeded(): Promise<void> {
   if (!hasToken()) return
+  // 차단 중에는 refresh_access_token 자체가 같은 오류로 막힌다 (실측 확인). 호출하면
+  // "토큰 갱신 실패" 라는 오해를 부르는 error 로그만 쌓인다.
+  if (isApiBlocked()) {
+    logWarn('scheduler', 'Meta API 차단 중이라 토큰 갱신을 건너뜁니다 (재발급 호출도 막혀 있습니다)')
+    return
+  }
   const result = await refreshTokenNow(false)
   if (result.ok) {
     logInfo('scheduler', `토큰을 갱신했습니다 — 만료 ${formatSeoul(result.expiresAt)}`)
@@ -448,6 +473,7 @@ export async function refreshTokenIfNeeded(): Promise<void> {
 export async function checkReplies(): Promise<void> {
   const settings = getSettings()
   if (!hasToken() && !isMockMode()) return
+  if (isApiBlocked()) return
 
   const intervalMs = Math.max(5, settings.reply_check_interval_min) * 60_000
   const last = parseDbTime(settings.last_reply_check_at)
@@ -481,6 +507,7 @@ export async function checkReplies(): Promise<void> {
  */
 export async function scoutNow(): Promise<void> {
   if (!hasToken() && !isMockMode()) return
+  if (isApiBlocked()) return
   const r = await scoutKeywords()
   if (r.skipped) {
     // 매일 두 번 같은 경고를 남기면 로그가 이걸로 덮인다 — info 로 조용히 남긴다

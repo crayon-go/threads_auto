@@ -102,6 +102,12 @@ export async function detectApproval(keyword?: string): Promise<ApprovalCheck> {
     hits = await keywordSearch(probe, { searchType: 'RECENT', limit: 25 })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    // 계정 차단(code 200)은 isPermissionError 범위와 겹치지만 심사와 무관하다.
+    // 여기서 걸러내지 않으면 차단된 동안 이미 승인된 계정의 keyword_search_approved 를
+    // false 로 덮어써서, 차단이 풀린 뒤에도 발굴 기능이 꺼진 채로 남는다.
+    if (e instanceof ThreadsApiError && e.isAccessBlocked) {
+      return { approved: settings.keyword_search_approved, reason: 'Meta 가 API 접근을 차단해 판정할 수 없습니다.', error: msg, hits: [] }
+    }
     // 권한 오류는 "심사 필요" 의 또 다른 얼굴이다 — 실패로 기록하되 승인 플래그는 내린다
     if (e instanceof ThreadsApiError && e.isPermissionError) {
       if (settings.keyword_search_approved) {

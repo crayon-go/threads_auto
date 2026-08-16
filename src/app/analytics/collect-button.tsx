@@ -37,7 +37,17 @@ export function CollectButton({ canCallApi }: { canCallApi: boolean }) {
           인사이트를 불러오는 중입니다. 게시물이 많으면 1분 이상 걸립니다.
         </p>
       ) : result ? (
-        <Alert tone={result.ok ? 'success' : 'danger'}>{result.message}</Alert>
+        <Alert tone={result.ok ? 'success' : 'danger'}>
+          <span className="block">{result.message}</span>
+          {result.actions?.length ? (
+            // 원문 오류만 보면 무엇을 해야 할지 알 수 없는 경우 — 할 일을 그대로 적는다
+            <ol className="mt-1.5 flex list-decimal flex-col gap-1 pl-4 text-left">
+              {result.actions.map((a) => (
+                <li key={a}>{a}</li>
+              ))}
+            </ol>
+          ) : null}
+        </Alert>
       ) : null}
     </div>
   )

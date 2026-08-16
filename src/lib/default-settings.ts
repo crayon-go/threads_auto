@@ -38,6 +38,15 @@ export type Settings = {
   threads_username: string
   token_expires_at: string
   token_obtained_at: string
+  /**
+   * Meta 가 `API access blocked.` 를 돌려주기 시작한 시각 (ISO UTC). 정상 응답을 한 번
+   * 받으면 다시 비워진다.
+   *
+   * 왜 저장하는가: 차단 상태에서는 토큰이 멀쩡해 보인다(만료일도 그대로다). 그래서
+   * 헤더에는 "토큰 D-53" 이 떠 있는데 게시·수집·답글이 전부 조용히 실패한다. 어느 화면에서든
+   * "지금 Meta 가 막고 있다" 를 보여 주려면 마지막 관측 결과를 기억해야 한다.
+   */
+  api_blocked_at: string
 }
 
 /**
@@ -81,4 +90,5 @@ export const DEFAULT_SETTINGS: Settings = {
   threads_username: '',
   token_expires_at: '',
   token_obtained_at: '',
+  api_blocked_at: '', // 비어 있으면 차단이 관측되지 않은 상태
 }

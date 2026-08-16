@@ -11,7 +11,12 @@ import { revalidatePath } from 'next/cache'
 import { isMockMode } from '@/lib/env'
 import { hasToken } from '@/lib/settings'
 
-export type ActionResult = { ok: boolean; message: string }
+export type ActionResult = {
+  ok: boolean
+  message: string
+  /** 사람이 다음에 할 일. 원문 오류만으로는 알 수 없는 경우에 채운다. */
+  actions?: string[]
+}
 
 export async function collectNow(): Promise<ActionResult> {
   if (!hasToken() && !isMockMode()) {
@@ -22,6 +27,12 @@ export async function collectNow(): Promise<ActionResult> {
   const r = await collectMetrics()
   revalidatePath('/analytics')
   revalidatePath('/')
+
+  // 계정 차단은 원문(`API access blocked.`)을 그대로 보여 주면 우리 코드나 토큰을 의심하게 된다
+  if (r.blocked) {
+    const { ACCESS_BLOCKED_INFO } = await import('@/lib/services/threads-error')
+    return { ok: false, message: ACCESS_BLOCKED_INFO.summary, actions: ACCESS_BLOCKED_INFO.actions }
+  }
 
   if (r.errors.length > 0 && !r.snapshot && r.postsUpdated === 0) {
     return { ok: false, message: `수집 실패: ${r.errors[0]}` }

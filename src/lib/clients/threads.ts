@@ -9,6 +9,7 @@
  */
 import { isMockMode } from '@/lib/env'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { noteApiBlocked } from '@/lib/api-block'
 import { getSettings } from '@/lib/settings'
 import { nowIso, toIso } from '@/lib/time'
 
@@ -43,6 +44,22 @@ export class ThreadsApiError extends Error {
   /** 권한 미승인 (심사 필요한 scope 등). */
   get isPermissionError(): boolean {
     return this.code === 10 || (this.code !== undefined && this.code >= 200 && this.code <= 299)
+  }
+
+  /**
+   * 계정·앱 단위 차단. `API access blocked.` + code 200 + `access_denied`.
+   *
+   * **토큰 문제와 구분해야 하는 이유**: 이 상태에서는 `/me` 와 `refresh_access_token` 까지
+   * 전부 같은 에러를 준다. 즉 토큰을 다시 발급받을 수도 없고, 코드로 우회할 방법도 없다.
+   * Meta 개발자 계정·앱 쪽에서 차단이 풀려야 한다. 그래서 재시도 대상이 아니고,
+   * 화면에는 "무엇을 해야 하는지" 를 안내해야 한다.
+   *
+   * 판정에 메시지 문자열을 쓰는 이유: code 200 은 문서상 "권한 미승인" 범위와 겹치는데
+   * (심사 안 받은 scope 도 200 대), 그쪽은 해당 기능만 막히고 이쪽은 계정 전체가 막힌다.
+   * 두 상황의 대처가 완전히 다르므로 Meta 가 주는 문자열까지 같이 본다.
+   */
+  get isAccessBlocked(): boolean {
+    return this.code === 200 && /API access blocked/i.test(this.message)
   }
 }
 
@@ -133,9 +150,15 @@ async function request<T>(
       subcode: err.error_subcode,
       url: redact(url),
     })
+    // 차단은 여기서만 알 수 있다. 실패 종류가 다르면(쿼터·잘못된 파라미터) 상태를 건드리지
+    // 않는다 — 그런 실패는 차단이 풀렸다는 근거가 못 된다.
+    if (apiError.isAccessBlocked) noteApiBlocked(true)
     throw apiError
   }
 
+  // 성공했으면 차단이 풀린 것이다. 사용자가 Meta 쪽에서 해결한 뒤 화면이 스스로 정상으로
+  // 돌아가야 한다 — 그러려면 성공 응답도 관측해야 한다.
+  noteApiBlocked(false)
   return parsed as T
 }
 
@@ -656,7 +679,9 @@ export async function getMediaInsights(mediaId: string): Promise<InsightMap> {
     return await fetchWith(MEDIA_ALL_METRICS)
   } catch (e) {
     // code 100 = 잘못된 파라미터. 지원되지 않는 metric 이 섞였을 때 나온다.
-    if (e instanceof ThreadsApiError && (e.code === 100 || e.isPermissionError)) {
+    // 계정 차단(code 200)은 isPermissionError 범위(200~299)에 걸리지만 metric 과 무관하다 →
+    // 여기서 제외하지 않으면 게시물마다 호출이 두 번씩 나가며 전부 같은 오류로 실패한다.
+    if (e instanceof ThreadsApiError && !e.isAccessBlocked && (e.code === 100 || e.isPermissionError)) {
       logWarn('threads', 'shares 지표를 지원하지 않아 핵심 지표만 수집합니다', { mediaId })
       return fetchWith(MEDIA_CORE_METRICS)
     }
