@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui'
 import { Button } from '@/components/button'
+import { Overlay } from '@/components/overlay'
 import {
   classifySubject,
   deleteAsset,
@@ -349,12 +350,10 @@ export function AssetCard({
       </div>
 
       {zoomed && asset.fullUrl ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${asset.filename} 크게 보기`}
-          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80 p-3"
-          onClick={() => setZoomed(false)}
+        <Overlay
+          label={`${asset.filename} 크게 보기`}
+          onClose={() => setZoomed(false)}
+          className="cursor-zoom-out bg-black/80"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 원본을 그대로 띄운다 */}
           <img
@@ -362,7 +361,7 @@ export function AssetCard({
             alt={asset.filename}
             className="max-h-full max-w-full rounded-[var(--radius-md)] object-contain"
           />
-        </div>
+        </Overlay>
       ) : null}
 
       {compare && asset.variationUrl && asset.fullUrl ? (
@@ -393,13 +392,7 @@ function CompareDialog({
   onClose: () => void
 }) {
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${filename} 원본과 변형 비교`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3"
-      onClick={onClose}
-    >
+    <Overlay label={`${filename} 원본과 변형 비교`} onClose={onClose}>
       <div
         className="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border bg-card"
         onClick={(e) => e.stopPropagation()}
@@ -429,6 +422,6 @@ function CompareDialog({
           설정에서 변형 프롬프트를 조정하는 편이 낫습니다.
         </p>
       </div>
-    </div>
+    </Overlay>
   )
 }
