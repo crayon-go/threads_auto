@@ -1,7 +1,8 @@
 import { Inbox } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui'
+import { postMediaViews } from '@/lib/media/post-preview'
 import { listPosts } from '@/lib/services/queue'
-import { listAssets } from '@/lib/services/media-manager'
+import { listUsableAssets } from '@/lib/services/media-manager'
 import { formatSeoul } from '@/lib/time'
 import { hasToken, getSettings } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
@@ -13,13 +14,15 @@ export const dynamic = 'force-dynamic'
 
 export default function QueuePage() {
   const posts = listPosts({ status: ['pending', 'draft'], limit: 50 })
+  const media = postMediaViews(posts.map((p) => p.id))
   const settings = getSettings()
   const canPublish = hasToken() || isMockMode()
 
-  // 첨부 선택지에 실제 재고를 보여 준다 — 없는 사진을 고르고 나서야 알게 되는 걸 막는다
-  const inbox = listAssets(['inbox'])
-  const inboxImages = inbox.filter((a) => a.kind === 'image').length
-  const inboxVideos = inbox.filter((a) => a.kind === 'video').length
+  // 첨부 선택지에 실제 재고를 보여 준다 — 없는 사진을 고르고 나서야 알게 되는 걸 막는다.
+  // 검사를 통과한 것만 센다 (검사 대기·격리된 사진은 배정되지 않는다)
+  const usable = listUsableAssets()
+  const inboxImages = usable.filter((a) => a.kind === 'image').length
+  const inboxVideos = usable.filter((a) => a.kind === 'video').length
 
   return (
     <>
@@ -57,6 +60,7 @@ export default function QueuePage() {
               <li key={p.id}>
                 <QueueCard
                   post={p}
+                  media={media.get(p.id) ?? []}
                   canPublish={canPublish}
                   scheduledLabel={
                     p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'

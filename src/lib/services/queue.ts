@@ -101,6 +101,15 @@ export function getPostMedia(postId: number): PostMediaRow[] {
     .all(postId) as PostMediaRow[]
 }
 
+/** 목록 화면용 — 게시물마다 따로 조회하면 행 수만큼 쿼리가 나간다. */
+export function getPostMediaMany(postIds: number[]): PostMediaRow[] {
+  if (postIds.length === 0) return []
+  const marks = postIds.map(() => '?').join(',')
+  return getDb()
+    .prepare(`SELECT * FROM post_media WHERE post_id IN (${marks}) ORDER BY post_id, position`)
+    .all(...postIds) as PostMediaRow[]
+}
+
 /**
  * 오늘(Asia/Seoul)의 게시 타임라인 — 홈 화면용.
  *

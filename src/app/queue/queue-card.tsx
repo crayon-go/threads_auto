@@ -5,7 +5,9 @@ import { Ban, Check, Pencil, RefreshCw, Save, Send, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
 import { Button, SubmitButton } from '@/components/button'
 import { Field, Input, Textarea } from '@/components/form'
+import { MediaStrip } from '@/components/media-strip'
 import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, TEXT_LIMIT, validateTopicTag } from '@/lib/status'
+import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
 import type { VoiceKey } from '@/lib/services/voice'
 import { regenerateAction } from './actions'
@@ -48,10 +50,13 @@ const VOICE_CHOICES = [
 
 export function QueueCard({
   post,
+  media,
   canPublish,
   scheduledLabel,
 }: {
   post: PostRow
+  /** 이 글과 함께 올라갈 사진·영상 */
+  media: PostMediaView[]
   canPublish: boolean
   /** 서버에서 KST로 포맷한 문구 — 클라이언트에서 다시 계산하지 않는다 */
   scheduledLabel: string
@@ -129,6 +134,17 @@ export function QueueCard({
               </span>
             )}
           </p>
+          {media.length > 0 ? (
+            <div className="mt-2">
+              <MediaStrip items={media} />
+            </div>
+          ) : post.media_type !== 'TEXT' ? (
+            // 미리보기 실패와 "아직 안 붙었다" 를 구분해 준다 — 첨부 없이 승인하면 게시가 실패한다
+            <p className="mt-2 text-[13px] text-muted-foreground">
+              {MEDIA_TYPE_LABEL[post.media_type]} 글인데 첨부된 파일이 없습니다.
+            </p>
+          ) : null}
+
           {post.link_attachment ? (
             <p className="mt-1 truncate font-mono text-[13px] text-muted-foreground">
               링크 {post.link_attachment}

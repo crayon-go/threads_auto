@@ -1,5 +1,7 @@
 import { ExternalLink, FileText } from 'lucide-react'
 import { Card, EmptyState, PageHeader, StatusBadge, Table, Td, Th } from '@/components/ui'
+import { MediaStrip } from '@/components/media-strip'
+import { postMediaViews } from '@/lib/media/post-preview'
 import { listPosts } from '@/lib/services/queue'
 import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL } from '@/lib/status'
 import { formatSeoul } from '@/lib/time'
@@ -26,6 +28,7 @@ const NARROW_HIDE = 'hidden whitespace-nowrap xl:table-cell'
 
 export default function PostsPage() {
   const posts = listPosts({ limit: 200 })
+  const media = postMediaViews(posts.map((p) => p.id))
   const canPublish = hasToken() || isMockMode()
   const claudeReady = isClaudeConfigured()
 
@@ -66,79 +69,93 @@ export default function PostsPage() {
                 </tr>
               </thead>
               <tbody>
-                {posts.map((p) => (
-                  <PostRow
-                    key={p.id}
-                    postId={p.id}
-                    status={p.status}
-                    canPublish={canPublish}
-                    hasMediaId={Boolean(p.threads_media_id)}
-                    claudeReady={claudeReady}
-                    columnCount={COLUMN_COUNT}
-                  >
-                    <Td className="whitespace-nowrap">
-                      <StatusBadge status={p.status} />
-                    </Td>
-                    <Td className={NARROW_HIDE}>{POST_TYPE_LABEL[p.type]}</Td>
-                    {/* 좁은 화면에서는 폭을 줄여야 표 전체가 화면에 들어온다 */}
-                    <Td className="max-w-[120px] sm:max-w-[260px] lg:max-w-[520px] xl:max-w-[420px]">
-                      <span className="block truncate">
-                        {p.text || <span className="text-muted-foreground">—</span>}
-                      </span>
-                      {p.topic_tag ? (
-                        <span className="block truncate text-[13px] text-muted-foreground">
-                          #{p.topic_tag}
+                {posts.map((p) => {
+                  const attached = media.get(p.id) ?? []
+                  return (
+                    <PostRow
+                      key={p.id}
+                      postId={p.id}
+                      status={p.status}
+                      canPublish={canPublish}
+                      hasMediaId={Boolean(p.threads_media_id)}
+                      claudeReady={claudeReady}
+                      columnCount={COLUMN_COUNT}
+                    >
+                      <Td className="whitespace-nowrap">
+                        <StatusBadge status={p.status} />
+                      </Td>
+                      <Td className={NARROW_HIDE}>{POST_TYPE_LABEL[p.type]}</Td>
+                      {/* 좁은 화면에서는 폭을 줄여야 표 전체가 화면에 들어온다 */}
+                      <Td className="max-w-[120px] sm:max-w-[260px] lg:max-w-[520px] xl:max-w-[420px]">
+                        {/* 좁은 화면에서는 썸네일을 본문 위로 올린다 — 옆에 두면 내용이 40px 더 잘린다 */}
+                        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-2">
+                          {/* 함께 올라간 사진 — 누르면 크게 본다 */}
+                          {attached.length > 0 ? (
+                            <div className="shrink-0">
+                              <MediaStrip items={attached} size="sm" />
+                            </div>
+                          ) : null}
+                          <div className="min-w-0 flex-1">
+                            <span className="block truncate">
+                              {p.text || <span className="text-muted-foreground">—</span>}
+                            </span>
+                            {p.topic_tag ? (
+                              <span className="block truncate text-[13px] text-muted-foreground">
+                                #{p.topic_tag}
+                              </span>
+                            ) : null}
+                            {p.error ? (
+                              <span className="block truncate font-mono text-[13px] text-destructive">
+                                {p.error}
+                                {p.attempt_count > 0 ? ` (${p.attempt_count}회 시도)` : ''}
+                              </span>
+                            ) : null}
+                            {/* 좁은 화면에서 숨긴 열을 여기서 대신 보여준다 */}
+                            <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground xl:hidden">
+                              {formatSeoul(p.published_at ?? p.scheduled_at)}
+                              <span aria-hidden>·</span>
+                              {POST_TYPE_LABEL[p.type]}
+                              <span aria-hidden>·</span>
+                              {MEDIA_TYPE_LABEL[p.media_type]}
+                              {p.permalink ? (
+                                <a
+                                  href={p.permalink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-primary underline"
+                                >
+                                  <ExternalLink size={11} aria-hidden />
+                                  열기
+                                </a>
+                              ) : null}
+                            </span>
+                          </div>
+                        </div>
+                      </Td>
+                      <Td className={NARROW_HIDE}>{MEDIA_TYPE_LABEL[p.media_type]}</Td>
+                      <Td className={NARROW_HIDE}>
+                        <span className="text-xs whitespace-nowrap text-muted-foreground">
+                          {formatSeoul(p.published_at ?? p.scheduled_at)}
                         </span>
-                      ) : null}
-                      {p.error ? (
-                        <span className="block truncate font-mono text-[13px] text-destructive">
-                          {p.error}
-                          {p.attempt_count > 0 ? ` (${p.attempt_count}회 시도)` : ''}
-                        </span>
-                      ) : null}
-                      {/* 좁은 화면에서 숨긴 열을 여기서 대신 보여준다 */}
-                      <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground xl:hidden">
-                        {formatSeoul(p.published_at ?? p.scheduled_at)}
-                        <span aria-hidden>·</span>
-                        {POST_TYPE_LABEL[p.type]}
-                        <span aria-hidden>·</span>
-                        {MEDIA_TYPE_LABEL[p.media_type]}
+                      </Td>
+                      <Td className={NARROW_HIDE}>
                         {p.permalink ? (
                           <a
                             href={p.permalink}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-0.5 text-primary underline"
+                            className="inline-flex items-center gap-1 text-primary underline"
                           >
-                            <ExternalLink size={11} aria-hidden />
+                            <ExternalLink size={12} aria-hidden />
                             열기
                           </a>
-                        ) : null}
-                      </span>
-                    </Td>
-                    <Td className={NARROW_HIDE}>{MEDIA_TYPE_LABEL[p.media_type]}</Td>
-                    <Td className={NARROW_HIDE}>
-                      <span className="text-xs whitespace-nowrap text-muted-foreground">
-                        {formatSeoul(p.published_at ?? p.scheduled_at)}
-                      </span>
-                    </Td>
-                    <Td className={NARROW_HIDE}>
-                      {p.permalink ? (
-                        <a
-                          href={p.permalink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-primary underline"
-                        >
-                          <ExternalLink size={12} aria-hidden />
-                          열기
-                        </a>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </Td>
-                  </PostRow>
-                ))}
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </Td>
+                    </PostRow>
+                  )
+                })}
               </tbody>
             </Table>
           </Card>
