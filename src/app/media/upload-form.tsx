@@ -31,7 +31,7 @@ export function UploadForm() {
         <Field
           label="사진·비디오 추가"
           htmlFor="files"
-          hint="JPG·PNG(8MB 이하로 자동 축소) / MP4·MOV(1GB, 5분 이내). Finder 로 media/inbox 에 직접 넣어도 됩니다."
+          hint="JPG·PNG(8MB 이하로 자동 축소) / MP4·MOV(1GB, 5분 이내). Finder 로 넣어도 됩니다 — 인물 없는 사진은 media/inbox, 인물 사진은 media/inbox_person."
         >
           <input
             ref={inputRef}
@@ -50,6 +50,19 @@ export function UploadForm() {
             선택: <span className="font-mono">{names.join(', ')}</span>
           </p>
         ) : null}
+
+        {/* 인물 유무는 넣는 사람이 안다 — 업로드 시점에 정해 폴더와 분류를 함께 잡는다 */}
+        <fieldset className="flex flex-wrap items-center gap-3">
+          <legend className="sr-only">인물 유무</legend>
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm">
+            <input type="radio" name="subject" value="scene" defaultChecked className="accent-foreground" />
+            인물 없음 (사물·풍경 등)
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm">
+            <input type="radio" name="subject" value="person" className="accent-foreground" />
+            인물 있음 (셀카 등)
+          </label>
+        </fieldset>
 
         <div className="flex flex-wrap gap-2">
           <SubmitButton icon={Upload}>업로드</SubmitButton>

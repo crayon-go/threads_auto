@@ -3,14 +3,30 @@
 import Image from 'next/image'
 import { useState, useTransition } from 'react'
 // next/image 의 Image 와 이름이 겹쳐 별칭을 준다
-import { Image as ImageIcon, RotateCcw, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import {
+  Image as ImageIcon,
+  Mountain,
+  RotateCcw,
+  ScanEye,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Undo2,
+  UserRound,
+  X,
+} from 'lucide-react'
 import { Badge } from '@/components/ui'
 import { Button } from '@/components/button'
 import {
+  classifySubject,
+  deleteAsset,
   discardVariation,
-  forgetAsset,
   generateVariation,
+  passAsset,
+  quarantineAsset,
   recheckAsset,
+  screenNow,
   type ActionResult,
 } from './actions'
 
@@ -21,6 +37,18 @@ export type AssetView = {
   status: 'inbox' | 'reserved' | 'used' | 'missing' | 'rejected'
   size: string
   when: string
+  /** 게시 전 사진 검사 결과 (media-screener) */
+  screen: 'pending' | 'passed' | 'blocked' | 'skipped'
+  /** 격리 사유 — 사람이 읽는 한 줄 */
+  screenReason: string | null
+  /** 걸린 항목 한글 라벨 */
+  screenFlags: string[]
+  /** 인물 유무. null 은 미분류 — 카드에서 지정할 수 있다 */
+  subject: 'person' | 'scene' | null
+  /** 카테고리 키 (필터 링크용) */
+  category: string | null
+  /** 카테고리 한글 라벨 (없으면 null) */
+  categoryLabel: string | null
   /** rejected 사유 등 */
   note: string | null
   /** 서명된 미리보기 URL. media/ 밖이거나 파일이 없으면 null */
@@ -44,6 +72,17 @@ const STATUS: Record<
   rejected: { label: '게시 불가', tone: 'danger' },
 }
 
+/** 검사 상태 배지. 'passed' 는 배지를 달지 않는다 — 통과가 기본이라 화면이 시끄러워진다. */
+const SCREEN: Record<
+  AssetView['screen'],
+  { label: string; tone: 'neutral' | 'warn' | 'success' | 'danger' } | null
+> = {
+  pending: { label: '검사 대기', tone: 'warn' },
+  blocked: { label: '검사 격리', tone: 'danger' },
+  skipped: { label: '검사 안 함', tone: 'neutral' },
+  passed: null,
+}
+
 export function AssetCard({
   asset,
   priority = false,
@@ -55,13 +94,18 @@ export function AssetCard({
   const [result, setResult] = useState<ActionResult | null>(null)
   const [pending, startTransition] = useTransition()
   const [compare, setCompare] = useState(false)
-  const [confirmForget, setConfirmForget] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [zoomed, setZoomed] = useState(false)
   const status = STATUS[asset.status]
+  const screen = SCREEN[asset.screen]
+  // 검사 판정을 손댈 수 있는 것은 아직 어느 글에도 붙지 않은 사진뿐이다 —
+  // reserved/used 는 post_media 가 경로를 들고 있어 파일을 옮기면 게시가 깨진다
+  const screenable = asset.status === 'inbox'
 
   function run(fn: () => Promise<ActionResult>) {
     startTransition(async () => {
       setResult(await fn())
-      setConfirmForget(false)
+      setConfirmDelete(false)
     })
   }
 
@@ -77,15 +121,27 @@ export function AssetCard({
               className="h-full w-full object-cover"
             />
           ) : (
-            <Image
-              src={asset.previewUrl}
-              alt={asset.filename}
-              fill
-              sizes="(max-width: 640px) 50vw, 240px"
-              unoptimized
-              priority={priority}
-              className="object-cover"
-            />
+            <>
+              <Image
+                src={asset.previewUrl}
+                alt={asset.filename}
+                fill
+                sizes="(max-width: 640px) 50vw, 240px"
+                unoptimized
+                priority={priority}
+                className="object-cover"
+              />
+              {asset.fullUrl ? (
+                // 썸네일을 누르면 크게, 큰 화면을 다시 누르면 원래대로
+                <button
+                  type="button"
+                  aria-label={`${asset.filename} 크게 보기`}
+                  title="누르면 크게 봅니다"
+                  onClick={() => setZoomed(true)}
+                  className="absolute inset-0 cursor-zoom-in"
+                />
+              ) : null}
+            </>
           )
         ) : (
           <div className="flex h-full items-center justify-center px-2 text-center text-xs text-muted-foreground">
@@ -114,6 +170,18 @@ export function AssetCard({
         </p>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={status.tone}>{status.label}</Badge>
+          {screen ? <Badge tone={screen.tone}>{screen.label}</Badge> : null}
+          {asset.subject === 'person' ? (
+            <Badge tone="info" icon={UserRound}>
+              인물
+            </Badge>
+          ) : asset.subject === 'scene' ? (
+            <Badge tone="neutral" icon={Mountain}>
+              {asset.categoryLabel ?? '인물 없음'}
+            </Badge>
+          ) : (
+            <Badge tone="warn">미분류</Badge>
+          )}
           <Badge tone={asset.kind === 'video' ? 'info' : 'neutral'}>
             {asset.kind === 'video' ? '비디오' : '사진'}
           </Badge>
@@ -123,6 +191,14 @@ export function AssetCard({
           {asset.when}
           {asset.usedByPostId ? ` · 게시물 #${asset.usedByPostId}` : ''}
         </p>
+
+        {asset.screenReason && asset.screen !== 'skipped' ? (
+          <p className={`text-xs ${asset.screen === 'blocked' ? 'text-destructive' : 'text-muted-foreground'}`}>
+            {asset.screen === 'blocked' ? '격리: ' : '검사: '}
+            {asset.screenReason}
+            {asset.screenFlags.length ? ` (${asset.screenFlags.join(', ')})` : ''}
+          </p>
+        ) : null}
 
         {asset.note ? (
           // 변형 실패는 게시를 막지 않는다 (원본으로 올라간다) → 빨강이 아니라 회색으로 둔다
@@ -140,6 +216,46 @@ export function AssetCard({
         ) : null}
 
         <div className="mt-auto flex flex-wrap gap-1 pt-1">
+          {screenable && asset.screen === 'blocked' ? (
+            <Button
+              size="sm"
+              icon={ShieldCheck}
+              loading={pending}
+              title="AI 판정이 틀렸다고 보면 눌러 게시 풀(media/ready)로 되돌립니다"
+              onClick={() => run(() => passAsset(asset.id))}
+            >
+              통과로 되돌리기
+            </Button>
+          ) : null}
+
+          {screenable && asset.screen === 'passed' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={ShieldAlert}
+              loading={pending}
+              title="이 사진을 게시에서 빼고 media/blocked 로 옮깁니다"
+              onClick={() => run(() => quarantineAsset(asset.id))}
+            >
+              격리
+            </Button>
+          ) : null}
+
+          {/* 이미 글에 붙은 사진도 판정은 받을 수 있어야 한다 — 승인 전에 "이 사진 올려도 되나"
+              를 확인하는 경로다. 파일은 옮기지 않고 판정만 기록된다. */}
+          {asset.kind === 'image' && asset.status !== 'missing' && asset.status !== 'rejected' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={ScanEye}
+              loading={pending}
+              title="이 사진 한 장을 지금 검사합니다 (몇 초)"
+              onClick={() => run(() => screenNow(asset.id))}
+            >
+              {asset.screen === 'pending' ? '지금 검사' : '다시 판정'}
+            </Button>
+          ) : null}
+
           {asset.status === 'rejected' ? (
             <Button
               size="sm"
@@ -189,30 +305,74 @@ export function AssetCard({
             )
           ) : null}
 
+          {/* 인물 유무 재분류. 미분류(폴더 구분 전 등록·studio 전송)를 정리하는 경로이기도 하다 */}
+          {asset.subject !== 'person' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={UserRound}
+              loading={pending}
+              title="인물 사진으로 분류합니다 (파일은 옮기지 않습니다)"
+              onClick={() => run(() => classifySubject(asset.id, 'person'))}
+            >
+              인물로
+            </Button>
+          ) : null}
+          {asset.subject !== 'scene' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={Mountain}
+              loading={pending}
+              title="인물 없는 사진(사물·풍경 등)으로 분류합니다 (파일은 옮기지 않습니다)"
+              onClick={() => run(() => classifySubject(asset.id, 'scene'))}
+            >
+              인물 없음으로
+            </Button>
+          ) : null}
+
           {asset.status !== 'reserved' ? (
-            confirmForget ? (
+            confirmDelete ? (
               <Button
                 size="sm"
                 variant="destructive"
                 icon={Trash2}
                 loading={pending}
-                onClick={() => run(() => forgetAsset(asset.id))}
+                title="대장에서 지우고 원본과 변형본을 media/trash 로 옮깁니다"
+                onClick={() => run(() => deleteAsset(asset.id))}
               >
-                정말 제거
+                정말 삭제
               </Button>
             ) : (
               <Button
                 size="sm"
                 variant="ghost"
                 icon={Trash2}
-                onClick={() => setConfirmForget(true)}
+                onClick={() => setConfirmDelete(true)}
               >
-                목록에서 제거
+                삭제
               </Button>
             )
           ) : null}
         </div>
       </div>
+
+      {zoomed && asset.fullUrl ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${asset.filename} 크게 보기`}
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80 p-3"
+          onClick={() => setZoomed(false)}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 원본을 그대로 띄운다 */}
+          <img
+            src={asset.fullUrl}
+            alt={asset.filename}
+            className="max-h-full max-w-full rounded-[var(--radius-md)] object-contain"
+          />
+        </div>
+      ) : null}
 
       {compare && asset.variationUrl && asset.fullUrl ? (
         <CompareDialog

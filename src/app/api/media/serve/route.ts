@@ -15,7 +15,7 @@ import { NextResponse } from 'next/server'
 import sharp from 'sharp'
 import { logWarn } from '@/lib/activity-log'
 import { verifyMediaSignature } from '@/lib/clients/media-host'
-import { INBOX_DIR, USED_DIR, isInsideMedia } from '@/lib/media/paths'
+import { INBOX_DIR, INBOX_PERSON_DIR, READY_DIR, USED_DIR, isInsideMedia } from '@/lib/media/paths'
 
 const MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
@@ -103,8 +103,10 @@ async function resolveExisting(abs: string): Promise<{ path: string; size: numbe
   const direct = await fs.stat(abs).catch(() => null)
   if (direct?.isFile()) return { path: abs, size: direct.size }
 
-  // inbox 에서 사라진 파일만 used 를 뒤진다 (generated 등 다른 경로는 옮기지 않는다)
-  if (path.dirname(abs) !== INBOX_DIR) return null
+  // inbox·ready 에서 사라진 파일만 used 를 뒤진다 (generated 등 다른 경로는 옮기지 않는다).
+  // ready 를 넣는 이유: 검사를 통과한 사진은 media/ready 에서 게시되고 곧 used 로 옮겨진다.
+  const dir = path.dirname(abs)
+  if (dir !== INBOX_DIR && dir !== INBOX_PERSON_DIR && dir !== READY_DIR) return null
   const archived = path.join(USED_DIR, path.basename(abs))
   const stat = await fs.stat(archived).catch(() => null)
   return stat?.isFile() ? { path: archived, size: stat.size } : null

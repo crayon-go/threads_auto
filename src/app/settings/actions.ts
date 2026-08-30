@@ -21,6 +21,8 @@ const scheduleSchema = z
     auto_publish: z.boolean(),
     image_variation_enabled: z.boolean(),
     image_variation_prompt: z.string().trim().max(4000),
+    media_screen_enabled: z.boolean(),
+    media_screen_extra_rules: z.string().trim().max(2000),
     keywords: z.array(z.string().trim().min(1).max(50)).max(20),
   })
   .refine((v) => v.posts_per_day_min <= v.posts_per_day_max, {
@@ -51,6 +53,8 @@ export async function saveSchedule(
     auto_publish: formData.get('auto_publish') === 'on',
     image_variation_enabled: formData.get('image_variation_enabled') === 'on',
     image_variation_prompt: formData.get('image_variation_prompt') ?? '',
+    media_screen_enabled: formData.get('media_screen_enabled') === 'on',
+    media_screen_extra_rules: formData.get('media_screen_extra_rules') ?? '',
     keywords,
   })
 
@@ -84,6 +88,9 @@ export async function saveSchedule(
   })
   if (data.auto_publish) {
     logWarn('settings', '자동 게시 모드가 켜졌습니다. 이후 생성된 글은 승인 없이 게시됩니다.')
+  }
+  if (!data.media_screen_enabled) {
+    logWarn('settings', '사진 검사가 꺼졌습니다. 이후 넣는 사진은 검사 없이 게시에 쓰입니다.')
   }
   logInfo('settings', '게시 설정 저장', {
     perDay: `${data.posts_per_day_min}~${data.posts_per_day_max}`,

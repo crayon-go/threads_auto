@@ -1,7 +1,7 @@
 'use client'
 
 import { useActionState, useState } from 'react'
-import { CalendarClock, Save, Wand2 } from 'lucide-react'
+import { CalendarClock, Save, ScanEye, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Select, Textarea } from '@/components/form'
 import { SubmitButton } from '@/components/button'
@@ -186,6 +186,29 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
             rows={3}
             defaultValue={settings.image_variation_prompt}
             maxLength={4000}
+          />
+        </Field>
+
+        <hr className="border-border" />
+
+        <CardTitle icon={ScanEye}>게시 전 사진 검사</CardTitle>
+        <Checkbox
+          name="media_screen_enabled"
+          label="사진을 게시에 쓰기 전에 내용을 검사"
+          description="대한항공이 아닌 항공사 승무복, 본인이 아닌 이름이 읽히는 사진만 걸러 media/blocked 로 격리합니다. 브랜드·번호판·술·얼굴은 막지 않습니다. 끄면 넣은 사진이 검사 없이 게시에 쓰입니다."
+          defaultChecked={settings.media_screen_enabled}
+        />
+        <Field
+          label="추가 차단 규칙"
+          htmlFor="media_screen_extra_rules"
+          hint="한 줄에 하나씩. 검사 프롬프트 뒤에 그대로 붙습니다. 예: 특정 지역이 드러나는 간판이 보이면 막는다."
+        >
+          <Textarea
+            id="media_screen_extra_rules"
+            name="media_screen_extra_rules"
+            rows={3}
+            defaultValue={settings.media_screen_extra_rules}
+            maxLength={2000}
           />
         </Field>
 

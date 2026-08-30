@@ -1,22 +1,51 @@
 import fs from 'node:fs/promises'
+import Link from 'next/link'
 import { Images, Upload } from 'lucide-react'
 import { Alert, Card, CardTitle, EmptyState, PageHeader, Stat } from '@/components/ui'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
+import { CATEGORIES, categoryLabel, isCategoryKey } from '@/lib/media/categories'
 import { formatBytes } from '@/lib/media/spec'
 import {
   MAX_VARIATION_ATTEMPTS,
   listAssets,
   variationPath,
 } from '@/lib/services/media-manager'
+import {
+  countUncategorized,
+  isBulkCategorizeRunning,
+  isBulkScreenRunning,
+  screenFlagLabels,
+} from '@/lib/services/media-screener'
 import { getSettings } from '@/lib/settings'
 import { timeAgo } from '@/lib/time'
 import { AssetCard, type AssetView } from './asset-card'
+import { ScreenPanel } from './screen-panel'
 import { UploadForm } from './upload-form'
 
 export const dynamic = 'force-dynamic'
 
-export default async function MediaPage() {
+/** 라이브러리 하위 탭. 인물 유무는 게시 때 갈라 쓰기 위한 사용자 분류다. */
+const VIEWS = {
+  all: '전체',
+  person: '인물',
+  scene: '인물 없음',
+  unsorted: '미분류',
+  blocked: '격리',
+} as const
+
+type ViewKey = keyof typeof VIEWS
+
+export default async function MediaPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ view?: string; cat?: string }>
+}) {
+  const params = await searchParams
+  const view: ViewKey = params.view && params.view in VIEWS ? (params.view as ViewKey) : 'all'
+  const cat = params.cat && (isCategoryKey(params.cat) || params.cat === 'none') ? params.cat : null
+
   const assets = listAssets()
   const settings = getSettings()
   const azureReady = isAzureImageConfigured()
@@ -36,6 +65,12 @@ export default async function MediaPage() {
         status: exists ? a.status : 'missing',
         size: a.bytes ? formatBytes(a.bytes) : '—',
         when: timeAgo(a.used_at ?? a.created_at),
+        screen: a.screen_state,
+        screenReason: a.screen_reason,
+        screenFlags: screenFlagLabels(a.screen_flags),
+        subject: a.subject,
+        category: a.category,
+        categoryLabel: categoryLabel(a.category),
         note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
         previewUrl: exists ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined) : null,
         fullUrl: exists ? mediaPreviewUrl(a.path) : null,
@@ -52,40 +87,98 @@ export default async function MediaPage() {
   const inbox = views.filter((v) => v.status === 'inbox')
   const reserved = views.filter((v) => v.status === 'reserved')
   const used = views.filter((v) => v.status === 'used')
-  const blocked = views.filter((v) => v.status === 'rejected' || v.status === 'missing')
+  // 규격 문제로 못 올리는 파일 (검사 격리와는 다른 사유다)
+  const broken = views.filter((v) => v.status === 'rejected' || v.status === 'missing')
   const varied = views.filter((v) => v.variationUrl).length
+
+  // "사용 가능" 은 검사를 통과한 것만 센다 — 검사 대기 중인 사진은 배정되지 않습니다
+  const usable = inbox.filter((v) => v.screen === 'passed' || v.screen === 'skipped')
+  const awaiting = inbox.filter((v) => v.screen === 'pending')
+  const quarantined = views.filter((v) => v.screen === 'blocked')
+
+  // 탭 분류 — 격리는 전용 탭에서만 보이게 다른 탭에서 뺀다 (같은 카드가 두 곳에 뜨면
+  // "격리됐는데 왜 인물 탭에 있지" 가 된다)
+  const notBlocked = views.filter((v) => v.screen !== 'blocked')
+  const byView: Record<ViewKey, AssetView[]> = {
+    all: views,
+    person: notBlocked.filter((v) => v.subject === 'person'),
+    scene: notBlocked.filter((v) => v.subject === 'scene'),
+    unsorted: notBlocked.filter((v) => v.subject === null),
+    blocked: quarantined,
+  }
+
+  // 인물 없음 탭의 카테고리 칩 (있는 카테고리만 보여 준다)
+  const sceneViews = byView.scene
+  const catCounts = new Map<string, number>()
+  let uncategorizedScene = 0
+  for (const v of sceneViews) {
+    if (v.categoryLabel && v.category) catCounts.set(v.category, (catCounts.get(v.category) ?? 0) + 1)
+    else uncategorizedScene++
+  }
+
+  let shown = byView[view]
+  if (view === 'scene' && cat) {
+    shown = cat === 'none' ? shown.filter((v) => !v.categoryLabel) : shown.filter((v) => v.category === cat)
+  }
 
   return (
     <>
       <PageHeader
         title="미디어"
-        description="사진·비디오를 관리합니다. 사진은 1회 게시 후 media/used 로 아카이브됩니다."
+        description="사진·비디오를 관리합니다. 인물 사진은 media/inbox_person, 인물 없는 사진은 media/inbox 에 넣으세요. 게시된 사진은 media/used 로 아카이브됩니다."
       />
 
       <div className="flex flex-col gap-3">
-        <section className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <section className="grid grid-cols-2 gap-2 lg:grid-cols-5">
           <Stat
             label="사용 가능"
-            value={inbox.length}
+            value={usable.length}
             sub={reserved.length ? `게시 예정 ${reserved.length}개` : undefined}
           />
+          <Stat
+            label="검사 대기"
+            value={awaiting.length}
+            tone={awaiting.length > 0 ? 'warn' : 'default'}
+            sub={awaiting.length ? '검사 전에는 게시에 쓰이지 않습니다' : undefined}
+          />
+          <Stat
+            label="검사 격리"
+            value={quarantined.length}
+            tone={quarantined.length > 0 ? 'danger' : 'default'}
+            sub={quarantined.length ? '격리 탭에서 확인하세요' : undefined}
+          />
           <Stat label="사용 완료" value={used.length} />
-          <Stat label="변형 준비됨" value={varied} tone={varied > 0 ? 'accent' : 'default'} />
           <Stat
             label="게시 불가"
-            value={blocked.length}
-            tone={blocked.length > 0 ? 'danger' : 'default'}
-            sub={blocked.length ? '아래 목록에서 사유를 확인하세요' : undefined}
+            value={broken.length}
+            tone={broken.length > 0 ? 'danger' : 'default'}
+            sub={
+              broken.length
+                ? '규격 문제 — 아래에서 사유 확인'
+                : varied > 0
+                  ? `변형 준비됨 ${varied}개`
+                  : undefined
+            }
           />
         </section>
 
-        {blocked.length > 0 ? (
-          <Alert tone="warn" title={`게시할 수 없는 파일이 ${blocked.length}개 있습니다`}>
-            {blocked[0].note ?? '사유를 확인할 수 없습니다.'}
-            {blocked.length > 1 ? ` (외 ${blocked.length - 1}개)` : ''} — 파일을 고친 뒤 각 카드의
+        {broken.length > 0 ? (
+          <Alert tone="warn" title={`게시할 수 없는 파일이 ${broken.length}개 있습니다`}>
+            {broken[0].note ?? '사유를 확인할 수 없습니다.'}
+            {broken.length > 1 ? ` (외 ${broken.length - 1}개)` : ''} — 파일을 고친 뒤 각 카드의
             &lsquo;다시 검사&rsquo; 를 누르세요.
           </Alert>
         ) : null}
+
+        <ScreenPanel
+          pending={awaiting.length}
+          blocked={quarantined.length}
+          enabled={settings.media_screen_enabled}
+          claudeReady={isClaudeConfigured()}
+          running={isBulkScreenRunning()}
+          uncategorized={countUncategorized()}
+          categorizing={isBulkCategorizeRunning()}
+        />
 
         <Card as="section">
           <CardTitle icon={Upload}>파일 추가</CardTitle>
@@ -102,28 +195,97 @@ export default async function MediaPage() {
             사진은 원본 그대로 게시됩니다. 설정 화면에서 다시 켤 수 있습니다.
           </Alert>
         ) : (
-          <Alert tone="info" title="변형은 미리 만들어 둡니다">
+          <Alert tone="info" title="변형은 미리 만들어 둡니다 — 아래 썸네일은 전부 원본입니다">
             gpt-image-2 편집은 1장에 약 2분, 약 $0.26 이 듭니다. 그래서 게시 시점에 만들지 않고 잡이
-            미리 준비하며, 준비되지 않은 사진은 원본으로 게시됩니다.
+            미리 준비하며, 준비되지 않은 사진은 원본으로 게시됩니다. 변형본은 카드의 &lsquo;원본과
+            비교&rsquo; 로 확인할 수 있습니다.
           </Alert>
         )}
 
         <Card as="section">
           <CardTitle
             icon={Images}
-            action={<span className="text-xs text-muted-foreground">{views.length}개</span>}
+            action={<span className="text-xs text-muted-foreground">{shown.length}개</span>}
           >
             미디어 라이브러리
           </CardTitle>
-          {views.length === 0 ? (
+
+          {/* 하위 탭: 인물 / 인물 없음 / 미분류 / 격리 */}
+          <nav aria-label="미디어 분류" className="mb-2 flex flex-wrap gap-1">
+            {(Object.keys(VIEWS) as ViewKey[]).map((key) => {
+              // 미분류는 정리 대상이 있을 때만 보여 준다 — 평소에는 탭이 하나 적은 편이 낫다
+              if (key === 'unsorted' && byView.unsorted.length === 0) return null
+              const active = view === key
+              const danger = key === 'blocked' && byView.blocked.length > 0
+              return (
+                <Link
+                  key={key}
+                  href={key === 'all' ? '/media' : `/media?view=${key}`}
+                  aria-current={active ? 'page' : undefined}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-foreground bg-foreground text-background'
+                      : danger
+                        ? 'border-destructive/40 text-destructive hover:bg-muted'
+                        : 'border-border text-muted-foreground hover:bg-muted'
+                  }`}
+                >
+                  {VIEWS[key]} {byView[key].length}
+                </Link>
+              )
+            })}
+          </nav>
+
+          {view === 'scene' && sceneViews.length > 0 ? (
+            <nav aria-label="카테고리" className="mb-2 flex flex-wrap gap-1">
+              <CatChip href="/media?view=scene" label="전체" count={sceneViews.length} active={!cat} />
+              {Object.entries(CATEGORIES).map(([key, label]) => {
+                const n = catCounts.get(key) ?? 0
+                if (n === 0) return null
+                return (
+                  <CatChip
+                    key={key}
+                    href={`/media?view=scene&cat=${key}`}
+                    label={label}
+                    count={n}
+                    active={cat === key}
+                  />
+                )
+              })}
+              {uncategorizedScene > 0 ? (
+                <CatChip
+                  href="/media?view=scene&cat=none"
+                  label="카테고리 없음"
+                  count={uncategorizedScene}
+                  active={cat === 'none'}
+                />
+              ) : null}
+            </nav>
+          ) : null}
+
+          {view === 'blocked' && shown.length > 0 ? (
+            <Alert tone="danger" title="검사에서 걸러진 사진입니다">
+              파일은 <code className="font-mono">media/blocked</code> 에 있습니다. 사유를 확인하고 —
+              잘못 막힌 것은 &lsquo;통과로 되돌리기&rsquo;, 올리면 안 되는 것이 맞으면
+              &lsquo;삭제&rsquo; 를 누르세요.
+            </Alert>
+          ) : null}
+
+          {shown.length === 0 ? (
             <EmptyState
               icon={Images}
-              title="등록된 미디어가 없습니다"
-              description="위에서 파일을 업로드하거나, Finder 로 media/inbox 폴더에 넣고 'inbox 다시 스캔' 을 누르세요."
+              title={view === 'all' ? '등록된 미디어가 없습니다' : `${VIEWS[view]} 사진이 없습니다`}
+              description={
+                view === 'blocked'
+                  ? '검사에서 걸러진 사진이 없습니다.'
+                  : view === 'person'
+                    ? "인물 사진은 media/inbox_person 에 넣고 'inbox 다시 스캔' 을 누르세요."
+                    : "위에서 파일을 업로드하거나, Finder 로 media/inbox 폴더에 넣고 'inbox 다시 스캔' 을 누르세요."
+              }
             />
           ) : (
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              {views.map((v, i) => (
+              {shown.map((v, i) => (
                 // 첫 줄(최대 5장)만 priority — 그 아래는 lazy 로 둔다
                 <AssetCard key={v.id} asset={v} priority={i < 5} />
               ))}
@@ -132,5 +294,31 @@ export default async function MediaPage() {
         </Card>
       </div>
     </>
+  )
+}
+
+function CatChip({
+  href,
+  label,
+  count,
+  active,
+}: {
+  href: string
+  label: string
+  count: number
+  active: boolean
+}) {
+  return (
+    <Link
+      href={href}
+      aria-current={active ? 'page' : undefined}
+      className={`rounded-full border px-2 py-0.5 text-xs transition-colors ${
+        active
+          ? 'border-foreground bg-foreground font-semibold text-background'
+          : 'border-border text-muted-foreground hover:bg-muted'
+      }`}
+    >
+      {label} {count}
+    </Link>
   )
 }
