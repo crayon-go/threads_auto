@@ -25,7 +25,7 @@ import {
 import { getDb } from '@/lib/db'
 import {
   attachToPost,
-  listAssets,
+  listUsableAssets,
   releaseAssets,
   reserveAssets,
   variationPath,
@@ -602,9 +602,11 @@ export type MediaPlan = 'auto' | 'none' | 'video' | 1 | 2 | 3
 export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 {
   if (plan !== 'auto') return plan
 
-  const inbox = listAssets(['inbox'])
-  const images = inbox.filter((a) => a.kind === 'image').length
-  const videos = inbox.filter((a) => a.kind === 'video').length
+  // 검사를 통과한 것만 센다 — 검사 대기·격리된 사진을 재고로 세면 이미지 글로 정한 뒤
+  // 배정에서 빈손으로 돌아와 텍스트 전용으로 떨어진다
+  const usable = listUsableAssets()
+  const images = usable.filter((a) => a.kind === 'image').length
+  const videos = usable.filter((a) => a.kind === 'video').length
   const settings = getSettings()
 
   if (Math.random() >= settings.media_post_ratio) return 'none'

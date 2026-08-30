@@ -19,6 +19,15 @@ export type Settings = {
   keyword_search_approved: boolean
   image_variation_prompt: string
   image_variation_enabled: boolean
+  /**
+   * 게시 전 사진 검사(media-screener) 사용 여부.
+   *
+   * 끄면 inbox 의 사진이 검사 없이 곧바로 게시 풀로 넘어간다 — 예전 동작이다.
+   * Claude 키가 없을 때도 같은 경로를 타므로, 검사 때문에 게시가 멈추는 일은 없다.
+   */
+  media_screen_enabled: boolean
+  /** 기본 항목 외에 추가로 막고 싶은 것. 검사 프롬프트 뒤에 그대로 붙는다. */
+  media_screen_extra_rules: string
   /** 터널 모드에서 미디어 서빙 URL 에 서명하는 비밀키. 최초 사용 시 자동 생성된다. */
   media_signing_secret: string
   /**
@@ -82,6 +91,8 @@ export const DEFAULT_SETTINGS: Settings = {
     '이 사진의 인물, 구도, 배경을 그대로 유지하면서 색감과 빛만 자연스럽게 다듬어 주세요. ' +
     '인물의 얼굴, 체형, 옷차림은 절대 바꾸지 마세요. 텍스트나 워터마크를 넣지 마세요.',
   image_variation_enabled: true,
+  media_screen_enabled: true,
+  media_screen_extra_rules: '',
   media_signing_secret: '', // 비어 있으면 media-host 가 랜덤 생성해 저장한다
   last_planned_date: '', // 비어 있으면 첫 부팅 시 오늘 계획을 세운다
   last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다

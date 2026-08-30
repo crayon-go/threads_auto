@@ -33,6 +33,8 @@ import {
 import {
   GENERATED_DIR,
   INBOX_DIR,
+  INBOX_PERSON_DIR,
+  TRASH_DIR,
   USED_DIR,
   ensureMediaDirs,
   isInsideMedia,
@@ -41,10 +43,14 @@ import {
   uniquePath,
 } from '@/lib/media/paths'
 import { detectKind, validateSize, type MediaKind } from '@/lib/media/spec'
+import { USABLE_SCREEN_SQL, type ScreenState } from '@/lib/services/media-screener'
 import { getSettings } from '@/lib/settings'
 import { SQL_NOW } from '@/lib/time'
 
 export type AssetStatus = 'inbox' | 'reserved' | 'used' | 'missing' | 'rejected'
+
+/** 인물 유무. null 은 미분류 — 폴더 구분 전에 등록됐거나 studio 에서 보낸 것. */
+export type AssetSubject = 'person' | 'scene' | null
 
 export type MediaAssetRow = {
   id: number
@@ -58,6 +64,17 @@ export type MediaAssetRow = {
   used_by_post_id: number | null
   /** gpt-image-2 변형 실패 횟수. 한도를 넘으면 변형을 포기하고 원본을 쓴다 */
   variation_attempts: number
+  /** 게시 전 사진 검사 결과. passed/skipped 만 배정 대상이다 (media-screener) */
+  screen_state: ScreenState
+  /** 격리 사유 — 사람이 읽는 한 줄 */
+  screen_reason: string | null
+  /** 걸린 항목 키 JSON 배열. 화면에서 라벨로 바꿔 보여 준다 */
+  screen_flags: string | null
+  screened_at: string | null
+  /** 인물 유무. 넣은 폴더(inbox/inbox_person)가 정하고, 화면에서 고칠 수 있다 */
+  subject: AssetSubject
+  /** 세부 카테고리 키 (lib/media/categories.ts). 사진 검사 때 AI 가 매긴다 */
+  category: string | null
   created_at: string
   used_at: string | null
 }
@@ -73,6 +90,19 @@ export function listAssets(status?: AssetStatus[]): MediaAssetRow[] {
       .all(...status) as MediaAssetRow[]
   }
   return db.prepare('SELECT * FROM media_assets ORDER BY id DESC').all() as MediaAssetRow[]
+}
+
+/**
+ * 게시에 실제로 쓸 수 있는 자산 (검사 통과 + 미배정).
+ *
+ * "inbox 에 몇 장 있나" 를 세면 안 된다 — 검사 대기 중인 사진과 격리된 사진까지 세서
+ * 화면에는 재고가 있는 것처럼 보이는데 배정은 텍스트 전용으로 떨어진다.
+ */
+export function listUsableAssets(kind?: MediaKind): MediaAssetRow[] {
+  const db = getDb()
+  const where = `status='inbox' AND ${USABLE_SCREEN_SQL}${kind ? ' AND kind=?' : ''}`
+  const sql = `SELECT * FROM media_assets WHERE ${where} ORDER BY id`
+  return (kind ? db.prepare(sql).all(kind) : db.prepare(sql).all()) as MediaAssetRow[]
 }
 
 export function countAssets(): Record<AssetStatus, number> {
@@ -131,49 +161,55 @@ export type ScanResult = {
 }
 
 /**
- * media/inbox 를 스캔해 신규 파일을 대장에 등록한다. 10분마다 잡으로 돈다.
- * 사용자가 Finder 로 파일을 넣어도 UI 에 나타나게 하는 것이 목적이다.
+ * media/inbox(인물 없음)와 media/inbox_person(인물)을 스캔해 신규 파일을 대장에
+ * 등록한다. 10분마다 잡으로 돈다. 사용자가 Finder 로 파일을 넣어도 UI 에 나타나게
+ * 하는 것이 목적이고, 어느 폴더에서 발견됐는지가 subject(인물 유무)가 된다.
  */
 export async function scanInbox(): Promise<ScanResult> {
   await ensureMediaDirs()
   const result: ScanResult = { added: 0, missing: 0, skipped: [], rejected: [] }
 
-  let entries: string[]
-  try {
-    entries = await fs.readdir(INBOX_DIR)
-  } catch (e) {
-    logError('media', 'inbox 를 읽을 수 없습니다', { error: e })
-    return result
-  }
-
   const db = getDb()
   const insert = db.prepare(
-    `INSERT INTO media_assets (filename, path, kind, bytes, status, note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ${SQL_NOW})
+    `INSERT INTO media_assets (filename, path, kind, bytes, status, note, subject, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ${SQL_NOW})
      ON CONFLICT(path) DO NOTHING`,
   )
 
-  for (const name of entries) {
-    if (name.startsWith('.')) continue // .DS_Store 등
-    const kind = detectKind(name)
-    if (!kind) {
-      result.skipped.push(name)
-      continue
+  const scanDir = async (dir: string, subject: Exclude<AssetSubject, null>) => {
+    let entries: string[]
+    try {
+      entries = await fs.readdir(dir)
+    } catch (e) {
+      logError('media', `${relativeToProject(dir)} 를 읽을 수 없습니다`, { error: e })
+      return
     }
-    const abs = path.join(INBOX_DIR, name)
-    const stat = await fs.stat(abs).catch(() => null)
-    if (!stat?.isFile()) continue
 
-    const tooBig = validateSize(kind, stat.size)
-    // 게시 불가 사유는 대장에 남긴다 — 사용자가 "왜 이 사진은 안 올라가지" 를 알 수 있게
-    const reason = tooBig ?? (kind === 'image' ? await imageRejectReason(abs) : null)
+    for (const name of entries) {
+      if (name.startsWith('.')) continue // .DS_Store 등
+      const kind = detectKind(name)
+      if (!kind) {
+        result.skipped.push(name)
+        continue
+      }
+      const abs = path.join(dir, name)
+      const stat = await fs.stat(abs).catch(() => null)
+      if (!stat?.isFile()) continue
 
-    const res = insert.run(name, abs, kind, stat.size, reason ? 'rejected' : 'inbox', reason)
-    if (res.changes > 0) {
-      result.added++
-      if (reason) result.rejected.push({ filename: name, reason })
+      const tooBig = validateSize(kind, stat.size)
+      // 게시 불가 사유는 대장에 남긴다 — 사용자가 "왜 이 사진은 안 올라가지" 를 알 수 있게
+      const reason = tooBig ?? (kind === 'image' ? await imageRejectReason(abs) : null)
+
+      const res = insert.run(name, abs, kind, stat.size, reason ? 'rejected' : 'inbox', reason, subject)
+      if (res.changes > 0) {
+        result.added++
+        if (reason) result.rejected.push({ filename: name, reason })
+      }
     }
   }
+
+  await scanDir(INBOX_DIR, 'scene')
+  await scanDir(INBOX_PERSON_DIR, 'person')
 
   // 대장에는 있는데 파일이 사라진 것 — 배정 시점에 터지지 않게 미리 표시한다
   const tracked = db
@@ -209,11 +245,14 @@ export async function scanInbox(): Promise<ScanResult> {
 
 /**
  * 브라우저에서 올린 파일을 inbox 에 저장하고 대장에 등록한다.
+ * @param subject 인물 유무. 'person' 이면 inbox_person 에 저장된다.
+ *   null(기본)은 미분류 — studio 처럼 인물 여부를 모르는 채 보내는 경로다.
  * @returns 저장된 자산 또는 거절 이유
  */
 export async function saveUpload(
   originalName: string,
   bytes: Buffer,
+  subject: AssetSubject = null,
 ): Promise<{ ok: true; asset: MediaAssetRow } | { ok: false; error: string }> {
   const kind = detectKind(originalName)
   if (!kind) {
@@ -223,7 +262,8 @@ export async function saveUpload(
   if (tooBig) return { ok: false, error: `${originalName}: ${tooBig}` }
 
   await ensureMediaDirs()
-  const dest = await uniquePath(INBOX_DIR, safeFilename(originalName))
+  const dir = subject === 'person' ? INBOX_PERSON_DIR : INBOX_DIR
+  const dest = await uniquePath(dir, safeFilename(originalName))
   await fs.writeFile(dest, bytes)
 
   // 이미지는 여기서 한 번 열어 본다. 게시 직전이 아니라 지금 알려 주기 위해서다.
@@ -238,10 +278,10 @@ export async function saveUpload(
 
   const res = getDb()
     .prepare(
-      `INSERT INTO media_assets (filename, path, kind, bytes, status, created_at)
-       VALUES (?, ?, ?, ?, 'inbox', ${SQL_NOW})`,
+      `INSERT INTO media_assets (filename, path, kind, bytes, status, subject, created_at)
+       VALUES (?, ?, ?, ?, 'inbox', ?, ${SQL_NOW})`,
     )
-    .run(path.basename(dest), dest, kind, bytes.byteLength)
+    .run(path.basename(dest), dest, kind, bytes.byteLength, subject)
 
   logInfo('media', `업로드 완료 ${path.basename(dest)}`, { bytes: bytes.byteLength })
   const asset = getDb()
@@ -284,6 +324,100 @@ export async function recheck(assetId: number): Promise<{ ok: boolean; message: 
   return reason
     ? { ok: false, message: `여전히 게시할 수 없습니다: ${reason}` }
     : { ok: true, message: '다시 검사했습니다. 이제 게시할 수 있습니다.' }
+}
+
+/* ── 분류 · 삭제 ──────────────────────────────────────────── */
+
+/**
+ * 인물 유무를 사람이 직접 지정한다.
+ *
+ * 폴더 규칙(inbox=scene, inbox_person=person)이 닿지 않는 자산을 위한 경로다 —
+ * 분류 기능이 생기기 전에 등록된 것, studio 에서 보낸 것. 파일은 옮기지 않는다.
+ * 분류는 DB 가 기억하고, 폴더는 "넣을 때" 의 입구일 뿐이다.
+ */
+export function setSubject(
+  assetId: number,
+  subject: Exclude<AssetSubject, null>,
+): { ok: boolean; message: string } {
+  const res = getDb()
+    .prepare('UPDATE media_assets SET subject=? WHERE id=?')
+    .run(subject, assetId)
+  if (res.changes === 0) return { ok: false, message: '자산을 찾을 수 없습니다.' }
+  return { ok: true, message: subject === 'person' ? '인물 사진으로 분류했습니다.' : '인물 없는 사진으로 분류했습니다.' }
+}
+
+/**
+ * 자산을 대장에서 지우고 원본을 media/trash 로 옮긴다.
+ *
+ * unlink 하지 않는 이유: 사용자의 원본 사진을 앱이 영구 삭제하면 잘못 눌렀을 때
+ * 되돌릴 길이 없다. trash 는 사람이 Finder 로 비우는 완충 지대다.
+ *
+ * 변형본도 같이 옮긴다 — 남겨 두면 media/generated 에 주인 없는 파일이 쌓이고,
+ * 같은 이름의 사진을 다시 넣으면 옛 변형본이 그 사진의 변형으로 오인된다.
+ *
+ * 게시가 끝난(used) 자산도 지울 수 있다. 그 게시물의 post_media 경로를 trash 의
+ * 새 위치로 따라 고쳐, 게시물 화면의 미리보기가 깨지지 않게 한다.
+ */
+export async function trashAsset(assetId: number): Promise<{ ok: boolean; message: string }> {
+  const db = getDb()
+  const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
+    | MediaAssetRow
+    | undefined
+  if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
+  if (asset.status === 'reserved') {
+    return { ok: false, message: '게시 예정인 자산입니다. 해당 게시물을 먼저 정리하세요.' }
+  }
+
+  await ensureMediaDirs()
+
+  // 파일이 이미 없으면(missing) 대장만 정리한다
+  const moveToTrash = async (from: string): Promise<string | null> => {
+    if (!isInsideMedia(from)) {
+      logWarn('media', `media/ 밖의 경로라 옮기지 않습니다: ${from}`)
+      return null
+    }
+    const exists = await fs
+      .access(from)
+      .then(() => true)
+      .catch(() => false)
+    if (!exists) return null
+    const dest = await uniquePath(TRASH_DIR, path.basename(from))
+    await fs.rename(from, dest)
+    return dest
+  }
+
+  let movedOriginal: string | null = null
+  let movedVariation: string | null = null
+  const gen = asset.kind === 'image' ? await variationPath(asset.path) : null
+  try {
+    movedOriginal = await moveToTrash(asset.path)
+    if (gen) movedVariation = await moveToTrash(gen)
+  } catch (e) {
+    logError('media', `${asset.filename} 을 trash 로 옮기지 못했습니다`, { error: e })
+    return { ok: false, message: '파일을 옮기지 못해 삭제를 중단했습니다. 로그를 확인하세요.' }
+  }
+
+  db.transaction(() => {
+    // 게시물 미리보기가 옮긴 파일을 계속 찾을 수 있게 경로를 따라 고친다
+    if (movedOriginal) {
+      db.prepare('UPDATE post_media SET local_path=? WHERE local_path=?').run(movedOriginal, asset.path)
+    }
+    if (gen && movedVariation) {
+      db.prepare('UPDATE post_media SET generated_path=? WHERE generated_path=?').run(movedVariation, gen)
+    }
+    db.prepare('DELETE FROM media_assets WHERE id=?').run(assetId)
+  })()
+
+  logInfo('media', `삭제: ${asset.filename} → media/trash`, {
+    original: movedOriginal ? relativeToProject(movedOriginal) : '파일 없음',
+    variation: movedVariation ? relativeToProject(movedVariation) : undefined,
+  })
+  return {
+    ok: true,
+    message: movedOriginal
+      ? '삭제했습니다. 원본은 media/trash 로 옮겼습니다.'
+      : '대장에서 지웠습니다. 파일은 이미 없었습니다.',
+  }
 }
 
 /* ── 변형 사전 생성 ────────────────────────────────────────── */
@@ -404,8 +538,9 @@ function countVariationFailure(asset: MediaAssetRow, attempts: number, reason: s
 export async function ensureVariations(limit = 2): Promise<VariationOutcome[]> {
   const assets = getDb()
     .prepare(
+      // 검사를 통과한 사진만 변형한다 — 격리될 사진에 1장당 $0.26 을 쓰지 않기 위해서다
       `SELECT * FROM media_assets
-        WHERE status='inbox' AND kind='image' AND variation_attempts < ?
+        WHERE status='inbox' AND ${USABLE_SCREEN_SQL} AND kind='image' AND variation_attempts < ?
         ORDER BY id LIMIT ?`,
     )
     .all(MAX_VARIATION_ATTEMPTS, limit * 4) as MediaAssetRow[]
@@ -425,8 +560,11 @@ export async function ensureVariations(limit = 2): Promise<VariationOutcome[]> {
 /* ── 게시물 배정 ──────────────────────────────────────────── */
 
 /**
- * 게시할 미디어를 고른다. inbox 에서 오래된 것부터 — 사용자가 넣은 순서대로 소비된다.
+ * 게시할 미디어를 고른다. 검사를 통과한 것 중 오래된 것부터 — 넣은 순서대로 소비된다.
  * `reserved` 로 표시해 다른 게시물이 같은 사진을 집지 않게 한다.
+ *
+ * 검사 상태를 SELECT 와 UPDATE **양쪽** 에 넣는다: 검사 잡과 배정이 같은 순간에 돌 때
+ * 방금 격리된 사진을 집어가지 않도록 조건부 UPDATE 로 한 번 더 막는다.
  */
 export function reserveAssets(
   postId: number,
@@ -438,13 +576,14 @@ export function reserveAssets(
     const rows = db
       .prepare(
         `SELECT * FROM media_assets
-          WHERE status='inbox' AND kind=?
+          WHERE status='inbox' AND ${USABLE_SCREEN_SQL} AND kind=?
           ORDER BY id LIMIT ?`,
       )
       .all(kind, count) as MediaAssetRow[]
 
     const stmt = db.prepare(
-      `UPDATE media_assets SET status='reserved', used_by_post_id=? WHERE id=? AND status='inbox'`,
+      `UPDATE media_assets SET status='reserved', used_by_post_id=?
+        WHERE id=? AND status='inbox' AND ${USABLE_SCREEN_SQL}`,
     )
     const claimed: MediaAssetRow[] = []
     for (const row of rows) {

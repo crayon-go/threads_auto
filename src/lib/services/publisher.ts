@@ -25,6 +25,7 @@ import { hostMediaRows } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
 import { markUsed, releaseAssets } from '@/lib/services/media-manager'
+import { blockedAttachmentReason } from '@/lib/services/media-screener'
 import { getPost, getPostMedia, type PostRow } from '@/lib/services/queue'
 import { TEXT_LIMIT, validateTopicTag } from '@/lib/status'
 import { SQL_NOW } from '@/lib/time'
@@ -272,7 +273,9 @@ export async function publishPost(postId: number): Promise<PublishOutcome> {
   if (!before) return { ok: false, error: '게시물을 찾을 수 없습니다.', retryable: false }
 
   const media = getPostMedia(postId)
-  const invalid = validateForPublish(before, media.length)
+  // 규격(validateForPublish)과 별개로 내용 검사도 마지막에 한 번 더 본다.
+  // 사진은 배정된 뒤에 격리될 수 있다 — 승인 큐에서 사람이 격리했거나, 다시 판정해 뒤집혔거나.
+  const invalid = blockedAttachmentReason(postId) ?? validateForPublish(before, media.length)
   if (invalid) {
     getDb()
       .prepare(`UPDATE posts SET status='failed', error=?, updated_at=${SQL_NOW} WHERE id=?`)

@@ -143,6 +143,33 @@ const migrations: Migration[] = [
      )`,
     `CREATE INDEX IF NOT EXISTS idx_studio_images_job ON studio_images(job_id)`,
   ],
+
+  // 8) media_assets 에 게시 전 사진 검사 결과를 추가한다.
+  //    스펙 검사(종횡비·용량)만으로는 "올려도 되는 사진인가" 를 못 가른다. 다른 항공사
+  //    유니폼과 이름표가 찍힌 사진이 페르소나(대한항공 퇴사자)의 글에 붙어 승인 큐까지
+  //    올라온 적이 있다. 그래서 배정 전에 한 단계를 두고, 통과한 것만 게시 풀에 넣는다.
+  //    기존 자산은 전부 'pending' 으로 시작해 검사를 한 번 받는다.
+  (db) => {
+    addColumnIfMissing(
+      db,
+      'media_assets',
+      'screen_state',
+      `TEXT NOT NULL DEFAULT 'pending' CHECK (screen_state IN ('pending','passed','blocked','skipped'))`,
+    )
+    addColumnIfMissing(db, 'media_assets', 'screen_reason', 'TEXT')
+    addColumnIfMissing(db, 'media_assets', 'screen_flags', 'TEXT')
+    addColumnIfMissing(db, 'media_assets', 'screened_at', 'TEXT')
+  },
+
+  // 9) media_assets 에 subject(인물 유무)와 category(세부 카테고리)를 추가한다.
+  //    글에 따라 인물 사진(셀카 등)을 붙일지 사물·풍경 사진을 붙일지 갈라 쓰려면
+  //    자산 단위로 분류가 남아 있어야 한다. subject 는 사용자가 넣는 폴더
+  //    (inbox / inbox_person)로 정해지고, category 는 사진 검사 때 AI 가 매긴다.
+  //    기존 자산은 전부 NULL(미분류)로 시작해 화면에서 직접 지정한다.
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'subject', `TEXT CHECK (subject IN ('person','scene'))`)
+    addColumnIfMissing(db, 'media_assets', 'category', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

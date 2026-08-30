@@ -1,0 +1,650 @@
+/**
+ * 게시 전 사진 검사.
+ *
+ * 왜 필요한가 (실제로 겪은 일)
+ *   페르소나는 대한항공 퇴사 승무원인데, inbox 에 섞여 있던 사진에는 **다른 항공사 유니폼**과
+ *   금색 이름표(부분적으로 읽히는 실명)가 찍혀 있었다. 종횡비·용량 검사(image-prep)는
+ *   이걸 잡지 못하고, 그 사진이 승인 큐까지 올라왔다. 규격은 "올릴 수 있는가" 만 보고
+ *   "올려도 되는가" 는 아무도 보지 않았던 것이다.
+ *
+ * 그래서 배정 앞에 한 단계를 둔다.
+ *   media/inbox   사람이 넣는 곳 (검사 대기)
+ *   media/ready   통과한 사진만 모이는 게시 풀 — reserveAssets 는 여기 것만 집는다
+ *   media/blocked 격리소. **지우지 않는다** — 사람이 보고 되돌릴 수 있어야 한다
+ *
+ * 검사가 불가능할 때(키 없음·설정 off)는 `skipped` 로 두고 게시 풀에 넣는다.
+ * 검사 때문에 게시가 멈추는 쪽이 더 나쁘기 때문이다 — 막고 싶으면 설정을 켜 두면 된다.
+ */
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import sharp from 'sharp'
+import { z } from 'zod'
+import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } from '@/lib/clients/claude'
+import { getDb } from '@/lib/db'
+import { CATEGORY_KEYS, isCategoryKey, type CategoryKey } from '@/lib/media/categories'
+import {
+  BLOCKED_DIR,
+  READY_DIR,
+  ensureMediaDirs,
+  isInsideMedia,
+  relativeToProject,
+  uniquePath,
+} from '@/lib/media/paths'
+// personaPrompt 는 쓰지 않는다 — 관심사·말투·추가 지침까지 다 붙어서, 모델이 글쓰기 규칙
+// ("먼저 브랜드/제품명 언급 금지") 을 사진 판정 기준으로 읽고 로고 있는 사진을 전부 막았다
+import { getPersona } from '@/lib/services/persona'
+import { getSettings } from '@/lib/settings'
+import { SQL_NOW } from '@/lib/time'
+import type { MediaAssetRow } from './media-manager'
+
+export type ScreenState = 'pending' | 'passed' | 'blocked' | 'skipped'
+
+/** 게시에 배정될 수 있는 검사 상태. SQL 에 그대로 박지 않고 여기서 한 번만 정한다. */
+export const USABLE_SCREEN_STATES = ['passed', 'skipped'] as const
+export const USABLE_SCREEN_SQL = `screen_state IN ('passed','skipped')`
+
+/**
+ * 걸린 항목 키.
+ *
+ * 처음에는 브랜드 로고·차량 번호판·술·화질까지 넣었다가 걷어냈다. 201장 중 72장이 걸렸고
+ * 그중 대부분(워커힐 로고, 샤넬 장식, 캘리포니아 번호판, 와인)은 **페르소나와 아무 상관이 없는,
+ * 여행 다니면 그냥 찍히는 것들**이었다. 검사는 페르소나와 모순되는 것만 잡는다.
+ */
+export const SCREEN_FLAGS = {
+  uniform: '대한항공이 아닌 항공사 승무복·식별 요소',
+  name: '본인이 아닌 이름이 읽힘',
+  /** 모델이 아니라 코드가 붙인다 (파일을 열 수 없는 경우) */
+  unreadable: '파일을 읽을 수 없음',
+} as const
+
+export type ScreenFlag = keyof typeof SCREEN_FLAGS
+
+/** 모델이 고를 수 있는 항목 — unreadable 은 코드 전용이라 제외한다. */
+const MODEL_FLAGS: ScreenFlag[] = ['uniform', 'name']
+
+/** DB 에 넣어 둔 flags JSON 을 화면용 한글 라벨로 바꾼다. 모르는 키는 버린다. */
+export function screenFlagLabels(json: string | null): string[] {
+  if (!json) return []
+  try {
+    const parsed: unknown = JSON.parse(json)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((f): f is ScreenFlag => typeof f === 'string' && f in SCREEN_FLAGS)
+      .map((f) => SCREEN_FLAGS[f])
+  } catch {
+    return []
+  }
+}
+
+export type ScreenOutcome = {
+  assetId: number
+  filename: string
+  state: Exclude<ScreenState, 'pending'>
+  reason: string | null
+  flags: string[]
+}
+
+const Verdict = z.object({
+  verdict: z.enum(['pass', 'block']),
+  flags: z.array(z.string()).max(8).default([]),
+  reason: z.string().max(300).default(''),
+  category: z.string().default('etc'),
+})
+
+/** 카테고리 판정 지침. 검사 프롬프트와 카테고리 단독 프롬프트가 같은 기준을 쓴다. */
+const CATEGORY_GUIDE = [
+  '사진의 주제에 가장 가까운 카테고리 키를 하나 고른다:',
+  '- animal(동물) / landscape(풍경 — 하늘·바다·자연·도시 전경)',
+  '- food(완성된 음식을 먹는 장면 — 식당·카페·상차림) / cooking(만드는 과정 — 주방·조리·재료 손질)',
+  '- fitness(운동 — 헬스·러닝·요가·등산 등)',
+  '- travel_kr(국내 여행지 — 한글 간판·한국 지명) / travel_abroad(해외 여행지 — 외국 문자·거리·풍경)',
+  '- hobby(취미 활동 — 독서·악기·게임·공예 등) / fashion(옷·신발·가방·코디가 주제)',
+  '- etc(어디에도 맞지 않을 때)',
+  '여러 카테고리에 걸치면 사진에서 가장 크게 찍힌 주제를 따른다. 확신이 없으면 etc.',
+].join('\n')
+
+const VERDICT_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    verdict: { type: 'string', enum: ['pass', 'block'], description: '게시해도 되면 pass, 아니면 block' },
+    flags: {
+      type: 'array',
+      items: { type: 'string', enum: MODEL_FLAGS },
+      description: '걸린 항목 키. pass 면 빈 배열',
+    },
+    reason: { type: 'string', description: '판단 근거 한 문장 (한국어). 사진에서 본 것을 구체적으로 적는다' },
+    category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
+  },
+  required: ['verdict', 'flags', 'reason', 'category'],
+}
+
+/**
+ * 사진 1장을 비전 입력으로 줄인다.
+ *
+ * 글쓰기용(768px)보다 크게 보낸다. 768px 로 처음 돌렸을 때, 어두운 옷장 배경에 걸려 있던
+ * **다른 항공사 승무복(윙 배지·스카프·앞치마)과 금색 명찰을 "코트와 넥타이" 로 읽고 통과**시켰다.
+ * 걸러야 하는 것들(로고·명찰·번호판·워터마크)은 대부분 사진의 작은 영역에 있어서,
+ * 해상도를 아끼면 검사 자체가 무의미해진다.
+ */
+async function toVisionInput(filePath: string, width = 1400): Promise<ImageInput | null> {
+  try {
+    const buf = await sharp(filePath)
+      .rotate()
+      .resize({ width, withoutEnlargement: true })
+      .jpeg({ quality: 88 })
+      .toBuffer()
+    return { base64: buf.toString('base64'), mediaType: 'image/jpeg' }
+  } catch (e) {
+    logWarn('media', '검사용 이미지 변환 실패', { filePath, error: e })
+    return null
+  }
+}
+
+function screenPrompt(extraRules: string): string {
+  const persona = getPersona()
+  return [
+    `이 사진이 "${persona.name}" 본인이 찍은 사진으로 통할 수 있는지만 본다.`,
+    '검사 범위는 **딱 두 가지**다. 그 외에는 무엇이 찍혀 있든 pass 다.',
+    '',
+    '## 화자 (판정에 필요한 것만)',
+    `이름: ${persona.name}`,
+    persona.job ? `이력: ${persona.job}` : null,
+    '이 두 줄 밖의 것은 판정 근거가 아니다.',
+    '',
+    '## block 할 것 — 이 둘뿐이다',
+    '1. **대한항공이 아닌 항공사의 승무원 유니폼·식별 요소** (flag: uniform)',
+    '   화자는 대한항공 승무원이었다. 다른 항공사 승무복이 찍혀 있으면 이력과 모순된다.',
+    '   승무복은 재킷·스카프·앞치마·윙 배지가 세트다 — 옷걸이에 걸려 있거나 배경에 있어도 block.',
+    '   대한항공(하늘색 유니폼, 태극 마크) 이거나 어느 항공사인지 분간이 안 되면 block 하지 않는다.',
+    `2. **"${persona.name}" 이 아닌 사람을 특정하는 이름이 읽히는 것** (flag: name)`,
+    '   명찰·사원증·신분증·이름이 적힌 수하물 택, 받는 사람/보내는 사람이 적힌 카드처럼',
+    '   **실제 사람을 가리키는 이름**이 또렷하게 읽힐 때만이다.',
+    `   글자가 실제로 읽혀야 하고, "${persona.name}" 본인 이름이면 pass.`,
+    '   **영문 단어를 계정 아이디로 추측하지 마라.** 가게 상호, 브랜드, 제품명, 케이크·컵에 적힌',
+    '   장식 문구는 사람 이름이 아니다. 실제로 사람 이름인지 확실하지 않으면 pass 다.',
+    '',
+    '## 어디를 보나',
+    '주제만 보지 말고 배경도 훑어라. 실제로 놓친 사례: 책상 위 기념품이 주제인 사진이었지만',
+    '뒤쪽 옷걸이에 다른 항공사 승무복(윙 배지·줄무늬 스카프·붉은 앞치마)과 이름이 적힌 금색',
+    '명찰이 걸려 있었다. 옷걸이·벽·거울을 특히 본다.',
+    '',
+    '## block 하지 말 것 (실제로 잘못 막았던 것들이다)',
+    '- **브랜드·로고·상표.** 호텔 로고, 샤넬·명품 제품, 카페 컵, 간판 전부 pass 다.',
+    '  여행하고 소비하면 브랜드는 당연히 찍힌다. 항공사 유니폼만 예외다.',
+    '- **가게 상호·꽃집 이름·상품명.** 노출돼도 상관없다.',
+    '- **차량 번호판, 외국 거리, 영수증 같은 것.** 여행 사진에 흔히 들어간다. pass.',
+    '- **술·담배·음식.** 와인이 주제여도 pass.',
+    '- **얼굴.** 본인이든 옆 사람이든 얼굴은 block 사유가 아니다.',
+    '- 흐림·잘림 같은 화질. 사진 고르기의 문제이고, 검사의 문제가 아니다.',
+    '',
+    '위 두 가지에 확실히 해당할 때만 block 한다. 애매하면 pass 다.',
+    '**사진에 실제로 보이는 것만 근거로 삼는다.** 파일명이나 사진의 출처를 짐작해서 판단하지 마라.',
+    'reason 은 사진에서 실제로 본 것을 한 문장으로 쓴다 ("왼쪽 옷걸이에 아시아나 승무복이 걸려 있다" 처럼).',
+    '',
+    '## 카테고리 (판정과 별개로, pass/block 어느 쪽이든 매긴다)',
+    CATEGORY_GUIDE,
+    extraRules.trim() ? `\n## 추가 규칙\n${extraRules.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/* ── 검사 1장 ─────────────────────────────────────────────── */
+
+/**
+ * 자산 1개를 검사하고, 결과에 따라 파일을 ready/blocked 로 옮긴다.
+ *
+ * 이미 배정된(reserved) 자산이나 게시된(used) 자산은 파일을 옮기지 않는다 —
+ * post_media 가 그 경로를 들고 있어서, 옮기면 미리보기와 게시가 깨진다.
+ */
+export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> {
+  const settings = getSettings()
+
+  if (asset.kind !== 'image') {
+    return finish(asset, 'skipped', null, [], '영상은 내용 검사를 하지 않습니다.')
+  }
+  if (!settings.media_screen_enabled) {
+    return finish(asset, 'skipped', '설정에서 사진 검사가 꺼져 있습니다.', [])
+  }
+  if (!isClaudeConfigured()) {
+    return finish(asset, 'skipped', 'Claude 키가 없어 검사를 건너뛰었습니다.', [])
+  }
+
+  const exists = await fs.stat(asset.path).catch(() => null)
+  if (!exists) {
+    getDb().prepare("UPDATE media_assets SET status='missing' WHERE id=?").run(asset.id)
+    return { assetId: asset.id, filename: asset.filename, state: 'blocked', reason: '파일이 없습니다.', flags: [] }
+  }
+
+  const image = await toVisionInput(asset.path)
+  if (!image) {
+    return finish(asset, 'blocked', '이미지를 열 수 없어 검사하지 못했습니다.', ['unreadable'])
+  }
+
+  const verdict = await withRetry(
+    () =>
+      generateStructured(screenPrompt(settings.media_screen_extra_rules), VERDICT_SCHEMA, Verdict, {
+        images: [image],
+        maxTokens: 1024,
+        think: false,
+        toolName: 'screen_photo',
+        toolDescription: '사진을 게시해도 되는지 판정한다.',
+      }),
+    2,
+  )
+
+  const flags = verdict.flags.filter((f): f is ScreenFlag => f in SCREEN_FLAGS)
+  const reason = verdict.reason.trim() || null
+  const category = isCategoryKey(verdict.category) ? verdict.category : 'etc'
+  return verdict.verdict === 'block'
+    ? finish(asset, 'blocked', reason ?? '검사에서 걸렀습니다.', flags, undefined, category)
+    : finish(asset, 'passed', reason, flags, undefined, category)
+}
+
+/**
+ * 판정을 DB 에 쓰고 파일을 옮긴다.
+ * @param note skipped 사유처럼 화면 메모로 남길 문구 (reason 과 별개)
+ * @param category 이번 판정에서 같이 받은 카테고리. 없으면 기존 값을 유지한다 —
+ *   skipped 나 사람 승인/격리가 이미 매겨진 카테고리를 지우지 않게 하기 위해서다.
+ */
+async function finish(
+  asset: MediaAssetRow,
+  state: Exclude<ScreenState, 'pending'>,
+  reason: string | null,
+  flags: string[],
+  note?: string,
+  category?: CategoryKey,
+): Promise<ScreenOutcome> {
+  const db = getDb()
+  let newPath = asset.path
+
+  // inbox 상태(아직 아무 글에도 안 붙은 것)만 옮긴다
+  if (asset.status === 'inbox') {
+    const dir = state === 'blocked' ? BLOCKED_DIR : READY_DIR
+    if (path.dirname(asset.path) !== dir) {
+      try {
+        if (!isInsideMedia(asset.path)) throw new Error('media/ 밖의 경로입니다.')
+        await ensureMediaDirs()
+        const dest = await uniquePath(dir, path.basename(asset.path))
+        await fs.rename(asset.path, dest)
+        newPath = dest
+      } catch (e) {
+        // 옮기지 못해도 판정은 남긴다 — 게이트는 경로가 아니라 screen_state 로 걸린다
+        logWarn('media', `${asset.filename} 을 ${path.basename(dir)} 로 옮기지 못했습니다`, { error: e })
+      }
+    }
+  }
+
+  db.prepare(
+    `UPDATE media_assets
+        SET screen_state=?, screen_reason=?, screen_flags=?, screened_at=${SQL_NOW}, path=?,
+            filename=?, note=COALESCE(?, note), category=COALESCE(?, category)
+      WHERE id=?`,
+  ).run(
+    state,
+    reason,
+    flags.length ? JSON.stringify(flags) : null,
+    newPath,
+    path.basename(newPath),
+    note ?? null,
+    category ?? null,
+    asset.id,
+  )
+
+  return { assetId: asset.id, filename: asset.filename, state, reason, flags }
+}
+
+/* ── 여러 장 ──────────────────────────────────────────────── */
+
+/** 한 번에 붙이는 동시 요청 수. 비전 호출이라 무겁고, Bedrock 쪽 429 도 피해야 한다. */
+const CONCURRENCY = 3
+
+export type ScreenRunResult = {
+  passed: number
+  blocked: number
+  skipped: number
+  failed: number
+  /** 남아 있는 미검사 장수. 0 이 아니면 다음 회차에서 이어 한다 */
+  remaining: number
+  blockedExamples: { filename: string; reason: string | null }[]
+}
+
+export function countPendingScreen(): number {
+  const row = getDb()
+    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE status='inbox' AND screen_state='pending'`)
+    .get() as { c: number }
+  return row.c
+}
+
+export function countScreenStates(): Record<ScreenState, number> {
+  const rows = getDb()
+    .prepare(`SELECT screen_state, COUNT(*) AS c FROM media_assets WHERE status='inbox' GROUP BY screen_state`)
+    .all() as { screen_state: ScreenState; c: number }[]
+  const out: Record<ScreenState, number> = { pending: 0, passed: 0, blocked: 0, skipped: 0 }
+  for (const r of rows) out[r.screen_state] = r.c
+  return out
+}
+
+/**
+ * 아직 검사하지 않은 사진을 검사한다 (하루 1회 잡 + 사람이 누르는 '전체 검사').
+ *
+ * `limit` 을 두는 이유: 273장을 한 번에 돌리면 30분 넘게 붙잡고 있게 된다. 잡은 매일 돌아
+ * 남은 것을 이어서 처리하고, 잘린 장수는 로그에 남겨 조용한 누락이 되지 않게 한다.
+ */
+export async function screenPending(limit = 60): Promise<ScreenRunResult> {
+  const queue = getDb()
+    .prepare(
+      `SELECT * FROM media_assets
+        WHERE status='inbox' AND screen_state='pending'
+        ORDER BY id LIMIT ?`,
+    )
+    .all(limit) as MediaAssetRow[]
+
+  const result: ScreenRunResult = {
+    passed: 0,
+    blocked: 0,
+    skipped: 0,
+    failed: 0,
+    remaining: 0,
+    blockedExamples: [],
+  }
+  if (queue.length === 0) return result
+
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < queue.length) {
+      const asset = queue[cursor++]
+      try {
+        const out = await screenAsset(asset)
+        result[out.state]++
+        if (out.state === 'blocked' && result.blockedExamples.length < 5) {
+          result.blockedExamples.push({ filename: out.filename, reason: out.reason })
+        }
+      } catch (e) {
+        // 실패는 pending 으로 남겨 다음 회차에 다시 본다 (통과로 넘기지 않는다)
+        result.failed++
+        logWarn('media', `사진 검사 실패 — 다음 회차에 다시 봅니다: ${asset.filename}`, { error: e })
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
+
+  result.remaining = countPendingScreen()
+  logInfo(
+    'media',
+    `사진 검사: 통과 ${result.passed}개, 격리 ${result.blocked}개` +
+      (result.skipped ? `, 건너뜀 ${result.skipped}개` : '') +
+      (result.failed ? `, 실패 ${result.failed}개` : '') +
+      (result.remaining ? ` (남은 ${result.remaining}개는 다음 회차)` : ''),
+    { blocked: result.blockedExamples.length ? result.blockedExamples : undefined },
+  )
+  return result
+}
+
+/**
+ * 사람이 '전체 검사' 를 누른 경우. 남은 것을 전부 볼 때까지 이어 돈다.
+ *
+ * `void` 로 띄우고 기다리지 않는다 — 273장이면 20분이 넘어 Server Action 안에서 끝낼 수 없다.
+ * 화면은 검사 상태 개수를 새로고침해서 진행을 본다.
+ */
+export function startBulkScreen(): { started: boolean; pending: number } {
+  const pending = countPendingScreen()
+  if (globalThis.__threadsAutoScreening) return { started: false, pending }
+  if (pending === 0) return { started: false, pending: 0 }
+
+  globalThis.__threadsAutoScreening = true
+  void (async () => {
+    try {
+      // 회차를 나눠 돈다 — 한 배치가 실패해도 다음 배치가 이어서 진행된다
+      for (let round = 0; round < 40; round++) {
+        const r = await screenPending(30)
+        if (r.remaining === 0 || r.passed + r.blocked + r.skipped === 0) break
+      }
+    } catch (e) {
+      logError('media', '전체 사진 검사 중 예외', { error: e })
+    } finally {
+      globalThis.__threadsAutoScreening = false
+    }
+  })()
+  return { started: true, pending }
+}
+
+export function isBulkScreenRunning(): boolean {
+  return globalThis.__threadsAutoScreening === true
+}
+
+declare global {
+  // dev HMR 로 모듈이 다시 평가돼도 같은 실행이 두 번 뜨지 않게 전역에 둔다
+  var __threadsAutoScreening: boolean | undefined
+  var __threadsAutoCategorizing: boolean | undefined
+  var __threadsAutoCategorizeState: CategorizeState | undefined
+}
+
+/* ── 분류 백필 ─────────────────────────────────────────────── */
+
+/**
+ * 카테고리는 사진 검사와, 인물 유무는 넣는 폴더와 같이 정해지지만 — 이 기능이 생기기
+ * **전에** 등록된 사진들은 둘 다 비어 있고 검사를 다시 받지도 않는다 (pending 이
+ * 아니므로). 그 사진들만 분류 전용 호출로 채운다. **이미 있는 값은 덮지 않는다** —
+ * 사용자가 폴더·카드로 정한 분류가 AI 판단보다 우선이다.
+ *
+ * 검사(1400px, 기본 모델)보다 가볍게 간다 — 인물 유무와 주제는 사진 전체의 성질이라
+ * 768px 로 충분하고, 판정처럼 작은 디테일을 읽을 필요가 없어 fast 모델을 쓴다.
+ */
+
+const Classify = z.object({
+  category: z.string().default('etc'),
+  has_person: z.boolean(),
+})
+
+const CLASSIFY_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
+    has_person: {
+      type: 'boolean',
+      description: '사람이 찍혀 있으면 true (얼굴이 가려져 있거나 몸 일부만 나와도 true)',
+    },
+  },
+  required: ['category', 'has_person'],
+}
+
+/** 분류(카테고리 또는 인물 유무)가 비어 있는, 게시에 쓰일 수 있는 사진 수. */
+export function countUncategorized(): number {
+  const row = getDb()
+    .prepare(
+      `SELECT COUNT(*) AS c FROM media_assets
+        WHERE status='inbox' AND kind='image' AND (category IS NULL OR subject IS NULL)
+          AND screen_state IN ('passed','skipped')`,
+    )
+    .get() as { c: number }
+  return row.c
+}
+
+async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
+  const image = await toVisionInput(asset.path, 768)
+  if (!image) throw new Error('이미지를 열 수 없습니다.')
+  const out = await withRetry(
+    () =>
+      generateStructured(
+        `이 사진을 분류한다. 인물이 찍혀 있는지(has_person)와 주제 카테고리를 판단한다.\n${CATEGORY_GUIDE}`,
+        CLASSIFY_SCHEMA,
+        Classify,
+        {
+          images: [image],
+          maxTokens: 256,
+          think: false,
+          tier: 'fast',
+          toolName: 'classify_photo',
+          toolDescription: '사진의 인물 유무와 주제 카테고리를 고른다.',
+        },
+      ),
+    2,
+  )
+  const key: CategoryKey = isCategoryKey(out.category) ? out.category : 'etc'
+  // COALESCE — 사람이 이미 정한 분류를 AI 가 덮지 않는다
+  getDb()
+    .prepare(
+      `UPDATE media_assets
+          SET category=COALESCE(category, ?), subject=COALESCE(subject, ?)
+        WHERE id=?`,
+    )
+    .run(key, out.has_person ? 'person' : 'scene', asset.id)
+}
+
+/**
+ * 진행 상황. 실행은 요청 밖(void)에서 돌고 화면은 **다른 요청**으로 물어 오므로,
+ * 실행 루프와 폴링이 같은 객체를 보도록 전역에 둔다. cancel 은 취소 요청 플래그 —
+ * 워커가 다음 장으로 넘어가기 전에 확인하고 멈춘다 (진행 중이던 호출은 마저 끝낸다).
+ */
+type CategorizeState = { total: number; done: number; failed: number; cancel: boolean }
+
+export type CategorizeProgress = { running: boolean; total: number; done: number; failed: number }
+
+/** 화면 폴링용 진행 상황. 돌고 있지 않으면 마지막 실행의 결과가 남아 있다. */
+export function categorizeProgress(): CategorizeProgress {
+  const s = globalThis.__threadsAutoCategorizeState
+  return {
+    running: isBulkCategorizeRunning(),
+    total: s?.total ?? 0,
+    done: s?.done ?? 0,
+    failed: s?.failed ?? 0,
+  }
+}
+
+/** 진행 중인 분류를 멈춘다. 이미 매겨진 분류는 남는다 — 다음에 이어서 하면 된다. */
+export function cancelBulkCategorize(): { ok: boolean; message: string } {
+  const s = globalThis.__threadsAutoCategorizeState
+  if (!globalThis.__threadsAutoCategorizing || !s) {
+    return { ok: false, message: '진행 중인 분류가 없습니다.' }
+  }
+  s.cancel = true
+  return { ok: true, message: '취소했습니다. 진행 중이던 사진까지만 마치고 멈춥니다.' }
+}
+
+/**
+ * 분류가 비어 있는 사진을 전부 분류한다 (백그라운드). 검사 백필과 같은 패턴 —
+ * 장수가 많으면 Server Action 안에서 끝낼 수 없어 띄워 두고 화면이 진행 상황을 폴링한다.
+ */
+export function startBulkCategorize(): { started: boolean; pending: number } {
+  const pending = countUncategorized()
+  if (globalThis.__threadsAutoCategorizing) return { started: false, pending }
+  if (pending === 0) return { started: false, pending: 0 }
+
+  globalThis.__threadsAutoCategorizing = true
+  const state: CategorizeState = { total: pending, done: 0, failed: 0, cancel: false }
+  globalThis.__threadsAutoCategorizeState = state
+  void (async () => {
+    try {
+      const queue = getDb()
+        .prepare(
+          `SELECT * FROM media_assets
+            WHERE status='inbox' AND kind='image' AND (category IS NULL OR subject IS NULL)
+              AND screen_state IN ('passed','skipped')
+            ORDER BY id`,
+        )
+        .all() as MediaAssetRow[]
+      state.total = queue.length
+
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < queue.length) {
+          if (state.cancel) return
+          const asset = queue[cursor++]
+          try {
+            await categorizeAsset(asset)
+            state.done++
+          } catch (e) {
+            state.failed++
+            logWarn('media', `카테고리 분류 실패: ${asset.filename}`, { error: e })
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
+
+      const failed = state.failed ? `, 실패 ${state.failed}장` : ''
+      logInfo(
+        'media',
+        state.cancel
+          ? `카테고리 분류 취소: ${state.done}/${state.total}장까지 완료${failed}`
+          : `카테고리 분류: ${state.done}장 완료${failed}`,
+      )
+    } catch (e) {
+      logError('media', '카테고리 분류 중 예외', { error: e })
+    } finally {
+      globalThis.__threadsAutoCategorizing = false
+    }
+  })()
+  return { started: true, pending }
+}
+
+export function isBulkCategorizeRunning(): boolean {
+  return globalThis.__threadsAutoCategorizing === true
+}
+
+/**
+ * 이 게시물에 붙은 사진 중 격리된 것이 있으면 사유를 돌려준다 (없으면 null).
+ *
+ * 게이트를 배정 한 곳에만 두면 구멍이 남는다: 사진은 배정된 **뒤에도** 판정이 뒤집힐 수 있고
+ * (사람이 격리하거나, 더 나은 해상도로 다시 판정하거나), 배정 시점에 이미 붙어 있던
+ * 사진은 검사를 거치지 않았다. 게시 직전에 한 번 더 본다.
+ */
+export function blockedAttachmentReason(postId: number): string | null {
+  const row = getDb()
+    .prepare(
+      `SELECT a.filename, a.screen_reason FROM post_media m
+         JOIN media_assets a ON a.path = m.local_path
+        WHERE m.post_id=? AND a.screen_state='blocked'
+        LIMIT 1`,
+    )
+    .get(postId) as { filename: string; screen_reason: string | null } | undefined
+  if (!row) return null
+  return `${row.filename} 이 사진 검사에서 격리된 사진입니다: ${row.screen_reason ?? '사유 없음'}`
+}
+
+/* ── 사람이 손으로 고치는 경로 ──────────────────────────────── */
+
+/** 한 장을 다시 검사한다 (사진을 손봤거나 판정을 의심할 때). */
+export async function rescreenAsset(assetId: number): Promise<ScreenOutcome | { error: string }> {
+  const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
+    | MediaAssetRow
+    | undefined
+  if (!asset) return { error: '자산을 찾을 수 없습니다.' }
+  try {
+    return await screenAsset(asset)
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/**
+ * 격리를 사람이 풀어 준다. AI 가 잘못 막은 사진을 되살리는 유일한 경로다.
+ * 다시 검사하면 또 막힐 수 있으므로 판정을 'passed' 로 고정하고 사유를 남긴다.
+ */
+export async function approveBlocked(assetId: number): Promise<{ ok: boolean; message: string }> {
+  const db = getDb()
+  const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
+    | MediaAssetRow
+    | undefined
+  if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
+
+  const outcome = await finish(asset, 'passed', '사람이 직접 통과시켰습니다.', [])
+  return { ok: true, message: `${outcome.filename} 을 게시 풀(media/ready)로 옮겼습니다.` }
+}
+
+/** 통과한 사진을 사람이 다시 격리한다. */
+export async function blockAsset(assetId: number, reason: string): Promise<{ ok: boolean; message: string }> {
+  const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
+    | MediaAssetRow
+    | undefined
+  if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
+
+  const outcome = await finish(asset, 'blocked', reason.trim() || '사람이 직접 격리했습니다.', [])
+  return { ok: true, message: `${outcome.filename} 을 격리소(media/blocked)로 옮겼습니다.` }
+}
+
+/** 격리 파일의 표시용 경로 — 화면에서 "어디 있는지" 를 알려 주기 위해. */
+export function blockedDirLabel(): string {
+  return relativeToProject(BLOCKED_DIR)
+}

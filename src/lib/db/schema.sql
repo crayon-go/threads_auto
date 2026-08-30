@@ -119,6 +119,17 @@ CREATE TABLE IF NOT EXISTS media_assets (
   -- gpt-image-2 변형 실패 횟수. 1장에 ~$0.26 이라 30분마다 도는 잡이 같은 사진을
   -- 무한 재시도하면 하루 $12 이상이 새어 나간다. 한도를 넘으면 원본으로 게시한다.
   variation_attempts INTEGER NOT NULL DEFAULT 0,
+  -- 게시 전 사진 검사 결과. passed 와 skipped 만 게시에 배정된다.
+  -- pending: 아직 안 봤다 / blocked: 격리 / skipped: 검사 대상이 아니거나 검사가 꺼져 있다
+  screen_state TEXT NOT NULL DEFAULT 'pending' CHECK (screen_state IN ('pending','passed','blocked','skipped')),
+  screen_reason TEXT,             -- 격리 사유 (사람이 읽는 한 줄)
+  screen_flags  TEXT,             -- 걸린 항목 키 JSON 배열 (brand, identity, ...)
+  screened_at   TEXT,
+  -- 인물 유무. 사용자가 넣는 폴더로 정해진다 (inbox=scene, inbox_person=person).
+  -- NULL 은 미분류(폴더 구분 전에 등록됐거나 studio 에서 보낸 것) — 화면에서 직접 지정한다.
+  subject      TEXT CHECK (subject IN ('person','scene')),
+  -- 인물 없는 사진의 세부 카테고리 키 (lib/media/categories.ts). 사진 검사 때 AI 가 매긴다.
+  category     TEXT,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   used_at      TEXT
 );

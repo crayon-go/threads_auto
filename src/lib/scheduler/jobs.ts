@@ -27,6 +27,7 @@ import { createDraft } from '@/lib/services/composer'
 import { generateNewPost } from '@/lib/services/content-generator'
 import { scoutKeywords } from '@/lib/services/keyword-scout'
 import { ensureVariations, scanInbox } from '@/lib/services/media-manager'
+import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import type { PostRow } from '@/lib/services/queue'
@@ -422,6 +423,27 @@ export async function scanMedia(): Promise<void> {
   await scanInbox()
 }
 
+/* ── 4-1. media-screener ──────────────────────────────────── */
+
+/**
+ * 검사하지 않은 사진을 하루 한 번 훑는다 (03:40).
+ *
+ * 왜 하루 한 번인가: 비전 호출이라 장당 몇 초씩 들고, 사람이 파일을 넣는 것도 하루 단위다.
+ * 새벽에 몰아 처리하면 낮에 게시할 사진은 이미 통과 상태가 되어 있다. 급하면 미디어 화면의
+ * '전체 검사' 로 지금 돌릴 수 있다.
+ *
+ * 한 회차 60장으로 자르는 이유: 잡 하나가 30분 넘게 붙잡고 있으면 겹침 방지 락에 걸려
+ * 다음 잡들이 밀린다. 남은 장수는 로그에 남고 다음 날 이어서 처리된다.
+ */
+export async function screenMedia(): Promise<void> {
+  const settings = getSettings()
+  if (!settings.media_screen_enabled) return
+  if (!isClaudeConfigured()) return
+  if (countPendingScreen() === 0) return
+
+  await screenPending(60)
+}
+
 /* ── 5. variation-maker ───────────────────────────────────── */
 
 /**
@@ -564,6 +586,15 @@ export const JOBS: JobDef[] = [
     every: '10분마다',
     description: 'media/inbox 의 새 파일을 대장에 등록한다',
     run: scanMedia,
+  },
+  {
+    name: 'media-screener',
+    label: '사진 검사',
+    // 새벽에 몰아서 — 낮에 게시할 사진은 이미 판정이 끝나 있어야 한다
+    cron: '40 3 * * *',
+    every: '매일 03:40',
+    description: '새로 넣은 사진을 검사해 ready(통과) / blocked(격리) 로 나눈다',
+    run: screenMedia,
   },
   {
     name: 'variation-maker',
