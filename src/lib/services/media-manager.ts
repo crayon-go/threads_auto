@@ -357,6 +357,11 @@ export function setSubject(
  *
  * 게시가 끝난(used) 자산도 지울 수 있다. 그 게시물의 post_media 경로를 trash 의
  * 새 위치로 따라 고쳐, 게시물 화면의 미리보기가 깨지지 않게 한다.
+ *
+ * 아직 게시되지 않은(reserved) 자산도 지운다. 격리된 사진이 하필 승인 대기 글에
+ * 붙어 있는 경우가 잦은데, "게시물을 먼저 정리하세요" 로 막으면 정작 지워야 할
+ * 사진만 못 지운다. 대신 그 글에서 첨부를 떼어내고 어느 글이 비었는지 알려 준다 —
+ * 첨부 없이 승인하면 게시가 실패하므로 사람이 다시 생성하거나 반려해야 한다.
  */
 export async function trashAsset(assetId: number): Promise<{ ok: boolean; message: string }> {
   const db = getDb()
@@ -364,9 +369,14 @@ export async function trashAsset(assetId: number): Promise<{ ok: boolean; messag
     | MediaAssetRow
     | undefined
   if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
-  if (asset.status === 'reserved') {
-    return { ok: false, message: '게시 예정인 자산입니다. 해당 게시물을 먼저 정리하세요.' }
-  }
+
+  // 아직 안 올라간 글에 붙어 있으면 그 글에서 떼어낸다 (게시된 글은 기록이라 경로만 고친다)
+  const detach = asset.status === 'reserved'
+  const affected = detach
+    ? (db
+        .prepare('SELECT DISTINCT post_id FROM post_media WHERE local_path=?')
+        .all(asset.path) as { post_id: number }[]).map((r) => r.post_id)
+    : []
 
   await ensureMediaDirs()
 
@@ -398,12 +408,16 @@ export async function trashAsset(assetId: number): Promise<{ ok: boolean; messag
   }
 
   db.transaction(() => {
-    // 게시물 미리보기가 옮긴 파일을 계속 찾을 수 있게 경로를 따라 고친다
-    if (movedOriginal) {
-      db.prepare('UPDATE post_media SET local_path=? WHERE local_path=?').run(movedOriginal, asset.path)
-    }
-    if (gen && movedVariation) {
-      db.prepare('UPDATE post_media SET generated_path=? WHERE generated_path=?').run(movedVariation, gen)
+    if (detach) {
+      db.prepare('DELETE FROM post_media WHERE local_path=?').run(asset.path)
+    } else {
+      // 게시물 미리보기가 옮긴 파일을 계속 찾을 수 있게 경로를 따라 고친다
+      if (movedOriginal) {
+        db.prepare('UPDATE post_media SET local_path=? WHERE local_path=?').run(movedOriginal, asset.path)
+      }
+      if (gen && movedVariation) {
+        db.prepare('UPDATE post_media SET generated_path=? WHERE generated_path=?').run(movedVariation, gen)
+      }
     }
     db.prepare('DELETE FROM media_assets WHERE id=?').run(assetId)
   })()
@@ -411,12 +425,17 @@ export async function trashAsset(assetId: number): Promise<{ ok: boolean; messag
   logInfo('media', `삭제: ${asset.filename} → media/trash`, {
     original: movedOriginal ? relativeToProject(movedOriginal) : '파일 없음',
     variation: movedVariation ? relativeToProject(movedVariation) : undefined,
+    detachedFrom: affected.length ? affected.join(', ') : undefined,
   })
+  const detached = affected.length
+    ? ` 게시물 #${affected.join(', #')} 에서 첨부를 떼어냈습니다 — 큐에서 다시 생성하거나 반려하세요.`
+    : ''
   return {
     ok: true,
-    message: movedOriginal
-      ? '삭제했습니다. 원본은 media/trash 로 옮겼습니다.'
-      : '대장에서 지웠습니다. 파일은 이미 없었습니다.',
+    message:
+      (movedOriginal
+        ? '삭제했습니다. 원본은 media/trash 로 옮겼습니다.'
+        : '대장에서 지웠습니다. 파일은 이미 없었습니다.') + detached,
   }
 }
 

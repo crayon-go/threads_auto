@@ -94,7 +94,6 @@ export function AssetCard({
   const [result, setResult] = useState<ActionResult | null>(null)
   const [pending, startTransition] = useTransition()
   const [compare, setCompare] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
   const [zoomed, setZoomed] = useState(false)
   const status = STATUS[asset.status]
   const screen = SCREEN[asset.screen]
@@ -105,7 +104,6 @@ export function AssetCard({
   function run(fn: () => Promise<ActionResult>) {
     startTransition(async () => {
       setResult(await fn())
-      setConfirmDelete(false)
     })
   }
 
@@ -331,29 +329,22 @@ export function AssetCard({
             </Button>
           ) : null}
 
-          {asset.status !== 'reserved' ? (
-            confirmDelete ? (
-              <Button
-                size="sm"
-                variant="destructive"
-                icon={Trash2}
-                loading={pending}
-                title="대장에서 지우고 원본과 변형본을 media/trash 로 옮깁니다"
-                onClick={() => run(() => deleteAsset(asset.id))}
-              >
-                정말 삭제
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={Trash2}
-                onClick={() => setConfirmDelete(true)}
-              >
-                삭제
-              </Button>
-            )
-          ) : null}
+          {/* 한 번에 지운다. 확인 단계를 두지 않는 이유: 파일은 media/trash 에 남아 있어
+              잘못 눌러도 되돌릴 수 있고, 격리 사진을 훑어 지우는 작업이 대부분이다. */}
+          <Button
+            size="sm"
+            variant="destructive"
+            icon={Trash2}
+            loading={pending}
+            title={
+              asset.status === 'reserved'
+                ? '대장에서 지우고 원본을 media/trash 로 옮깁니다. 이 사진이 붙어 있던 게시물에서는 첨부가 떨어집니다'
+                : '대장에서 지우고 원본과 변형본을 media/trash 로 옮깁니다'
+            }
+            onClick={() => run(() => deleteAsset(asset.id))}
+          >
+            삭제
+          </Button>
         </div>
       </div>
 
