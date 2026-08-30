@@ -170,6 +170,16 @@ const migrations: Migration[] = [
     addColumnIfMissing(db, 'media_assets', 'subject', `TEXT CHECK (subject IN ('person','scene'))`)
     addColumnIfMissing(db, 'media_assets', 'category', 'TEXT')
   },
+
+  // 10) AI 가 추측한 subject 를 되돌린다.
+  //     9) 직후에는 분류 백필이 비전으로 has_person 을 물어 subject 를 채웠는데, 강아지·
+  //     풍경 사진이 인물로 분류돼 '인물' 탭에 섞였다. 인물 유무는 사용자가 파일을 넣는
+  //     폴더로만 정하기로 했으므로(inbox=scene, inbox_person=person) 추측값을 지운다.
+  //     이 시점의 media/inbox_person 은 한 번도 쓰인 적이 없어 'person' 은 전부 추측이다 —
+  //     사람이 카드에서 직접 지정한 값도 함께 초기화된다.
+  (db) => {
+    db.prepare(`UPDATE media_assets SET subject='scene' WHERE subject='person'`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

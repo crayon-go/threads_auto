@@ -424,40 +424,43 @@ declare global {
 /* ── 분류 백필 ─────────────────────────────────────────────── */
 
 /**
- * 카테고리는 사진 검사와, 인물 유무는 넣는 폴더와 같이 정해지지만 — 이 기능이 생기기
- * **전에** 등록된 사진들은 둘 다 비어 있고 검사를 다시 받지도 않는다 (pending 이
- * 아니므로). 그 사진들만 분류 전용 호출로 채운다. **이미 있는 값은 덮지 않는다** —
- * 사용자가 폴더·카드로 정한 분류가 AI 판단보다 우선이다.
+ * 카테고리는 사진 검사와 같이 정해지지만 — 이 기능이 생기기 **전에** 등록된 사진들은
+ * 비어 있고 검사를 다시 받지도 않는다 (pending 이 아니므로). 그 사진들만 분류 전용
+ * 호출로 채운다. **이미 있는 값은 덮지 않는다.**
  *
- * 검사(1400px, 기본 모델)보다 가볍게 간다 — 인물 유무와 주제는 사진 전체의 성질이라
- * 768px 로 충분하고, 판정처럼 작은 디테일을 읽을 필요가 없어 fast 모델을 쓴다.
+ * 인물 유무(subject)는 AI 가 정하지 않는다. 사용자가 파일을 넣는 폴더(inbox /
+ * inbox_person)가 유일한 근거다 — 전에는 여기서 has_person 을 물어 채웠는데, 강아지와
+ * 풍경 사진이 인물로 분류돼 '인물' 탭에 섞였다. 사람이 넣을 때 이미 아는 사실을 AI 에게
+ * 다시 묻는 구조 자체가 틀렸다.
+ *
+ * 검사(1400px, 기본 모델)보다 가볍게 간다 — 주제는 사진 전체의 성질이라 768px 로
+ * 충분하고, 판정처럼 작은 디테일을 읽을 필요가 없어 fast 모델을 쓴다.
  */
 
 const Classify = z.object({
   category: z.string().default('etc'),
-  has_person: z.boolean(),
 })
 
 const CLASSIFY_SCHEMA = {
   type: 'object' as const,
   properties: {
     category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
-    has_person: {
-      type: 'boolean',
-      description: '사람이 찍혀 있으면 true (얼굴이 가려져 있거나 몸 일부만 나와도 true)',
-    },
   },
-  required: ['category', 'has_person'],
+  required: ['category'],
 }
 
-/** 분류(카테고리 또는 인물 유무)가 비어 있는, 게시에 쓰일 수 있는 사진 수. */
+/**
+ * 카테고리를 매길 대상. 인물 사진은 제외한다 — 카테고리(동물·풍경·음식…)는 인물 없는
+ * 사진을 갈라 보기 위한 분류라서 셀카에 매겨도 쓸 데가 없고 비전 호출만 낭비된다.
+ */
+const UNCATEGORIZED_SQL = `status='inbox' AND kind='image' AND category IS NULL
+    AND (subject IS NULL OR subject='scene')
+    AND screen_state IN ('passed','skipped')`
+
+/** 카테고리가 비어 있는, 게시에 쓰일 수 있는 인물 없는 사진 수. */
 export function countUncategorized(): number {
   const row = getDb()
-    .prepare(
-      `SELECT COUNT(*) AS c FROM media_assets
-        WHERE status='inbox' AND kind='image' AND (category IS NULL OR subject IS NULL)
-          AND screen_state IN ('passed','skipped')`,
-    )
+    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE ${UNCATEGORIZED_SQL}`)
     .get() as { c: number }
   return row.c
 }
@@ -468,7 +471,7 @@ async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
   const out = await withRetry(
     () =>
       generateStructured(
-        `이 사진을 분류한다. 인물이 찍혀 있는지(has_person)와 주제 카테고리를 판단한다.\n${CATEGORY_GUIDE}`,
+        `이 사진의 주제 카테고리를 고른다.\n${CATEGORY_GUIDE}`,
         CLASSIFY_SCHEMA,
         Classify,
         {
@@ -477,20 +480,16 @@ async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
           think: false,
           tier: 'fast',
           toolName: 'classify_photo',
-          toolDescription: '사진의 인물 유무와 주제 카테고리를 고른다.',
+          toolDescription: '사진의 주제 카테고리를 고른다.',
         },
       ),
     2,
   )
   const key: CategoryKey = isCategoryKey(out.category) ? out.category : 'etc'
-  // COALESCE — 사람이 이미 정한 분류를 AI 가 덮지 않는다
+  // COALESCE — 사람이 이미 정한 카테고리를 AI 가 덮지 않는다
   getDb()
-    .prepare(
-      `UPDATE media_assets
-          SET category=COALESCE(category, ?), subject=COALESCE(subject, ?)
-        WHERE id=?`,
-    )
-    .run(key, out.has_person ? 'person' : 'scene', asset.id)
+    .prepare('UPDATE media_assets SET category=COALESCE(category, ?) WHERE id=?')
+    .run(key, asset.id)
 }
 
 /**
@@ -538,12 +537,7 @@ export function startBulkCategorize(): { started: boolean; pending: number } {
   void (async () => {
     try {
       const queue = getDb()
-        .prepare(
-          `SELECT * FROM media_assets
-            WHERE status='inbox' AND kind='image' AND (category IS NULL OR subject IS NULL)
-              AND screen_state IN ('passed','skipped')
-            ORDER BY id`,
-        )
+        .prepare(`SELECT * FROM media_assets WHERE ${UNCATEGORIZED_SQL} ORDER BY id`)
         .all() as MediaAssetRow[]
       state.total = queue.length
 

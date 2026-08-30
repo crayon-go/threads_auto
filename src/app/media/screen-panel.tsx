@@ -40,7 +40,7 @@ export function ScreenPanel({
   claudeReady: boolean
   /** 전체 검사가 지금 백그라운드로 돌고 있는지 */
   running: boolean
-  /** 검사는 끝났는데 인물 유무·카테고리가 비어 있는 사진 수 */
+  /** 검사는 끝났는데 카테고리가 비어 있는, 인물 없는 사진 수 */
   uncategorized: number
   categorizing: boolean
 }) {
@@ -85,7 +85,7 @@ export function ScreenPanel({
     ? cat && cat.total > 0
       ? `분류 중 ${cat.done + cat.failed}/${cat.total}장`
       : '분류 중…'
-    : `미분류 ${uncategorized}장 분류`
+    : `카테고리 없음 ${uncategorized}장 분류`
 
   return (
     <Card as="section">
@@ -101,7 +101,7 @@ export function ScreenPanel({
                   icon={Tags}
                   loading={starting}
                   disabled={!claudeReady || catRunning}
-                  title="인물 유무·카테고리가 비어 있는 사진을 AI 가 채웁니다. 이미 정해진 분류는 덮지 않습니다"
+                  title="인물 없는 사진 중 카테고리가 비어 있는 것을 AI 가 채웁니다. 인물 유무는 폴더로만 정해지고 AI 가 손대지 않습니다"
                   onClick={() => runAndTrack(categorizeAll)}
                 >
                   {catLabel}
