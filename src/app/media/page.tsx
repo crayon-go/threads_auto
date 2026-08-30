@@ -26,7 +26,10 @@ import { UploadForm } from './upload-form'
 
 export const dynamic = 'force-dynamic'
 
-/** 라이브러리 하위 탭. 인물 유무는 게시 때 갈라 쓰기 위한 사용자 분류다. */
+/**
+ * 라이브러리 하위 화면. 인물 유무는 게시 때 갈라 쓰는 기준이라 카테고리보다 한 단계
+ * 위에 두고 사이드바(app-shell)의 하위 메뉴로 고른다. 여기서는 라벨과 필터만 맡는다.
+ */
 const VIEWS = {
   all: '전체',
   person: '인물',
@@ -125,7 +128,7 @@ export default async function MediaPage({
     <>
       <PageHeader
         title="미디어"
-        description="사진·비디오를 관리합니다. 인물 사진은 media/inbox_person, 인물 없는 사진은 media/inbox 에 넣으세요. 게시된 사진은 media/used 로 아카이브됩니다."
+        description="인물 유무는 넣는 폴더가 정합니다 — media/inbox_person 은 인물, media/inbox 는 인물 없음(사물·풍경 등)으로 등록됩니다. AI 는 인물 유무를 판단하지 않고, 인물 없는 사진의 카테고리만 매깁니다. 게시된 사진은 media/used 로 아카이브됩니다."
       />
 
       <div className="flex flex-col gap-3">
@@ -205,45 +208,39 @@ export default async function MediaPage({
         <Card as="section">
           <CardTitle
             icon={Images}
-            action={<span className="text-xs text-muted-foreground">{shown.length}개</span>}
+            action={
+              <div className="flex items-center gap-2">
+                {/* 미분류(폴더 구분 전에 등록된 것·studio 전송)는 있을 때만 알린다 */}
+                {byView.unsorted.length > 0 ? (
+                  <FilterPill
+                    href="/media?view=unsorted"
+                    label="미분류"
+                    count={byView.unsorted.length}
+                    active={view === 'unsorted'}
+                    tone="warn"
+                  />
+                ) : null}
+                <span className="text-xs text-muted-foreground">{shown.length}개</span>
+              </div>
+            }
           >
-            미디어 라이브러리
+            미디어 라이브러리 — {VIEWS[view]}
           </CardTitle>
 
-          {/* 하위 탭: 인물 / 인물 없음 / 미분류 / 격리 */}
-          <nav aria-label="미디어 분류" className="mb-2 flex flex-wrap gap-1">
-            {(Object.keys(VIEWS) as ViewKey[]).map((key) => {
-              // 미분류는 정리 대상이 있을 때만 보여 준다 — 평소에는 탭이 하나 적은 편이 낫다
-              if (key === 'unsorted' && byView.unsorted.length === 0) return null
-              const active = view === key
-              const danger = key === 'blocked' && byView.blocked.length > 0
-              return (
-                <Link
-                  key={key}
-                  href={key === 'all' ? '/media' : `/media?view=${key}`}
-                  aria-current={active ? 'page' : undefined}
-                  className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    active
-                      ? 'border-foreground bg-foreground text-background'
-                      : danger
-                        ? 'border-destructive/40 text-destructive hover:bg-muted'
-                        : 'border-border text-muted-foreground hover:bg-muted'
-                  }`}
-                >
-                  {VIEWS[key]} {byView[key].length}
-                </Link>
-              )
-            })}
-          </nav>
-
+          {/* 카테고리는 인물 없는 사진에만 매긴다 — 인물 화면에는 이 줄이 없다 */}
           {view === 'scene' && sceneViews.length > 0 ? (
             <nav aria-label="카테고리" className="mb-2 flex flex-wrap gap-1">
-              <CatChip href="/media?view=scene" label="전체" count={sceneViews.length} active={!cat} />
+              <FilterPill
+                href="/media?view=scene"
+                label="전체"
+                count={sceneViews.length}
+                active={!cat}
+              />
               {Object.entries(CATEGORIES).map(([key, label]) => {
                 const n = catCounts.get(key) ?? 0
                 if (n === 0) return null
                 return (
-                  <CatChip
+                  <FilterPill
                     key={key}
                     href={`/media?view=scene&cat=${key}`}
                     label={label}
@@ -253,11 +250,12 @@ export default async function MediaPage({
                 )
               })}
               {uncategorizedScene > 0 ? (
-                <CatChip
+                <FilterPill
                   href="/media?view=scene&cat=none"
                   label="카테고리 없음"
                   count={uncategorizedScene}
                   active={cat === 'none'}
+                  tone="warn"
                 />
               ) : null}
             </nav>
@@ -297,25 +295,30 @@ export default async function MediaPage({
   )
 }
 
-function CatChip({
+/** 눌러서 고르는 필터 버튼. 카테고리와 '미분류' 가 같은 모양을 쓴다. */
+function FilterPill({
   href,
   label,
   count,
   active,
+  tone = 'default',
 }: {
   href: string
   label: string
   count: number
   active: boolean
+  tone?: 'default' | 'warn'
 }) {
   return (
     <Link
       href={href}
       aria-current={active ? 'page' : undefined}
-      className={`rounded-full border px-2 py-0.5 text-xs transition-colors ${
+      className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
         active
-          ? 'border-foreground bg-foreground font-semibold text-background'
-          : 'border-border text-muted-foreground hover:bg-muted'
+          ? 'border-foreground bg-foreground text-background'
+          : tone === 'warn'
+            ? 'border-[color-mix(in_srgb,var(--status-pending)_40%,transparent)] text-[var(--status-pending)] hover:bg-muted'
+            : 'border-border text-muted-foreground hover:bg-muted'
       }`}
     >
       {label} {count}
