@@ -22,6 +22,7 @@ import { createSelfThread } from '@/lib/services/composer'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { logInfo } from '@/lib/activity-log'
 import { VOICES, type VoiceKey } from '@/lib/services/voice'
+import { setSettings } from '@/lib/settings'
 
 export type ActionResult = { ok: boolean; message: string }
 
@@ -44,6 +45,27 @@ const generateSchema = z.object({
   }),
   extra: z.string().trim().max(500, '추가 지시는 500자 이하로 입력하세요.').nullable(),
 })
+
+export type GenerateDefaults = { angle: string; voice: string; media: string }
+
+/**
+ * 생성 패널의 선택값을 고르는 즉시 저장한다. 제출 때만 저장하면 "첨부를 자동으로 바꾸고
+ * 새로고침" 한 경우 다시 '텍스트만' 으로 돌아간다 — 사용자가 실제로 겪은 일이다.
+ * 검증은 generateSchema 와 같은 enum 으로 한다. 어긋나는 값은 조용히 무시한다.
+ */
+export async function rememberGenerateOptions(patch: Partial<GenerateDefaults>): Promise<void> {
+  const next: Partial<Record<'generate_angle' | 'generate_voice' | 'generate_media', string>> = {}
+  if (patch.angle !== undefined && (patch.angle === '' || (ANGLE_KEYS as string[]).includes(patch.angle))) {
+    next.generate_angle = patch.angle
+  }
+  if (patch.voice !== undefined && (patch.voice === '' || (VOICE_KEYS as string[]).includes(patch.voice))) {
+    next.generate_voice = patch.voice
+  }
+  if (patch.media !== undefined && generateSchema.shape.media.safeParse(patch.media).success) {
+    next.generate_media = patch.media
+  }
+  if (Object.keys(next).length) setSettings(next)
+}
 
 function toMediaPlan(v: string): MediaPlan {
   if (v === '1' || v === '2' || v === '3') return Number(v) as 1 | 2 | 3

@@ -14,7 +14,12 @@ import { ChevronDown, Sparkles, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { SubmitButton } from '@/components/button'
 import { Field, Input, Select } from '@/components/form'
-import { generatePostAction, type ActionResult } from './actions'
+import {
+  generatePostAction,
+  rememberGenerateOptions,
+  type ActionResult,
+  type GenerateDefaults,
+} from './actions'
 
 /** 서버의 ANGLES 와 같은 순서 — 라벨만 화면용으로 들고 온다. */
 const ANGLE_OPTIONS = [
@@ -47,13 +52,24 @@ export function GeneratePanel({
   claudeReady,
   inboxImages,
   inboxVideos,
+  defaults,
 }: {
   claudeReady: boolean
   inboxImages: number
   inboxVideos: number
+  /** 마지막으로 고른 값 (설정에 저장돼 있다). 고르는 즉시 다시 저장한다 */
+  defaults: GenerateDefaults
 }) {
   const [state, action] = useActionState<ActionResult | null, FormData>(generatePostAction, null)
   const [open, setOpen] = useState(false)
+  // 제어 컴포넌트로 둔다 — defaultValue 만 쓰면 새로고침마다 서버 기본값으로 돌아간다
+  const [choice, setChoice] = useState(defaults)
+
+  function pick(field: keyof GenerateDefaults, value: string) {
+    setChoice((c) => ({ ...c, [field]: value }))
+    // 실패해도 화면 값은 이미 바뀌었고 다음 선택에서 다시 저장되니 조용히 넘어간다
+    void rememberGenerateOptions({ [field]: value }).catch(() => {})
+  }
 
   return (
     <Card as="section">
@@ -73,7 +89,7 @@ export function GeneratePanel({
             htmlFor="angle"
             hint="무작위로 두면 질문글이 설정 비율만큼 섞입니다"
           >
-            <Select id="angle" name="angle" defaultValue="">
+            <Select id="angle" name="angle" value={choice.angle} onChange={(e) => pick('angle', e.target.value)}>
               {ANGLE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -91,7 +107,7 @@ export function GeneratePanel({
                 : `사용 가능: 사진 ${inboxImages}장 · 영상 ${inboxVideos}개`
             }
           >
-            <Select id="media" name="media" defaultValue="none">
+            <Select id="media" name="media" value={choice.media} onChange={(e) => pick('media', e.target.value)}>
               {MEDIA_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -105,7 +121,7 @@ export function GeneratePanel({
             htmlFor="voice"
             hint="자동으로 두면 질문글은 대화체, 사진 글은 장면체로 씁니다"
           >
-            <Select id="voice" name="voice" defaultValue="">
+            <Select id="voice" name="voice" value={choice.voice} onChange={(e) => pick('voice', e.target.value)}>
               {VOICE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}

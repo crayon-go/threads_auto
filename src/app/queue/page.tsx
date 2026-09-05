@@ -44,6 +44,11 @@ export default function QueuePage() {
           claudeReady={isClaudeConfigured()}
           inboxImages={inboxImages}
           inboxVideos={inboxVideos}
+          defaults={{
+            angle: settings.generate_angle,
+            voice: settings.generate_voice,
+            media: settings.generate_media,
+          }}
         />
 
         {posts.length === 0 ? (

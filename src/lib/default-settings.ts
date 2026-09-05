@@ -28,6 +28,14 @@ export type Settings = {
   media_screen_enabled: boolean
   /** 기본 항목 외에 추가로 막고 싶은 것. 검사 프롬프트 뒤에 그대로 붙는다. */
   media_screen_extra_rules: string
+  /**
+   * 승인 큐 "AI 생성" 패널에서 마지막으로 고른 값. 고를 때마다 저장되고 다음에 패널을
+   * 열면 그대로 잡혀 있다 — 첨부를 '자동' 으로 바꿔 놨는데 새로고침하면 '텍스트만' 으로
+   * 돌아가는 일을 없앤다. 빈 문자열은 "서버가 고른다" 는 뜻이다 (angle·voice).
+   */
+  generate_angle: string
+  generate_voice: string
+  generate_media: string
   /** 터널 모드에서 미디어 서빙 URL 에 서명하는 비밀키. 최초 사용 시 자동 생성된다. */
   media_signing_secret: string
   /**
@@ -93,6 +101,9 @@ export const DEFAULT_SETTINGS: Settings = {
   image_variation_enabled: true,
   media_screen_enabled: true,
   media_screen_extra_rules: '',
+  generate_angle: '',
+  generate_voice: '',
+  generate_media: 'none',
   media_signing_secret: '', // 비어 있으면 media-host 가 랜덤 생성해 저장한다
   last_planned_date: '', // 비어 있으면 첫 부팅 시 오늘 계획을 세운다
   last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다
