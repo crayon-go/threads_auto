@@ -151,15 +151,22 @@ export function approvePost(id: number): { ok: true } | { ok: false; error: stri
   return { ok: true }
 }
 
-export function rejectPost(id: number): { ok: true } | { ok: false; error: string } {
+/**
+ * 거절. 사유는 선택이지만 적으면 다음 생성 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다
+ * (content-generator 의 recentRejections). 사유 없는 거절도 본문은 같은 목록에 실린다.
+ */
+export function rejectPost(
+  id: number,
+  reason: string | null = null,
+): { ok: true } | { ok: false; error: string } {
   const res = getDb()
     .prepare(
-      `UPDATE posts SET status='rejected', updated_at=${SQL_NOW}
+      `UPDATE posts SET status='rejected', reject_reason=?, updated_at=${SQL_NOW}
         WHERE id=? AND status IN ('pending','draft','approved','failed')`,
     )
-    .run(id)
+    .run(reason?.trim() || null, id)
   if (res.changes !== 1) return { ok: false, error: '거절할 수 없는 상태입니다.' }
-  logInfo('composer', `거절 #${id}`)
+  logInfo('composer', `거절 #${id}`, reason ? { reason } : undefined)
   return { ok: true }
 }
 

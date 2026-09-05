@@ -69,6 +69,9 @@ export function QueueCard({
   const [editing, setEditing] = useState(false)
   // 재생성 시 바꿀 말투. '' 면 기존 말투를 그대로 쓴다.
   const [nextVoice, setNextVoice] = useState('')
+  // 거절 사유 입력칸이 열려 있는지. 사유는 선택이라 비운 채 거절해도 된다.
+  const [rejecting, setRejecting] = useState(false)
+  const [reason, setReason] = useState('')
 
   function run(fn: () => Promise<ActionResult>) {
     startTransition(async () => setResult(await fn()))
@@ -216,11 +219,43 @@ export function QueueCard({
               variant="ghost"
               icon={Ban}
               loading={pending}
-              onClick={() => run(() => rejectAction(post.id))}
+              title="사유를 적으면 다음 글을 쓸 때 반영됩니다 (선택)"
+              onClick={() => setRejecting((v) => !v)}
             >
               거절
             </Button>
           </div>
+
+          {rejecting ? (
+            // 사유를 적을 자리. 비워도 거절된다 — 사유는 "왜 이 글이 아닌지" 를 모델에게
+            // 알려 주는 용도라, 이 사람이 회사에 안 다닌다는 식의 사실을 적으면 다음 글부터 반영된다.
+            <form
+              className="mt-2 flex flex-wrap items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault()
+                run(() => rejectAction(post.id, reason))
+              }}
+            >
+              <Input
+                aria-label="거절 사유 (선택)"
+                autoFocus
+                value={reason}
+                maxLength={300}
+                onChange={(e) => setReason(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setRejecting(false)
+                }}
+                placeholder="왜 거절하는지 (선택) — 예: 퇴사했는데 회사 이야기라서"
+                className="min-w-0 flex-1 basis-60"
+              />
+              <Button type="submit" size="sm" variant="destructive" icon={Ban} loading={pending}>
+                {reason.trim() ? '사유와 함께 거절' : '거절'}
+              </Button>
+              <Button size="sm" variant="ghost" type="button" icon={X} onClick={() => setRejecting(false)}>
+                취소
+              </Button>
+            </form>
+          ) : null}
 
           {regenerating ? (
             <p aria-live="polite" className="mt-2 text-xs text-muted-foreground">

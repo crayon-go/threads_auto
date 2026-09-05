@@ -105,18 +105,43 @@ export function pickAngle(questionRatio: number): PostAngle {
 
 /* ── 프롬프트 ─────────────────────────────────────────────── */
 
-/** 최근 글 — 소재·문장 중복을 막기 위해 프롬프트에 넣는다. */
+/**
+ * 최근 글 — 소재·문장 중복을 막기 위해 프롬프트에 넣는다.
+ *
+ * 거절된 글은 뺀다. 전에는 status 를 보지 않아 거절된 회사 이야기 7편이 "이 사람이 최근에
+ * 올린 글" 로 계속 들어갔고, 모델은 그걸 근거로 퇴사한 인물을 출퇴근하는 사람으로 썼다.
+ * 거절된 글은 recentRejections() 가 "쓰지 마라" 쪽 목록으로 따로 넘긴다.
+ */
 function recentTexts(limit = 12): string[] {
   return (
     getDb()
       .prepare(
         `SELECT text FROM posts
-          WHERE type='post' AND text <> ''
+          WHERE type='post' AND text <> '' AND status <> 'rejected'
           ORDER BY COALESCE(published_at, created_at) DESC
           LIMIT ?`,
       )
       .all(limit) as { text: string }[]
   ).map((r) => r.text)
+}
+
+export type Rejection = { text: string; reason: string | null }
+
+/**
+ * 사람이 거절한 글과 그 사유. 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다.
+ *
+ * 사유가 있는 것을 먼저, 최근 것을 먼저 고른다 — 사유가 모델에게 가장 쓸모 있는 신호고
+ * (무엇이 문제였는지 말해 준다), 사유 없는 거절은 본문만으로 짐작하게 두는 것이다.
+ */
+function recentRejections(limit = 8): Rejection[] {
+  return getDb()
+    .prepare(
+      `SELECT text, reject_reason AS reason FROM posts
+        WHERE type='post' AND status='rejected' AND text <> ''
+        ORDER BY (reject_reason IS NOT NULL) DESC, updated_at DESC
+        LIMIT ?`,
+    )
+    .all(limit) as Rejection[]
 }
 
 /**
@@ -216,6 +241,13 @@ function postContentRules(): string[] {
       '"운동을 좀 했어" 가 아니라 "3km 뛰려다 1.8km 에서 걸었어" 다. ' +
       '구체적인 게 없으면 읽는 사람이 붙잡을 데가 없다.',
     '',
+    // 퇴사한 인물이 회식·탕비실·회사 엘리베이터 이야기를 썼다. 인물 설명에 "퇴사" 가 있어도
+    // 일상 소재를 고를 때 그 사실을 대조하지 않는다 → 소재 선택 단계의 규칙으로 못 박는다.
+    '**소재는 인물의 현재 상황 안에서만 고른다.** "인물" 항목의 직업·배경에 적힌 지금 상태가 ' +
+      '이 사람의 하루를 정한다. 그 하루에 없는 장면은 쓰지 않는다 — 예컨대 퇴사한 사람에게는 ' +
+      '출근·퇴근·회사·사무실·회식·탕비실·팀 동료·상사가 없다. 소재를 정하기 전에 ' +
+      '"이 사람이 지금 실제로 이런 하루를 보내나?" 를 먼저 확인하라.',
+    '',
     // 아래 목록은 전부 실제로 나온 글에서 뽑았다. 규칙으로만 막으면 또 나온다.
     '### 절대 쓰지 않는 글 (AI 가 쓴 것처럼 읽히는 것들)',
     '- **장면만 늘어놓고 끝나는 글.** 냉장고를 열고, 서서 보다가, 두부를 굽고, 문을 다시 ' +
@@ -287,6 +319,7 @@ function excerpt(text: string, head = 90, tail = 60): string {
 function userPrompt(opts: {
   angle: PostAngle
   recent: string[]
+  rejected: Rejection[]
   hasMedia: boolean
   mediaKind?: 'image' | 'video'
   extraInstruction?: string
@@ -324,6 +357,19 @@ function userPrompt(opts: {
       '위 글들과 **다른 소재**를 골라라. 같은 소재라면 전혀 다른 각도로 접근해라.',
       '끝맺음도 겹치지 않게 해라 — 최근 글들이 같은 형태의 질문이나 같은 문장 구조로 ' +
         '끝나고 있으면 이번 글은 다르게 닫아라.',
+    )
+  }
+
+  if (opts.rejected.length) {
+    parts.push(
+      '',
+      '## 사람이 거절한 글 (이런 글은 쓰지 마라)',
+      '아래는 이 계정 주인이 읽고 **올리지 않기로 한** 글이다. 사유가 적힌 것은 그 사유가 ' +
+        '이 인물에 대한 정확한 사실이니 앞으로 모든 글에 적용하라. 사유가 없는 것은 본문에서 ' +
+        '무엇이 문제였을지 짐작해 같은 종류의 글을 피하라.',
+      ...opts.rejected.map(
+        (r, i) => `${i + 1}. ${excerpt(r.text, 70, 40)}` + (r.reason ? `\n   → 사유: ${r.reason}` : ''),
+      ),
     )
   }
 
@@ -523,6 +569,7 @@ export async function generateDraftText(opts: {
   const images = await visionInputsFor(assets)
   const schema = draftJsonSchema(images.length)
   const recent = recentTexts()
+  const rejected = recentRejections()
   // 이모지 빈도는 최근 글을 보고 코드가 정한다 — 모델에게 맡기면 전부 넣거나 전부 뺀다
   const system = systemPrompt(voice, wantsEmoji(recent))
 
@@ -532,6 +579,7 @@ export async function generateDraftText(opts: {
         userPrompt({
           angle,
           recent,
+          rejected,
           hasMedia,
           mediaKind: opts.mediaKind ?? (assets[0]?.kind as 'image' | 'video' | undefined),
           extraInstruction: [opts.extraInstruction, extra].filter(Boolean).join('\n'),

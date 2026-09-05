@@ -8,6 +8,7 @@ import { publishPost } from '@/lib/services/publisher'
 import { getPost } from '@/lib/services/queue'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
+import { isSchedulerRunning } from '@/lib/scheduler'
 import { TEXT_LIMIT } from '@/lib/status'
 
 export type ActionResult = { ok: boolean; message: string }
@@ -102,15 +103,27 @@ export async function publishNowAction(postId: number): Promise<ActionResult> {
 export async function approveAction(postId: number): Promise<ActionResult> {
   const r = approvePost(postId)
   revalidateAll()
-  return r.ok
-    ? { ok: true, message: '승인했습니다. 다음 게시 주기에 올라갑니다.' }
-    : { ok: false, message: r.error }
+  if (!r.ok) return { ok: false, message: r.error }
+  // "다음 게시 주기" 는 스케줄러가 돌 때만 참말이다. 꺼져 있으면 승인된 글은 게시물
+  // 화면에 approved 로 남아 있을 뿐 아무 일도 일어나지 않는다 — 그걸 그대로 말해 준다.
+  return {
+    ok: true,
+    message: isSchedulerRunning()
+      ? '승인했습니다. 2분 주기의 게시 잡이 예정 시각과 최소 간격을 보고 올립니다.'
+      : '승인했습니다. 스케줄러가 꺼져 있어 자동으로는 올라가지 않습니다 — 게시물 화면에서 \'바로 게시\' 를 누르거나 ENABLE_SCHEDULER=1 로 서버를 켜세요.',
+  }
 }
 
-export async function rejectAction(postId: number): Promise<ActionResult> {
-  const r = rejectPost(postId)
+/** 거절. 사유는 선택이고, 적으면 다음 생성 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다. */
+export async function rejectAction(postId: number, reason?: string): Promise<ActionResult> {
+  const trimmed = reason?.trim().slice(0, 300) || null
+  const r = rejectPost(postId, trimmed)
   revalidateAll()
-  return r.ok ? { ok: true, message: '거절했습니다.' } : { ok: false, message: r.error }
+  if (!r.ok) return { ok: false, message: r.error }
+  return {
+    ok: true,
+    message: trimmed ? '거절했습니다. 사유는 다음 글을 쓸 때 반영됩니다.' : '거절했습니다.',
+  }
 }
 
 export async function deleteAction(postId: number): Promise<ActionResult> {

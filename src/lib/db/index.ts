@@ -180,6 +180,22 @@ const migrations: Migration[] = [
   (db) => {
     db.prepare(`UPDATE media_assets SET subject='scene' WHERE subject='person'`).run()
   },
+
+  // 11) posts 에 reject_reason 을 추가한다.
+  //     거절은 상태만 바뀌고 이유가 어디에도 남지 않았다. 그래서 같은 실수(퇴사한 인물이
+  //     회식·탕비실 이야기를 쓰는 것)가 다음 생성에서 그대로 반복됐다. 사유를 남겨 다음
+  //     프롬프트에 "이런 글은 쓰지 마라" 로 넣는다.
+  //     이미 거절된 회사 이야기 글에는 사유를 채워 둔다 — 사용자가 "현재 직장을 다니지 않는
+  //     상황" 이라고 알려 준 그 내용이고, 비워 두면 모델이 무엇이 문제였는지 알 수 없다.
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'reject_reason', 'TEXT')
+    db.prepare(
+      `UPDATE posts SET reject_reason = '퇴사해서 지금은 직장이 없는 사람이다. 출근·퇴근·회사·회식·탕비실·팀 동료 이야기는 이 사람의 하루에 없다.'
+        WHERE status='rejected' AND reject_reason IS NULL
+          AND (text LIKE '%회식%' OR text LIKE '%탕비실%' OR text LIKE '%출근%' OR text LIKE '%퇴근%'
+               OR text LIKE '%회사%' OR text LIKE '%사무실%' OR text LIKE '%옆팀%')`,
+    ).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

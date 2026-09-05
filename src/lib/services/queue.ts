@@ -30,6 +30,8 @@ export type PostRow = {
   point: string | null
   /** 'ai' | 'mock' | null(사람이 직접 씀). 목업 글이 실수로 게시되지 않게 UI 가 본다 */
   generated_by: string | null
+  /** 거절할 때 사람이 적은 사유 (선택). 다음 생성 프롬프트에 들어간다 */
+  reject_reason: string | null
   created_at: string
   updated_at: string
 }
