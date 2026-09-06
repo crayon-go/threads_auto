@@ -26,7 +26,8 @@ import { isMockMode } from '@/lib/env'
 import { createDraft } from '@/lib/services/composer'
 import { generateNewPost } from '@/lib/services/content-generator'
 import { scoutKeywords } from '@/lib/services/keyword-scout'
-import { ensureVariations, scanInbox } from '@/lib/services/media-manager'
+import { scanInbox } from '@/lib/services/media-manager'
+import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
@@ -451,14 +452,17 @@ export async function screenMedia(): Promise<void> {
  *
  * 1장에 ~114초·~$0.26 이라 게시 경로에서는 절대 부르지 않는다. 여기서 만들어 둔
  * 결과를 `attachToPost` 가 그대로 쓴다. 변형본이 아직 없으면 원본으로 게시된다.
+ *
+ * 직접 만들지 않고 변형 대기열에 넣는다 — 화면에서 사람이 누른 것과 같은 줄에 서서
+ * 동시 실행 상한(5장)을 함께 지키고, 같은 사진을 두 곳에서 만들지 않는다.
+ * 잡 자체는 바로 끝나므로 2분짜리 실행이 잡 락을 물고 있지 않는다.
  */
 export async function makeVariations(): Promise<void> {
   const settings = getSettings()
   if (!settings.image_variation_enabled || !isAzureImageConfigured()) return
 
-  const results = await ensureVariations(1)
-  const created = results.filter((r) => r.status === 'created').length
-  if (created > 0) logInfo('scheduler', `사진 변형본 ${created}장을 미리 만들었습니다`)
+  const filename = await enqueueNextAutoVariation()
+  if (filename) logInfo('scheduler', `사진 변형 대기열에 넣었습니다: ${filename}`)
 }
 
 /* ── 6. token-refresher ───────────────────────────────────── */
@@ -601,7 +605,7 @@ export const JOBS: JobDef[] = [
     label: '사진 변형',
     cron: '*/30 * * * *',
     every: '30분마다',
-    description: '게시에 쓸 변형본을 한 번에 1장씩 미리 만든다',
+    description: '게시에 쓸 변형본을 한 번에 1장씩 변형 대기열에 넣는다',
     run: makeVariations,
   },
   {

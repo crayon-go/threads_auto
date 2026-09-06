@@ -101,6 +101,33 @@ export type EditImageOptions = {
   quality?: ImageQuality
   /** 결과 파일 이름 접두사. 생략하면 원본 파일명. */
   outBasename?: string
+  /**
+   * 취소 신호. 사용자가 변형을 취소하거나 사진을 지우면 진행 중인 요청을 끊는다 —
+   * 2분짜리 호출을 끝까지 기다렸다가 결과를 버리는 것보다 낫다. 끊긴 요청은
+   * 재시도하지 않고 AbortError 를 그대로 던진다.
+   */
+  signal?: AbortSignal
+}
+
+/** 취소 신호로 끊긴 오류인지. fetch 는 DOMException(name='AbortError') 을 던진다. */
+export function isAbortError(e: unknown): boolean {
+  return e instanceof Error && e.name === 'AbortError'
+}
+
+/** 기다리는 동안 취소되면 바로 깨어난다 — 재시도 대기 45초를 취소 뒤에도 잠자지 않게. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new DOMException('중단됨', 'AbortError'))
+    const id = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(id)
+      reject(signal?.reason ?? new DOMException('중단됨', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
@@ -118,6 +145,8 @@ export async function editImage(opts: EditImageOptions): Promise<EditImageResult
       return await editImageOnce(opts)
     } catch (e) {
       lastError = e
+      // 사용자가 끊은 것은 실패가 아니다 — 재시도하지 않는다
+      if (isAbortError(e) || opts.signal?.aborted) throw e
       // 필터 차단은 재시도해도 같은 결과다
       if (e instanceof ContentFilterError) throw e
       if (e instanceof AzureImageError && !e.retryable) throw e
@@ -127,7 +156,7 @@ export async function editImage(opts: EditImageOptions): Promise<EditImageResult
         logWarn('azure-image', `변형 실패 — ${waitMs / 1000}초 후 재시도 (${attempt}/${maxAttempts})`, {
           error: e instanceof Error ? e.message : String(e),
         })
-        await new Promise((r) => setTimeout(r, waitMs))
+        await sleep(waitMs, opts.signal)
       }
     }
   }
@@ -157,8 +186,14 @@ async function editImageOnce(opts: EditImageOptions): Promise<EditImageResult> {
   let res: Response
   try {
     // Content-Type 을 직접 넣지 않는다 — FormData 가 boundary 를 만들어야 한다.
-    res = await fetch(editsUrl(), { method: 'POST', headers: { 'api-key': apiKey }, body: form })
+    res = await fetch(editsUrl(), {
+      method: 'POST',
+      headers: { 'api-key': apiKey },
+      body: form,
+      signal: opts.signal,
+    })
   } catch (e) {
+    if (isAbortError(e)) throw e
     throw new AzureImageError(`Azure OpenAI 연결 실패: ${(e as Error).message}`, 0)
   }
 

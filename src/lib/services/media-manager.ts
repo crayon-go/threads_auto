@@ -7,7 +7,7 @@
  *   - Server Action 은 응답 타임아웃에 걸린다.
  *   - publisher 는 컨테이너 대기 30초 + 폴링 5분의 예산이 이미 잡혀 있어, 여기에 2분을
  *     더하면 잡 주기(2분)를 넘겨 겹침 방지 락이 계속 물린다.
- *   따라서 변형은 별도 잡(`ensureVariations`)이 미리 돌려 `media/generated/` 에 캐시하고,
+ *   따라서 변형은 대기열(variation-queue, 잡이 30분마다 1장 넣는다)이 미리 돌려 `media/generated/` 에 캐시하고,
  *   게시 시점에는 이미 만들어진 파일을 쓴다. 변형이 아직 없으면 원본으로 게시한다 —
  *   글이 변형을 기다리다 못 올라가는 것보다, 원본으로라도 올라가는 게 낫다.
  *
@@ -21,6 +21,7 @@ import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import {
   ContentFilterError,
   editImage,
+  isAbortError,
   isAzureImageConfigured,
 } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
@@ -447,6 +448,8 @@ export type VariationOutcome =
   | { status: 'skipped'; reason: string }
   | { status: 'filtered'; reason: string }
   | { status: 'failed'; reason: string }
+  /** 사용자가 취소했거나 사진을 지웠다. 실패 횟수에 세지 않는다 */
+  | { status: 'cancelled' }
 
 /**
  * 변형 재시도 한도.
@@ -460,14 +463,20 @@ export const MAX_VARIATION_ATTEMPTS = 2
 /**
  * 이미지 자산 1개의 변형본을 만든다. 이미 있으면 그대로 쓴다.
  *
- * **약 114초가 걸린다.** 잡에서만 호출하고, 요청/응답 안에서는 부르지 않는다.
+ * **약 114초가 걸린다.** 요청/응답 안에서는 부르지 않는다 — 변형 대기열
+ * (variation-queue)만 이 함수를 부르고, 화면과 잡은 대기열에 넣기만 한다.
  */
 export async function ensureVariation(
   asset: MediaAssetRow,
-  /** 사람이 직접 누른 경우. 실패 한도를 무시하고 다시 시도한다 (프롬프트를 고친 뒤 등). */
-  opts: { force?: boolean } = {},
+  opts: {
+    /** 사람이 직접 누른 경우. 실패 한도를 무시하고 다시 시도한다 (프롬프트를 고친 뒤 등). */
+    force?: boolean
+    /** 취소 신호. 끊기면 'cancelled' 를 돌려주고 실패로 세지 않는다 */
+    signal?: AbortSignal
+  } = {},
 ): Promise<VariationOutcome> {
   if (asset.kind !== 'image') return { status: 'skipped', reason: '비디오는 변형하지 않습니다.' }
+  if (opts.signal?.aborted) return { status: 'cancelled' }
 
   const settings = getSettings()
   if (!settings.image_variation_enabled) {
@@ -496,6 +505,7 @@ export async function ensureVariation(
       imagePath: prepped.path,
       prompt: settings.image_variation_prompt,
       outDir: GENERATED_DIR,
+      signal: opts.signal,
     })
 
     // 임시로 만든 축소본은 지운다 (원본은 절대 건드리지 않는다)
@@ -522,6 +532,10 @@ export async function ensureVariation(
     }
     return { status: 'created', path: outPath }
   } catch (e) {
+    if (isAbortError(e) || opts.signal?.aborted) {
+      // 취소는 사진의 문제가 아니다 — 실패 횟수를 올리면 다음 자동 변형이 이 사진을 건너뛴다
+      return { status: 'cancelled' }
+    }
     if (e instanceof ContentFilterError) {
       // 필터 판정은 다시 시도해도 같다 → 곧바로 한도까지 올려 재시도를 끊는다.
       // Azure 원문은 영어라 카드에 그대로 쓰지 않고 뜻을 한국어로 적는다.
@@ -548,32 +562,6 @@ function countVariationFailure(asset: MediaAssetRow, attempts: number, reason: s
   getDb()
     .prepare('UPDATE media_assets SET variation_attempts=?, note=? WHERE id=?')
     .run(attempts, `변형 실패: ${reason}`.slice(0, 300), asset.id)
-}
-
-/**
- * inbox 이미지들의 변형본을 미리 만들어 둔다 (잡에서 호출).
- * 1장에 ~2분·$0.26 이므로 한 번에 처리할 개수를 제한한다.
- */
-export async function ensureVariations(limit = 2): Promise<VariationOutcome[]> {
-  const assets = getDb()
-    .prepare(
-      // 검사를 통과한 사진만 변형한다 — 격리될 사진에 1장당 $0.26 을 쓰지 않기 위해서다
-      `SELECT * FROM media_assets
-        WHERE status='inbox' AND ${USABLE_SCREEN_SQL} AND kind='image' AND variation_attempts < ?
-        ORDER BY id LIMIT ?`,
-    )
-    .all(MAX_VARIATION_ATTEMPTS, limit * 4) as MediaAssetRow[]
-
-  const out: VariationOutcome[] = []
-  let generated = 0
-  for (const asset of assets) {
-    if (generated >= limit) break
-    const r = await ensureVariation(asset)
-    out.push(r)
-    // 캐시 적중이나 skip 은 예산을 쓰지 않으므로 계속 훑는다
-    if (r.status === 'created' || r.status === 'failed' || r.status === 'filtered') generated++
-  }
-  return out
 }
 
 /* ── 게시물 배정 ──────────────────────────────────────────── */
