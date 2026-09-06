@@ -210,6 +210,32 @@
   animation: fade-in-up 280ms ease-out both;
 }
 
+/* 끝을 알 수 없는 작업(글 생성 30~60초)의 진행 막대. 남은 비율을 못 구하니
+   무한 반복으로 두고, 숫자(경과 초)는 옆에 따로 적는다. transform 만 움직인다. */
+@keyframes progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(400%);
+  }
+}
+.progress-indeterminate {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--c-border);
+}
+.progress-indeterminate::after {
+  display: block;
+  height: 100%;
+  width: 25%;
+  border-radius: 999px;
+  background: var(--c-primary);
+  content: '';
+  animation: progress-slide 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

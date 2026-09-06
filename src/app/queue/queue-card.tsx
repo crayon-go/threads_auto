@@ -4,6 +4,7 @@ import { useActionState, useCallback, useEffect, useState, useTransition } from 
 import { Ban, Check, Pencil, RefreshCw, Save, Send, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
 import { Button, SubmitButton } from '@/components/button'
+import { useElapsed } from '@/components/use-elapsed'
 import { Field, Input, Textarea } from '@/components/form'
 import { MediaStrip } from '@/components/media-strip'
 import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, TEXT_LIMIT, validateTopicTag } from '@/lib/status'
@@ -65,6 +66,8 @@ export function QueueCard({
   // 재생성은 30~60초 걸려서 다른 버튼과 로딩 표시를 공유하면 안 된다 —
   // 어느 작업이 돌고 있는지 화면에서 구분돼야 한다.
   const [regenerating, startRegenerate] = useTransition()
+  // 재생성도 30~60초 걸린다 — 스피너만으로는 멈춘 것과 구분되지 않는다
+  const regenSec = useElapsed(regenerating)
   const [result, setResult] = useState<ActionResult | null>(null)
   const [editing, setEditing] = useState(false)
   // 재생성 시 바꿀 말투. '' 면 기존 말투를 그대로 쓴다.
@@ -198,8 +201,9 @@ export function QueueCard({
                   ),
                 )
               }
+              className="tnum"
             >
-              {empty ? 'AI 생성' : '다시 생성'}
+              {regenerating ? `생성 중… ${regenSec}초` : empty ? 'AI 생성' : '다시 생성'}
             </Button>
             <select
               aria-label="다시 생성할 때 쓸 말투"

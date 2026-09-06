@@ -3,17 +3,20 @@
 /**
  * 승인 큐 상단의 "AI 생성" 패널.
  *
- * ⚠️ 생성은 **30~60초** 걸린다 (adaptive thinking + 비전). 그래서
- * 1. 제출 중에는 경과 시간을 초 단위로 보여 준다 — 멈춘 게 아니라는 신호가 없으면
- *    사용자가 새로고침하거나 두 번 누른다.
- * 2. 제출 버튼은 `useFormStatus` 로 자동 비활성된다 (SubmitButton).
+ * ⚠️ 생성은 **30~60초** 걸린다 (adaptive thinking + 비전). 진행 표시가 약하면 사용자가
+ * 멈춘 줄 알고 새로고침하거나 버튼을 다시 누른다. 그래서 세 군데에 동시에 표시한다 —
+ * 버튼 라벨("생성 중… 12초"), 버튼 아래 진행 줄, form 의 aria-busy.
+ *
+ * pending 은 `useActionState` 가 직접 주는 값을 쓴다. `useFormStatus` 는 form 컨텍스트를
+ * 타고 오는 값이라 버튼을 감싸는 구조가 조금 바뀌어도 조용히 false 로 남는다 — 실제로
+ * "생성 중 표시가 안 보인다" 는 제보가 있었고, 컨텍스트 의존을 없애는 쪽이 확실하다.
  */
-import { useActionState, useEffect, useRef, useState } from 'react'
-import { useFormStatus } from 'react-dom'
-import { ChevronDown, Sparkles, Wand2 } from 'lucide-react'
+import { useActionState, useState } from 'react'
+import { ChevronDown, Loader2, Sparkles, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
-import { SubmitButton } from '@/components/button'
+import { Button } from '@/components/button'
 import { Field, Input, Select } from '@/components/form'
+import { useElapsed } from '@/components/use-elapsed'
 import {
   generatePostAction,
   rememberGenerateOptions,
@@ -60,10 +63,14 @@ export function GeneratePanel({
   /** 마지막으로 고른 값 (설정에 저장돼 있다). 고르는 즉시 다시 저장한다 */
   defaults: GenerateDefaults
 }) {
-  const [state, action] = useActionState<ActionResult | null, FormData>(generatePostAction, null)
+  const [state, action, pending] = useActionState<ActionResult | null, FormData>(
+    generatePostAction,
+    null,
+  )
   const [open, setOpen] = useState(false)
   // 제어 컴포넌트로 둔다 — defaultValue 만 쓰면 새로고침마다 서버 기본값으로 돌아간다
   const [choice, setChoice] = useState(defaults)
+  const sec = useElapsed(pending)
 
   function pick(field: keyof GenerateDefaults, value: string) {
     setChoice((c) => ({ ...c, [field]: value }))
@@ -82,14 +89,19 @@ export function GeneratePanel({
         </Alert>
       ) : null}
 
-      <form action={action} className="mt-1 flex flex-col gap-2.5">
+      <form action={action} aria-busy={pending} className="mt-1 flex flex-col gap-2.5">
         <div className="grid gap-2.5 md:grid-cols-2">
           <Field
             label="글의 결"
             htmlFor="angle"
             hint="무작위로 두면 질문글이 설정 비율만큼 섞입니다"
           >
-            <Select id="angle" name="angle" value={choice.angle} onChange={(e) => pick('angle', e.target.value)}>
+            <Select
+              id="angle"
+              name="angle"
+              value={choice.angle}
+              onChange={(e) => pick('angle', e.target.value)}
+            >
               {ANGLE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -107,7 +119,12 @@ export function GeneratePanel({
                 : `사용 가능: 사진 ${inboxImages}장 · 영상 ${inboxVideos}개`
             }
           >
-            <Select id="media" name="media" value={choice.media} onChange={(e) => pick('media', e.target.value)}>
+            <Select
+              id="media"
+              name="media"
+              value={choice.media}
+              onChange={(e) => pick('media', e.target.value)}
+            >
               {MEDIA_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -121,7 +138,12 @@ export function GeneratePanel({
             htmlFor="voice"
             hint="자동으로 두면 질문글은 대화체, 사진 글은 장면체로 씁니다"
           >
-            <Select id="voice" name="voice" value={choice.voice} onChange={(e) => pick('voice', e.target.value)}>
+            <Select
+              id="voice"
+              name="voice"
+              value={choice.voice}
+              onChange={(e) => pick('voice', e.target.value)}
+            >
               {VOICE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -165,44 +187,43 @@ export function GeneratePanel({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <SubmitButton icon={Wand2}>글 생성</SubmitButton>
-          <Elapsed />
+        <div>
+          {/* 라벨이 초마다 바뀌므로 tnum 으로 폭을 고정한다 (버튼이 들썩이지 않게) */}
+          <Button type="submit" variant="primary" icon={Wand2} loading={pending} className="tnum">
+            {pending ? `생성 중… ${sec}초` : '글 생성'}
+          </Button>
         </div>
 
-        {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
+        {pending ? <Progress sec={sec} /> : null}
+
+        {state && !pending ? (
+          <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert>
+        ) : null}
       </form>
     </Card>
   )
 }
 
 /**
- * 생성 중 경과 시간. 30~60초가 정상이라는 것을 숫자로 알려 준다.
- * 이게 없으면 응답 없는 화면처럼 보여 사용자가 중복 제출을 시도한다.
+ * 생성 중 진행 표시. 남은 시간을 알 수 없으니 막대는 무한 반복으로 두고, 대신
+ * 경과 초를 숫자로 보여 준다 — "30~60초가 정상" 이라는 것을 알아야 기다린다.
  */
-function Elapsed() {
-  const { pending } = useFormStatus()
-  const [sec, setSec] = useState(0)
-  const startedRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (!pending) {
-      startedRef.current = null
-      setSec(0)
-      return
-    }
-    startedRef.current = Date.now()
-    const id = setInterval(() => {
-      if (startedRef.current) setSec(Math.round((Date.now() - startedRef.current) / 1000))
-    }, 1000)
-    return () => clearInterval(id)
-  }, [pending])
-
-  if (!pending) return null
+function Progress({ sec }: { sec: number }) {
   return (
-    <p aria-live="polite" className="text-xs text-muted-foreground">
-      <span className="tnum font-mono">{sec}</span>초 경과 — 글을 쓰는 중입니다. 보통 30~60초
-      걸립니다.
-    </p>
+    <div
+      aria-live="polite"
+      className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-border bg-muted p-2.5"
+    >
+      <p className="flex items-center gap-1.5 text-[15px] font-semibold">
+        <Loader2 size={15} className="animate-spin" aria-hidden />
+        글을 쓰는 중입니다 — <span className="tnum font-mono">{sec}</span>초 경과
+      </p>
+      <div className="progress-indeterminate" />
+      <p className="text-xs text-muted-foreground">
+        보통 30~60초 걸립니다. 새로고침하지 말고 기다려 주세요 — 새로고침하면 생성은 서버에서
+        계속되지만 결과 메시지를 받지 못합니다.
+      </p>
+    </div>
   )
 }
+
