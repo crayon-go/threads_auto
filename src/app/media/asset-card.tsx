@@ -1,10 +1,11 @@
 'use client'
 
 import Image from 'next/image'
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 // next/image 의 Image 와 이름이 겹쳐 별칭을 준다
 import {
   Image as ImageIcon,
+  Loader2,
   Mountain,
   RotateCcw,
   ScanEye,
@@ -20,16 +21,18 @@ import { Badge } from '@/components/ui'
 import { Button } from '@/components/button'
 import { Overlay } from '@/components/overlay'
 import {
+  cancelVariationAction,
   classifySubject,
   deleteAsset,
   discardVariation,
-  generateVariation,
   passAsset,
   quarantineAsset,
+  queueVariation,
   recheckAsset,
   screenNow,
   type ActionResult,
 } from './actions'
+import { useVariationJob } from './variation-tracker'
 
 export type AssetView = {
   id: number
@@ -92,21 +95,40 @@ export function AssetCard({
   /** 첫 화면에 보이는 카드에만 true — LCP 이미지를 미리 불러온다 */
   priority?: boolean
 }) {
-  const [result, setResult] = useState<ActionResult | null>(null)
+  const [result, setResult] = useState<{ at: number; r: ActionResult } | null>(null)
   const [pending, startTransition] = useTransition()
+  // 삭제·변형은 각자 진행 상태를 갖는다. 하나의 pending 을 나눠 쓰면 삭제를 누른 카드의
+  // 변형 버튼이 '변형 중' 으로 보이고, 변형 중인 카드의 삭제가 잠긴다 — 둘 다 실제로 겪었다.
+  const [deleting, startDelete] = useTransition()
+  const [varPending, startVariation] = useTransition()
+  const [hoverCancel, setHoverCancel] = useState(false)
   const [compare, setCompare] = useState(false)
   const [zoomed, setZoomed] = useState(false)
+  const variation = useVariationJob(asset.id)
   const status = STATUS[asset.status]
   const screen = SCREEN[asset.screen]
   // 검사 판정을 손댈 수 있는 것은 아직 어느 글에도 붙지 않은 사진뿐이다 —
   // reserved/used 는 post_media 가 경로를 들고 있어 파일을 옮기면 게시가 깨진다
   const screenable = asset.status === 'inbox'
 
-  function run(fn: () => Promise<ActionResult>) {
-    startTransition(async () => {
-      setResult(await fn())
+  function run(fn: () => Promise<ActionResult>, start = startTransition) {
+    start(async () => {
+      setResult({ at: Date.now(), r: await fn() })
     })
   }
+
+  // 변형 대기열의 결과는 이 카드의 액션 응답보다 나중에 온다 — 더 새로운 쪽을 보여 준다
+  const shown =
+    variation.recent && (!result || variation.recent.at > result.at)
+      ? { ok: variation.recent.ok, message: variation.recent.message }
+      : result?.r ?? null
+  const job = variation.job
+  const hasJob = Boolean(job)
+  // 작업이 끝나 버튼이 사라질 때 hover 상태를 지운다 — 남겨 두면 다음 작업의 버튼이
+  // 마우스를 올리지도 않았는데 '취소' 로 뜬다
+  useEffect(() => {
+    if (!hasJob) setHoverCancel(false)
+  }, [hasJob])
 
   return (
     <li className="flex flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border bg-card">
@@ -148,7 +170,13 @@ export function AssetCard({
           </div>
         )}
 
-        {asset.variationUrl ? (
+        {job ? (
+          <span className="absolute top-1.5 left-1.5">
+            <Badge tone="info" icon={Loader2}>
+              {job.state === 'running' ? `변형 중 ${variation.elapsedSec}초` : `대기 ${job.position}번째`}
+            </Badge>
+          </span>
+        ) : asset.variationUrl ? (
           <span className="absolute top-1.5 left-1.5">
             <Badge tone="info" icon={Sparkles}>
               변형 있음
@@ -208,9 +236,9 @@ export function AssetCard({
           </p>
         ) : null}
 
-        {result ? (
-          <p className={`text-xs ${result.ok ? 'text-muted-foreground' : 'text-destructive'}`}>
-            {result.message}
+        {shown ? (
+          <p className={`text-xs ${shown.ok ? 'text-muted-foreground' : 'text-destructive'}`}>
+            {shown.message}
           </p>
         ) : null}
 
@@ -268,7 +296,44 @@ export function AssetCard({
           ) : null}
 
           {asset.kind === 'image' && asset.status !== 'missing' && asset.status !== 'rejected' ? (
-            asset.variationUrl ? (
+            job ? (
+              // 진행 중·대기 중. 마우스를 올리면(또는 포커스하면) '취소' 로 바뀐다.
+              // Button 의 loading 을 쓰지 않는다 — disabled 가 되면 hover 도 click 도 못 받는다.
+              <Button
+                size="sm"
+                variant={hoverCancel ? 'destructive' : 'secondary'}
+                icon={hoverCancel ? X : undefined}
+                disabled={varPending}
+                className="tnum"
+                title={
+                  job.state === 'running'
+                    ? '진행 중인 요청을 끊습니다. 이미 과금됐을 수 있습니다'
+                    : '대기열에서 뺍니다'
+                }
+                onMouseEnter={() => setHoverCancel(true)}
+                onMouseLeave={() => setHoverCancel(false)}
+                onFocus={() => setHoverCancel(true)}
+                onBlur={() => setHoverCancel(false)}
+                onClick={() =>
+                  run(async () => {
+                    const r = await cancelVariationAction(asset.id)
+                    variation.refresh()
+                    return r
+                  }, startVariation)
+                }
+              >
+                {hoverCancel ? (
+                  '취소'
+                ) : job.state === 'running' ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" aria-hidden />
+                    변형 중 {variation.elapsedSec}초
+                  </>
+                ) : (
+                  `대기 ${job.position}번째`
+                )}
+              </Button>
+            ) : asset.variationUrl ? (
               <>
                 <Button size="sm" onClick={() => setCompare(true)}>
                   원본과 비교
@@ -287,19 +352,20 @@ export function AssetCard({
               <Button
                 size="sm"
                 icon={Sparkles}
-                loading={pending}
+                loading={varPending}
                 title={
-                  asset.variationGaveUp
-                    ? '자동 변형을 포기한 사진입니다. 약 2분이 걸리고 1장에 약 $0.26 이 듭니다'
-                    : '약 2분이 걸리고 1장에 약 $0.26 이 듭니다'
+                  (asset.variationGaveUp ? '자동 변형을 포기한 사진입니다. ' : '') +
+                  '대기열에 넣습니다. 동시에 5장까지 돌고, 1장에 약 2분·약 $0.26 이 듭니다'
                 }
-                onClick={() => run(() => generateVariation(asset.id))}
+                onClick={() =>
+                  run(async () => {
+                    const r = await queueVariation(asset.id)
+                    variation.refresh()
+                    return r
+                  }, startVariation)
+                }
               >
-                {pending
-                  ? '변형 중 (~2분)'
-                  : asset.variationGaveUp
-                    ? '다시 변형'
-                    : '변형 만들기'}
+                {asset.variationGaveUp ? '다시 변형' : '변형 만들기'}
               </Button>
             )
           ) : null}
@@ -336,13 +402,20 @@ export function AssetCard({
             size="sm"
             variant="destructive"
             icon={Trash2}
-            loading={pending}
+            loading={deleting}
             title={
-              asset.status === 'reserved'
+              (job ? '진행 중인 변형을 끊고 ' : '') +
+              (asset.status === 'reserved'
                 ? '대장에서 지우고 원본을 media/trash 로 옮깁니다. 이 사진이 붙어 있던 게시물에서는 첨부가 떨어집니다'
-                : '대장에서 지우고 원본과 변형본을 media/trash 로 옮깁니다'
+                : '대장에서 지우고 원본과 변형본을 media/trash 로 옮깁니다')
             }
-            onClick={() => run(() => deleteAsset(asset.id))}
+            onClick={() =>
+              run(async () => {
+                const r = await deleteAsset(asset.id)
+                variation.refresh()
+                return r
+              }, startDelete)
+            }
           >
             삭제
           </Button>

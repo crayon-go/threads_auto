@@ -18,11 +18,13 @@ import {
   isBulkScreenRunning,
   screenFlagLabels,
 } from '@/lib/services/media-screener'
+import { variationProgress } from '@/lib/services/variation-queue'
 import { getSettings } from '@/lib/settings'
 import { timeAgo } from '@/lib/time'
 import { AssetCard, type AssetView } from './asset-card'
 import { ScreenPanel } from './screen-panel'
 import { UploadForm } from './upload-form'
+import { VariationBar, VariationTracker } from './variation-tracker'
 
 export const dynamic = 'force-dynamic'
 
@@ -205,11 +207,14 @@ export default async function MediaPage({
           </Alert>
         )}
 
+        {/* 변형 진행 상황은 카드마다 묻지 않고 여기서 한 번 폴링해 나눠 준다 */}
+        <VariationTracker initial={variationProgress()}>
         <Card as="section">
           <CardTitle
             icon={Images}
             action={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <VariationBar />
                 {/* 미분류(폴더 구분 전에 등록된 것·studio 전송)는 있을 때만 알린다 */}
                 {byView.unsorted.length > 0 ? (
                   <FilterPill
@@ -290,6 +295,7 @@ export default async function MediaPage({
             </ul>
           )}
         </Card>
+        </VariationTracker>
       </div>
     </>
   )

@@ -13,6 +13,7 @@ import {
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
 import { getSettings } from '@/lib/settings'
+import type { VariationProgress } from '@/lib/services/variation-queue'
 
 export type ActionResult = { ok: boolean; message: string }
 
@@ -121,45 +122,49 @@ export async function uploadMedia(
 }
 
 /**
- * 변형본을 지금 만든다.
+ * 변형을 대기열에 넣는다. **즉시 돌아온다.**
  *
- * **약 2분이 걸린다.** Server Action 은 응답이 올 때까지 열려 있으므로 사용자가 기다리게
- * 되지만, "지금 이 사진의 결과를 보고 프롬프트를 고치고 싶다" 는 요구에는 이 경로가 맞다.
- * 자동 게시 흐름에서는 절대 이 함수를 쓰지 않고 잡이 미리 만들어 둔 것을 쓴다.
+ * 예전에는 이 액션 안에서 2분을 기다렸다. 브라우저는 Server Action 을 한 번에 하나씩
+ * 보내므로 그 2분 동안 같은 화면의 삭제·분류가 전부 뒤에 줄을 섰다 — "삭제 버튼이 안
+ * 된다" 는 제보의 원인이다. 지금은 넣기만 하고, 실행은 variation-queue 가 동시 5장까지
+ * 돌린다. 카드는 진행 상황을 폴링해 그린다.
  */
-export async function generateVariation(assetId: number): Promise<ActionResult> {
-  const asset = getDb().prepare('SELECT * FROM media_assets WHERE id = ?').get(assetId) as
-    | MediaAssetRow
-    | undefined
-  if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
-  if (asset.kind !== 'image') return { ok: false, message: '비디오는 변형하지 않습니다.' }
+export async function queueVariation(assetId: number): Promise<ActionResult> {
   if (!isAzureImageConfigured()) {
     return { ok: false, message: 'Azure OpenAI 설정이 비어 있습니다. .env.local 을 확인하세요.' }
   }
   if (!getSettings().image_variation_prompt.trim()) {
     return { ok: false, message: '설정에서 이미지 변형 프롬프트를 먼저 입력하세요.' }
   }
-
-  // 여기서 import 하는 이유: 모듈 최상단에서 끌어오면 이 액션을 쓰지 않는 요청도
-  // sharp/Azure 클라이언트를 로드한다.
-  const { ensureVariation } = await import('@/lib/services/media-manager')
+  const { enqueueVariation } = await import('@/lib/services/variation-queue')
   // 사람이 직접 눌렀으면 실패 한도를 무시한다 — 프롬프트를 고친 뒤 다시 시도하는 경로다
-  const r = await ensureVariation(asset, { force: true })
-  revalidatePath('/media')
+  const r = enqueueVariation(assetId, { force: true })
+  if (!r.ok) return r
+  return {
+    ok: true,
+    message: r.started
+      ? `변형을 시작했습니다 (약 2분). 진행 중 ${r.running}장.`
+      : `대기열에 넣었습니다. 진행 중 ${r.running}장이 끝나면 차례대로 시작합니다 (대기 ${r.queued}장).`,
+  }
+}
 
-  if (r.status === 'created') {
-    logInfo('media', `수동 변형 완료: ${asset.filename}`)
-    return { ok: true, message: `${asset.filename} 변형을 만들었습니다.` }
-  }
-  if (r.status === 'cached') return { ok: true, message: '이미 변형본이 있습니다.' }
-  if (r.status === 'filtered') {
-    return {
-      ok: false,
-      message: `안전 필터에 막혔습니다. 이 사진은 원본으로 게시됩니다. (${r.reason})`,
-    }
-  }
-  if (r.status === 'skipped') return { ok: false, message: r.reason }
-  return { ok: false, message: `변형 실패: ${r.reason}` }
+/** 한 장의 변형을 취소한다. 대기 중이면 빼고, 실행 중이면 요청을 끊는다. */
+export async function cancelVariationAction(assetId: number): Promise<ActionResult> {
+  const { cancelVariation } = await import('@/lib/services/variation-queue')
+  return cancelVariation(assetId)
+}
+
+/** 진행 중·대기 중인 변형을 전부 취소한다. */
+export async function cancelAllVariationsAction(): Promise<ActionResult> {
+  const { cancelAllVariations } = await import('@/lib/services/variation-queue')
+  const r = cancelAllVariations()
+  return { ok: r.ok, message: r.message }
+}
+
+/** 변형 대기열 진행 상황. 화면이 돌고 있는 동안 1.5초마다 부른다. */
+export async function variationQueueProgress(): Promise<VariationProgress> {
+  const { variationProgress } = await import('@/lib/services/variation-queue')
+  return variationProgress()
 }
 
 /** 변형본을 지우고 원본으로 게시하게 만든다 (결과가 마음에 안 들 때). */
@@ -186,9 +191,11 @@ export async function discardVariation(assetId: number): Promise<ActionResult> {
 
 /**
  * 자산을 삭제한다 — 대장에서 지우고 원본(변형본 포함)은 media/trash 로 옮긴다.
- * 게시 예정(reserved)만 막는다.
+ * 변형이 돌고 있으면 먼저 끊는다. 삭제는 변형을 기다리지 않는다.
  */
 export async function deleteAsset(assetId: number): Promise<ActionResult> {
+  const { cancelVariation } = await import('@/lib/services/variation-queue')
+  cancelVariation(assetId)
   const { trashAsset } = await import('@/lib/services/media-manager')
   const r = await trashAsset(assetId)
   revalidatePath('/media')
