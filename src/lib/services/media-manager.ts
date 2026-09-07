@@ -506,6 +506,10 @@ export async function ensureVariation(
       prompt: settings.image_variation_prompt,
       outDir: GENERATED_DIR,
       signal: opts.signal,
+      // 결과 이름은 **원본** 기준으로 짓는다. 큰 원본은 prepped.path 가 `<이름>-fit.jpg` 라서,
+      // 입력 이름을 따르면 `<이름>-fit-gen.png` 가 되고 variationPath(`<이름>-gen.png`)가
+      // 영영 못 찾는다 — 실제로 한 장이 두 번 만들어지고도 '변형 만들기' 로 남아 있었다.
+      outBasename: path.basename(asset.path, path.extname(asset.path)),
     })
 
     // 임시로 만든 축소본은 지운다 (원본은 절대 건드리지 않는다)
