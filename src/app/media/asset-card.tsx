@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { useEffect, useState, useTransition } from 'react'
 // next/image 의 Image 와 이름이 겹쳐 별칭을 준다
 import {
+  AlertTriangle,
   Image as ImageIcon,
   Loader2,
   Mountain,
@@ -60,6 +61,10 @@ export type AssetView = {
   fullUrl: string | null
   /** 변형본 미리보기 URL (없으면 null) */
   variationUrl: string | null
+  /** 변형본 썸네일 (카드 안에서 원본 대신 보여 준다 — 실제로 올라가는 쪽이다) */
+  variationThumbUrl: string | null
+  /** 마지막 변형 실패 사유. 변형본이 없고 실패 기록이 있을 때만 값이 있다 */
+  variationError: string | null
   /** 변형을 재시도 한도까지 실패해 잡이 포기한 사진 — 원본으로 게시된다 */
   variationGaveUp: boolean
   usedByPostId: number | null
@@ -124,6 +129,8 @@ export function AssetCard({
       : result?.r ?? null
   const job = variation.job
   const hasJob = Boolean(job)
+  const canVary = asset.kind === 'image' && asset.status !== 'missing' && asset.status !== 'rejected'
+  const failed = !asset.variationUrl && Boolean(asset.variationError)
   // 작업이 끝나 버튼이 사라질 때 hover 상태를 지운다 — 남겨 두면 다음 작업의 버튼이
   // 마우스를 올리지도 않았는데 '취소' 로 뜬다
   useEffect(() => {
@@ -131,7 +138,16 @@ export function AssetCard({
   }, [hasJob])
 
   return (
-    <li className="flex flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border bg-card">
+    <li
+      className={`flex flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-card transition-[border-color,box-shadow,background-color] duration-[180ms] ${
+        job
+          ? // 변형 중인 카드는 한눈에 구분돼야 한다 — 테두리·링·배경을 같은 색으로 올린다
+            'border-primary bg-primary/5 shadow-[0_0_0_3px_color-mix(in_srgb,var(--c-primary)_28%,transparent)]'
+          : failed
+            ? 'border-destructive/50'
+            : 'border-border'
+      }`}
+    >
       <div className="relative aspect-square bg-muted">
         {asset.previewUrl ? (
           asset.kind === 'video' ? (
@@ -141,6 +157,39 @@ export function AssetCard({
               preload="metadata"
               className="h-full w-full object-cover"
             />
+          ) : asset.variationThumbUrl ? (
+            // 변형본이 있으면 **변형본** 을 크게 보여 준다 — 실제로 올라가는 사진이 이쪽이다.
+            // 원본은 구석에 작게 붙여 "무엇에서 나왔나" 를 잃지 않게 하고, 누르면 나란히 비교한다.
+            <>
+              <Image
+                src={asset.variationThumbUrl}
+                alt={`${asset.filename} 변형본`}
+                fill
+                sizes="(max-width: 640px) 50vw, 240px"
+                unoptimized
+                priority={priority}
+                className="object-cover"
+              />
+              <Image
+                src={asset.previewUrl}
+                alt={`${asset.filename} 원본`}
+                width={72}
+                height={72}
+                unoptimized
+                className="absolute right-1.5 bottom-9 h-[72px] w-[72px] rounded-[var(--radius-md)] border-2 border-card object-cover shadow-[var(--shadow-sm)]"
+              />
+              <button
+                type="button"
+                aria-label={`${asset.filename} 원본과 변형 비교`}
+                onClick={() => setCompare(true)}
+                className="group absolute inset-0 cursor-pointer"
+              >
+                <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-[color-mix(in_srgb,var(--status-published)_88%,black)] py-1.5 text-xs font-semibold text-white transition-[filter] group-hover:brightness-110">
+                  <Sparkles size={13} aria-hidden />
+                  변형 완료 — 눌러서 원본과 비교
+                </span>
+              </button>
+            </>
           ) : (
             <>
               <Image
@@ -171,15 +220,33 @@ export function AssetCard({
         )}
 
         {job ? (
-          <span className="absolute top-1.5 left-1.5">
-            <Badge tone="info" icon={Loader2}>
+          // 사진 위를 덮어 "지금 이 사진이 만들어지는 중" 을 멀리서도 알 수 있게 한다
+          <div
+            aria-live="polite"
+            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[color-mix(in_srgb,var(--c-primary)_55%,transparent)] text-white backdrop-blur-[1px]"
+          >
+            {job.state === 'running' ? (
+              <Loader2 size={30} className="animate-spin" aria-hidden />
+            ) : (
+              <Loader2 size={30} className="opacity-70" aria-hidden />
+            )}
+            <span className="tnum text-[15px] font-bold drop-shadow">
               {job.state === 'running' ? `변형 중 ${variation.elapsedSec}초` : `대기 ${job.position}번째`}
-            </Badge>
-          </span>
+            </span>
+            <span className="text-xs opacity-90">
+              {job.state === 'running' ? '보통 2분 걸립니다' : '앞 작업이 끝나면 시작합니다'}
+            </span>
+          </div>
         ) : asset.variationUrl ? (
           <span className="absolute top-1.5 left-1.5">
-            <Badge tone="info" icon={Sparkles}>
-              변형 있음
+            <Badge tone="success" icon={Sparkles}>
+              변형 완료
+            </Badge>
+          </span>
+        ) : failed ? (
+          <span className="absolute top-1.5 left-1.5">
+            <Badge tone="danger" icon={AlertTriangle}>
+              변형 실패
             </Badge>
           </span>
         ) : asset.variationGaveUp ? (
@@ -227,13 +294,17 @@ export function AssetCard({
           </p>
         ) : null}
 
-        {asset.note ? (
-          // 변형 실패는 게시를 막지 않는다 (원본으로 올라간다) → 빨강이 아니라 회색으로 둔다
-          <p
-            className={`text-xs ${asset.variationGaveUp ? 'text-muted-foreground' : 'text-destructive'}`}
-          >
-            {asset.note}
-          </p>
+        {failed ? (
+          <div className="rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/5 p-1.5 text-xs">
+            <p className="font-semibold text-destructive">변형 실패 — {asset.variationError}</p>
+            <p className="mt-0.5 text-muted-foreground">
+              {asset.variationGaveUp
+                ? '자동 변형은 더 시도하지 않고 원본으로 게시됩니다. 아래에서 직접 다시 시도할 수 있습니다.'
+                : '게시는 막히지 않습니다 — 변형본이 없으면 원본이 올라갑니다.'}
+            </p>
+          </div>
+        ) : asset.note ? (
+          <p className="text-xs text-destructive">{asset.note}</p>
         ) : null}
 
         {shown ? (
@@ -295,13 +366,13 @@ export function AssetCard({
             </Button>
           ) : null}
 
-          {asset.kind === 'image' && asset.status !== 'missing' && asset.status !== 'rejected' ? (
+          {canVary ? (
             job ? (
               // 진행 중·대기 중. 마우스를 올리면(또는 포커스하면) '취소' 로 바뀐다.
               // Button 의 loading 을 쓰지 않는다 — disabled 가 되면 hover 도 click 도 못 받는다.
               <Button
                 size="sm"
-                variant={hoverCancel ? 'destructive' : 'secondary'}
+                variant={hoverCancel ? 'destructive' : 'primary'}
                 icon={hoverCancel ? X : undefined}
                 disabled={varPending}
                 className="tnum"
@@ -334,27 +405,25 @@ export function AssetCard({
                 )}
               </Button>
             ) : asset.variationUrl ? (
-              <>
-                <Button size="sm" onClick={() => setCompare(true)}>
-                  원본과 비교
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={Undo2}
-                  loading={pending}
-                  onClick={() => run(() => discardVariation(asset.id))}
-                >
-                  변형 취소
-                </Button>
-              </>
+              // 비교는 사진 자체(초록 띠)로 연다 — 여기엔 되돌리기만 남긴다
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={Undo2}
+                loading={pending}
+                title="변형본을 지우고 원본으로 게시합니다"
+                onClick={() => run(() => discardVariation(asset.id))}
+              >
+                변형 취소
+              </Button>
             ) : (
               <Button
                 size="sm"
-                icon={Sparkles}
+                icon={failed ? AlertTriangle : Sparkles}
                 loading={varPending}
+                className={failed ? 'border-destructive/50 text-destructive' : ''}
                 title={
-                  (asset.variationGaveUp ? '자동 변형을 포기한 사진입니다. ' : '') +
+                  (failed ? `직전 시도가 실패했습니다: ${asset.variationError}. ` : '') +
                   '대기열에 넣습니다. 동시에 5장까지 돌고, 1장에 약 2분·약 $0.26 이 듭니다'
                 }
                 onClick={() =>
@@ -365,7 +434,7 @@ export function AssetCard({
                   }, startVariation)
                 }
               >
-                {asset.variationGaveUp ? '다시 변형' : '변형 만들기'}
+                {failed ? '변형 실패 · 다시 시도' : '변형 만들기'}
               </Button>
             )
           ) : null}

@@ -42,14 +42,24 @@ const VIEWS = {
 
 type ViewKey = keyof typeof VIEWS
 
+/** 변형본 유무 필터. 어느 화면에서든 겹쳐 쓸 수 있다 (인물 없음 + 변형 없음 등). */
+const VARS = {
+  done: '변형 완료',
+  none: '변형 없음',
+  failed: '변형 실패',
+} as const
+
+type VarKey = keyof typeof VARS
+
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string }>
 }) {
   const params = await searchParams
   const view: ViewKey = params.view && params.view in VIEWS ? (params.view as ViewKey) : 'all'
   const cat = params.cat && (isCategoryKey(params.cat) || params.cat === 'none') ? params.cat : null
+  const varFilter: VarKey | null = params.var && params.var in VARS ? (params.var as VarKey) : null
 
   const assets = listAssets()
   const settings = getSettings()
@@ -63,6 +73,9 @@ export default async function MediaPage({
         .then(() => true)
         .catch(() => false)
       const gen = a.kind === 'image' ? await variationPath(a.path) : null
+      // 변형 실패는 note 에 '변형 실패: …' 로 남는다 (media-manager.countVariationFailure).
+      // 변형본이 생기면 note 가 지워지므로, 실패 표시는 변형본이 없을 때만 뜬다.
+      const failNote = !gen && a.note?.startsWith('변형 실패') ? a.note : null
       return {
         id: a.id,
         filename: a.filename,
@@ -80,8 +93,9 @@ export default async function MediaPage({
         previewUrl: exists ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined) : null,
         fullUrl: exists ? mediaPreviewUrl(a.path) : null,
         variationUrl: gen ? mediaPreviewUrl(gen, 900) : null,
+        variationThumbUrl: gen ? mediaPreviewUrl(gen, 480) : null,
+        variationError: failNote ? failNote.replace(/^변형 실패:\s*/, '') : null,
         // 변형을 한도까지 실패한 사진 — 잡이 더 이상 집지 않으므로 원본으로 게시된다.
-        // 오류가 아니라 "이 사진은 원본으로 간다" 는 상태라서 note 와 색을 구분해야 한다.
         variationGaveUp:
           a.kind === 'image' && !gen && a.variation_attempts >= MAX_VARIATION_ATTEMPTS,
         usedByPostId: a.used_by_post_id,
@@ -124,6 +138,28 @@ export default async function MediaPage({
   let shown = byView[view]
   if (view === 'scene' && cat) {
     shown = cat === 'none' ? shown.filter((v) => !v.categoryLabel) : shown.filter((v) => v.category === cat)
+  }
+
+  // 변형 필터 — 현재 화면(인물·카테고리 필터 적용 뒤)의 사진 중에서 센다
+  const varOf = (v: AssetView): VarKey | null =>
+    v.kind !== 'image' ? null : v.variationUrl ? 'done' : v.variationError ? 'failed' : 'none'
+  const varCounts: Record<VarKey, number> = { done: 0, none: 0, failed: 0 }
+  for (const v of shown) {
+    const k = varOf(v)
+    if (k) varCounts[k]++
+  }
+  const beforeVar = shown.length
+  if (varFilter) shown = shown.filter((v) => varOf(v) === varFilter)
+
+  // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
+  const href = (patch: { var?: VarKey | null }) => {
+    const q = new URLSearchParams()
+    if (view !== 'all') q.set('view', view)
+    if (view === 'scene' && cat) q.set('cat', cat)
+    const nextVar = patch.var === undefined ? varFilter : patch.var
+    if (nextVar) q.set('var', nextVar)
+    const qs = q.toString()
+    return qs ? `/media?${qs}` : '/media'
   }
 
   return (
@@ -236,7 +272,7 @@ export default async function MediaPage({
           {view === 'scene' && sceneViews.length > 0 ? (
             <nav aria-label="카테고리" className="mb-2 flex flex-wrap gap-1">
               <FilterPill
-                href="/media?view=scene"
+                href={`/media?view=scene${varFilter ? `&var=${varFilter}` : ''}`}
                 label="전체"
                 count={sceneViews.length}
                 active={!cat}
@@ -247,7 +283,7 @@ export default async function MediaPage({
                 return (
                   <FilterPill
                     key={key}
-                    href={`/media?view=scene&cat=${key}`}
+                    href={`/media?view=scene&cat=${key}${varFilter ? `&var=${varFilter}` : ''}`}
                     label={label}
                     count={n}
                     active={cat === key}
@@ -256,11 +292,41 @@ export default async function MediaPage({
               })}
               {uncategorizedScene > 0 ? (
                 <FilterPill
-                  href="/media?view=scene&cat=none"
+                  href={`/media?view=scene&cat=none${varFilter ? `&var=${varFilter}` : ''}`}
                   label="카테고리 없음"
                   count={uncategorizedScene}
                   active={cat === 'none'}
                   tone="warn"
+                />
+              ) : null}
+            </nav>
+          ) : null}
+
+          {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
+          {beforeVar > 0 && varCounts.done + varCounts.none + varCounts.failed > 0 ? (
+            <nav aria-label="변형 상태" className="mb-2 flex flex-wrap items-center gap-1">
+              <span className="mr-1 text-xs text-muted-foreground">변형</span>
+              <FilterPill href={href({ var: null })} label="전체" count={beforeVar} active={!varFilter} />
+              <FilterPill
+                href={href({ var: 'done' })}
+                label={VARS.done}
+                count={varCounts.done}
+                active={varFilter === 'done'}
+                tone="success"
+              />
+              <FilterPill
+                href={href({ var: 'none' })}
+                label={VARS.none}
+                count={varCounts.none}
+                active={varFilter === 'none'}
+              />
+              {varCounts.failed > 0 || varFilter === 'failed' ? (
+                <FilterPill
+                  href={href({ var: 'failed' })}
+                  label={VARS.failed}
+                  count={varCounts.failed}
+                  active={varFilter === 'failed'}
+                  tone="danger"
                 />
               ) : null}
             </nav>
@@ -277,7 +343,13 @@ export default async function MediaPage({
           {shown.length === 0 ? (
             <EmptyState
               icon={Images}
-              title={view === 'all' ? '등록된 미디어가 없습니다' : `${VIEWS[view]} 사진이 없습니다`}
+              title={
+                varFilter
+                  ? `${VARS[varFilter]} 사진이 없습니다`
+                  : view === 'all'
+                    ? '등록된 미디어가 없습니다'
+                    : `${VIEWS[view]} 사진이 없습니다`
+              }
               description={
                 view === 'blocked'
                   ? '검사에서 걸러진 사진이 없습니다.'
@@ -313,18 +385,20 @@ function FilterPill({
   label: string
   count: number
   active: boolean
-  tone?: 'default' | 'warn'
+  tone?: 'default' | 'warn' | 'success' | 'danger'
 }) {
+  const idle = {
+    default: 'border-border text-muted-foreground hover:bg-muted',
+    warn: 'border-[color-mix(in_srgb,var(--status-pending)_40%,transparent)] text-[var(--status-pending)] hover:bg-muted',
+    success: 'border-[color-mix(in_srgb,var(--status-published)_40%,transparent)] text-[var(--status-published)] hover:bg-muted',
+    danger: 'border-destructive/40 text-destructive hover:bg-muted',
+  }[tone]
   return (
     <Link
       href={href}
       aria-current={active ? 'page' : undefined}
       className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
-        active
-          ? 'border-foreground bg-foreground text-background'
-          : tone === 'warn'
-            ? 'border-[color-mix(in_srgb,var(--status-pending)_40%,transparent)] text-[var(--status-pending)] hover:bg-muted'
-            : 'border-border text-muted-foreground hover:bg-muted'
+        active ? 'border-foreground bg-foreground text-background' : idle
       }`}
     >
       {label} {count}
