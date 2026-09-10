@@ -181,6 +181,7 @@ export function AssetCard({
               <button
                 type="button"
                 aria-label={`${asset.filename} 원본과 변형 비교`}
+                title={asset.filename}
                 onClick={() => setCompare(true)}
                 className="group absolute inset-0 cursor-pointer"
               >
@@ -206,7 +207,7 @@ export function AssetCard({
                 <button
                   type="button"
                   aria-label={`${asset.filename} 크게 보기`}
-                  title="누르면 크게 봅니다"
+                  title={`${asset.filename} — 누르면 크게 봅니다`}
                   onClick={() => setZoomed(true)}
                   className="absolute inset-0 cursor-zoom-in"
                 />
@@ -259,9 +260,8 @@ export function AssetCard({
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2">
-        <p className="truncate font-mono text-xs" title={asset.filename}>
-          {asset.filename}
-        </p>
+        {/* 파일명·용량·등록 시각은 카드에서 뺐다 — 훑어보는 화면에서 읽히지 않는 글자다.
+            파일명은 크게 보기(오버레이 제목)와 이미지 title 로 남는다. */}
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={status.tone}>{status.label}</Badge>
           {screen ? <Badge tone={screen.tone}>{screen.label}</Badge> : null}
@@ -276,20 +276,16 @@ export function AssetCard({
           ) : (
             <Badge tone="warn">미분류</Badge>
           )}
-          <Badge tone={asset.kind === 'video' ? 'info' : 'neutral'}>
-            {asset.kind === 'video' ? '비디오' : '사진'}
-          </Badge>
-          <span className="tnum text-xs text-muted-foreground">{asset.size}</span>
+          {asset.kind === 'video' ? <Badge tone="info">비디오</Badge> : null}
         </div>
-        <p className="text-xs text-muted-foreground">
-          {asset.when}
-          {asset.usedByPostId ? ` · 게시물 #${asset.usedByPostId}` : ''}
-        </p>
+        {asset.usedByPostId ? (
+          <p className="text-xs text-muted-foreground">게시물 #{asset.usedByPostId}</p>
+        ) : null}
 
-        {asset.screenReason && asset.screen !== 'skipped' ? (
-          <p className={`text-xs ${asset.screen === 'blocked' ? 'text-destructive' : 'text-muted-foreground'}`}>
-            {asset.screen === 'blocked' ? '격리: ' : '검사: '}
-            {asset.screenReason}
+        {/* 검사 사유는 격리됐을 때만 — 그때는 "왜 막혔나" 가 삭제/되돌리기의 근거다 */}
+        {asset.screen === 'blocked' && asset.screenReason ? (
+          <p className="text-xs text-destructive">
+            격리: {asset.screenReason}
             {asset.screenFlags.length ? ` (${asset.screenFlags.join(', ')})` : ''}
           </p>
         ) : null}
