@@ -53,7 +53,7 @@ export function ScoutButtons({
               : !approved
                 ? '앱 심사 승인 후에 동작합니다'
                 : !hasKeywords
-                  ? '설정에서 키워드를 먼저 등록하세요'
+                  ? '아래에서 키워드를 먼저 등록하세요'
                   : '지금 키워드로 후보를 발굴합니다'
           }
           onClick={() => startScout(async () => setResult(await scoutNow()))}

@@ -212,22 +212,6 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
           />
         </Field>
 
-        <hr className="border-border" />
-
-        <Field
-          label="키워드"
-          htmlFor="keywords"
-          hint="줄바꿈 또는 콤마로 구분. 앱 심사 승인 후 키워드 소통 기능에서 사용됩니다."
-        >
-          <Textarea
-            id="keywords"
-            name="keywords"
-            rows={3}
-            defaultValue={(settings.keywords ?? []).join('\n')}
-            className="font-mono text-xs"
-          />
-        </Field>
-
         {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
 
         <div>

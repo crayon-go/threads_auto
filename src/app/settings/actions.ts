@@ -23,7 +23,6 @@ const scheduleSchema = z
     image_variation_prompt: z.string().trim().max(4000),
     media_screen_enabled: z.boolean(),
     media_screen_extra_rules: z.string().trim().max(2000),
-    keywords: z.array(z.string().trim().min(1).max(50)).max(20),
   })
   .refine((v) => v.posts_per_day_min <= v.posts_per_day_max, {
     message: '하루 게시 개수의 최소값이 최대값보다 큽니다.',
@@ -36,11 +35,6 @@ export async function saveSchedule(
   _prev: ActionResult | null,
   formData: FormData,
 ): Promise<ActionResult> {
-  const keywords = String(formData.get('keywords') ?? '')
-    .split(/[\n,]/)
-    .map((k) => k.trim())
-    .filter(Boolean)
-
   const parsed = scheduleSchema.safeParse({
     posts_per_day_min: formData.get('posts_per_day_min'),
     posts_per_day_max: formData.get('posts_per_day_max'),
@@ -55,7 +49,6 @@ export async function saveSchedule(
     image_variation_prompt: formData.get('image_variation_prompt') ?? '',
     media_screen_enabled: formData.get('media_screen_enabled') === 'on',
     media_screen_extra_rules: formData.get('media_screen_extra_rules') ?? '',
-    keywords,
   })
 
   if (!parsed.success) {

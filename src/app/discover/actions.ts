@@ -8,9 +8,11 @@
  * (keyword-scout 의 detectApproval). 그래서 '심사 상태 확인' 버튼이 이 화면의 출발점이다.
  */
 import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import { logInfo } from '@/lib/activity-log'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
-import { getSettings, hasToken } from '@/lib/settings'
+import { getSettings, hasToken, setSettings } from '@/lib/settings'
 
 export type ActionResult = { ok: boolean; message: string }
 
@@ -18,6 +20,23 @@ function revalidateAll() {
   revalidatePath('/discover')
   revalidatePath('/queue')
   revalidatePath('/')
+}
+
+const keywordsSchema = z
+  .array(z.string().trim().min(1, '빈 키워드는 넣을 수 없습니다.').max(50, '키워드는 50자 이하로 입력하세요.'))
+  .max(20, '키워드는 20개까지 등록할 수 있습니다.')
+
+/** 발굴 키워드를 저장한다. 칩을 넣고 뺄 때마다 바로 불린다. */
+export async function saveKeywords(keywords: string[]): Promise<ActionResult> {
+  const parsed = keywordsSchema.safeParse(keywords)
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? '키워드를 확인하세요.' }
+  }
+  const unique = [...new Set(parsed.data)]
+  setSettings({ keywords: unique })
+  logInfo('settings', `발굴 키워드 ${unique.length}개 저장`, { keywords: unique })
+  revalidatePath('/discover')
+  return { ok: true, message: `키워드 ${unique.length}개를 저장했습니다.` }
 }
 
 /**
@@ -44,7 +63,7 @@ export async function scoutNow(): Promise<ActionResult> {
     return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }
   }
   if (getSettings().keywords.length === 0) {
-    return { ok: false, message: '설정에서 키워드를 먼저 등록하세요.' }
+    return { ok: false, message: '위에서 키워드를 먼저 등록하세요.' }
   }
 
   const { scoutKeywords } = await import('@/lib/services/keyword-scout')
