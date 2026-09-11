@@ -66,13 +66,24 @@ export function MediaStrip({
         </div>
       ) : null}
 
-      {/* 승인 전에 "이 사진이 손을 탄 건가" 를 열어 보지 않고도 알 수 있어야 한다 */}
+      {/* 사진은 변형본만 올라간다. 변형본이 없는 사진이 하나라도 있으면 게시가 미뤄진다는
+          것을 승인 전에 알려야 한다 — "승인했는데 왜 안 올라가지" 를 막는다 */}
       {size === 'md' ? (
-        <p className="mt-1 text-[13px] text-muted-foreground">
-          {items.some((m) => m.isVariation)
-            ? '변형본이 올라갑니다 — 누르면 수정 전·후를 나란히 볼 수 있습니다.'
-            : '원본 그대로 올라갑니다 (변형 없음).'}
-        </p>
+        (() => {
+          const images = items.filter((m) => m.kind === 'image')
+          const missing = images.filter((m) => !m.isVariation).length
+          if (images.length === 0) return null
+          return missing === 0 ? (
+            <p className="mt-1 text-[13px] text-muted-foreground">
+              변형본이 올라갑니다 — 누르면 수정 전·후를 나란히 볼 수 있습니다.
+            </p>
+          ) : (
+            <p className="mt-1 text-[13px] font-medium text-[var(--status-pending)]">
+              변형본이 없는 사진 {missing}장 — 원본은 올리지 않으므로 변형이 끝날 때까지 게시가
+              미뤄집니다. 변형은 자동으로 만들어지고, 끝나면 이 표시가 바뀝니다.
+            </p>
+          )
+        })()
       ) : null}
 
       {openAt !== null ? (

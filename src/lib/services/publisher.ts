@@ -24,9 +24,10 @@ import {
 import { hostMediaRows } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
+import fs from 'node:fs/promises'
 import { markUsed, releaseAssets } from '@/lib/services/media-manager'
 import { blockedAttachmentReason } from '@/lib/services/media-screener'
-import { getPost, getPostMedia, type PostRow } from '@/lib/services/queue'
+import { getPost, getPostMedia, type PostMediaRow, type PostRow } from '@/lib/services/queue'
 import { TEXT_LIMIT, validateTopicTag } from '@/lib/status'
 import { SQL_NOW } from '@/lib/time'
 
@@ -117,6 +118,53 @@ export function validateForPublish(post: PostRow, mediaCount: number): string | 
     return '답글/이어쓰기 대상 게시물 ID가 없습니다.'
   }
   return null
+}
+
+/* ── 변형본 게이트 ─────────────────────────────────────────── */
+
+/** 변형본이 없는(또는 파일이 사라진) 사진 첨부. 비디오는 변형 대상이 아니라 세지 않는다. */
+async function imagesWithoutVariation(media: PostMediaRow[]): Promise<PostMediaRow[]> {
+  const out: PostMediaRow[] = []
+  for (const row of media) {
+    if (row.kind !== 'image') continue
+    const exists = row.generated_path
+      ? await fs
+          .access(row.generated_path)
+          .then(() => true)
+          .catch(() => false)
+      : false
+    if (!exists) out.push(row)
+  }
+  return out
+}
+
+/**
+ * 변형본이 없는 사진의 변형을 대기열에 넣고, 사람이 읽을 사유를 돌려준다.
+ * 2분마다 다시 불리므로 **새로 넣은 것이 있을 때만** 로그를 남긴다.
+ */
+async function holdForVariation(postId: number, rows: PostMediaRow[]): Promise<string> {
+  const { enqueueVariation, isVariationQueued } = await import('@/lib/services/variation-queue')
+  const db = getDb()
+  let queued = 0
+  let unknown = 0
+  for (const row of rows) {
+    const asset = db.prepare('SELECT id FROM media_assets WHERE path=?').get(row.local_path) as
+      | { id: number }
+      | undefined
+    if (!asset) {
+      unknown++
+      continue
+    }
+    if (isVariationQueued(asset.id)) continue
+    if (enqueueVariation(asset.id).ok) queued++
+  }
+  if (queued > 0) {
+    logInfo('publisher', `변형본 없는 사진 ${queued}장을 변형 대기열에 넣고 게시를 미룹니다`, { postId })
+  }
+  const hint = unknown
+    ? ' 일부 사진은 미디어 대장에 없어 변형을 만들 수 없습니다 — 첨부를 바꾸세요.'
+    : ' 변형이 끝나면 자동으로 올라갑니다. (설정에서 이미지 변형이 꺼져 있으면 만들어지지 않습니다.)'
+  return `변형본이 없는 사진 ${rows.length}장 — 원본은 올리지 않습니다.${hint}`
 }
 
 /* ── 쿼터 ─────────────────────────────────────────────────── */
@@ -282,6 +330,15 @@ export async function publishPost(postId: number): Promise<PublishOutcome> {
       .run(invalid, postId)
     logError('publisher', `게시 전 검증 실패: ${invalid}`, { postId })
     return { ok: false, error: invalid, retryable: false }
+  }
+
+  // 사진은 변형본만 올린다. 원본은 어떤 경우에도 올라가지 않는다 — 운영 규칙이다.
+  // 변형본이 없으면 실패로 확정하지 않고(attempt 를 쓰지 않고) 변형을 대기열에 넣은 뒤
+  // 다음 주기를 기다린다. 변형이 끝나면 variation-queue 가 generated_path 를 채운다.
+  const unvaried = await imagesWithoutVariation(media)
+  if (unvaried.length > 0) {
+    const msg = await holdForVariation(postId, unvaried)
+    return { ok: false, error: msg, retryable: true }
   }
 
   // self_thread 도 reply_to_id 로 만들어지므로 Meta 는 답글 쿼터(1,000)로 센다.

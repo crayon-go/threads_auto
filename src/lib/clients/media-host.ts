@@ -173,7 +173,8 @@ export async function hostMediaRows(
 
   try {
     for (const row of rows) {
-      // 변형 결과가 있으면 그것을 올린다. 없으면(필터 차단 등) 원본으로 폴백한다.
+      // 사진은 publisher 가 변형본을 보장한 뒤에만 여기 온다 (원본은 올리지 않는 규칙).
+      // 폴백은 비디오와 옛 데이터를 위한 것이다.
       const source = row.generated_path || row.local_path
       const h = await getPublicUrl(source, `post-${postId}`)
       hosted.push(h)
