@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
 CREATE INDEX IF NOT EXISTS idx_incoming_status ON incoming_replies(status);
 CREATE INDEX IF NOT EXISTS idx_incoming_root   ON incoming_replies(root_post_id);
 
--- 키워드 검색으로 발굴한 남의 게시물 (앱 심사 승인 후에만 채워진다)
+-- [사용 안 함] 키워드 소통 기능의 흔적. 기능은 2026-09 에 제거했다 (앱 심사에 비즈니스 인증이
+-- 필요해 개인 계정으로는 받을 수 없었다). 마이그레이션 1 이 이 표를 UPDATE 하므로 정의는 남긴다.
 CREATE TABLE IF NOT EXISTS keyword_candidates (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
   keyword          TEXT NOT NULL,

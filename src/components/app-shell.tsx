@@ -12,7 +12,6 @@ import {
   Menu,
   MessageCircle,
   ScrollText,
-  Search,
   Settings,
   UserRound,
   Wand2,
@@ -41,7 +40,6 @@ const NAV: NavItem[] = [
   { href: '/queue', label: '승인 큐', icon: Inbox },
   { href: '/posts', label: '게시물', icon: FileText },
   { href: '/replies', label: '답글 관리', icon: MessageCircle },
-  { href: '/discover', label: '키워드 소통', icon: Search },
   {
     href: '/media',
     label: '미디어',

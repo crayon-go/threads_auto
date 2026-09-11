@@ -25,7 +25,6 @@ import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
 import { createDraft } from '@/lib/services/composer'
 import { generateNewPost } from '@/lib/services/content-generator'
-import { scoutKeywords } from '@/lib/services/keyword-scout'
 import { scanInbox } from '@/lib/services/media-manager'
 import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
@@ -522,25 +521,6 @@ export async function checkReplies(): Promise<void> {
   if (ok > 0) logInfo('scheduler', `답글 초안 ${ok}건을 만들었습니다`)
 }
 
-/* ── 8. keyword-scout ─────────────────────────────────────── */
-
-/**
- * 키워드로 남의 글을 발굴한다 (하루 2회).
- *
- * 앱 심사 미승인 상태에서는 검색이 내 글만 돌려주므로 `scoutKeywords` 가 스스로
- * 감지해 skip 한다. 그 감지 호출이 App Review 제출 요건("각 권한으로 최소 1회 성공
- * 호출")도 함께 채우므로, 미승인이어도 이 잡을 계속 돌리는 편이 낫다.
- */
-export async function scoutNow(): Promise<void> {
-  if (!hasToken() && !isMockMode()) return
-  if (isApiBlocked()) return
-  const r = await scoutKeywords()
-  if (r.skipped) {
-    // 매일 두 번 같은 경고를 남기면 로그가 이걸로 덮인다 — info 로 조용히 남긴다
-    logInfo('scheduler', `키워드 발굴을 건너뜁니다: ${r.reason}`)
-  }
-}
-
 /* ── 9. metrics-collector ─────────────────────────────────── */
 
 /**
@@ -624,14 +604,6 @@ export const JOBS: JobDef[] = [
     every: '설정 주기마다 (기본 60분)',
     description: '내 글에 달린 답글을 수집하고 되질문형 답글 초안을 만든다',
     run: checkReplies,
-  },
-  {
-    name: 'keyword-scout',
-    label: '키워드 발굴',
-    cron: '20 10,20 * * *',
-    every: '매일 10:20, 20:20',
-    description: '키워드로 남의 글을 찾아 댓글 초안을 만든다 (앱 심사 승인 시 동작)',
-    run: scoutNow,
   },
   {
     name: 'metrics-collector',

@@ -15,8 +15,6 @@ export type Settings = {
   question_post_ratio: number
   /** 미디어를 붙일 확률 (0~1). inbox 에 사진이 없으면 자동으로 텍스트 전용이 된다 */
   media_post_ratio: number
-  keywords: string[]
-  keyword_search_approved: boolean
   image_variation_prompt: string
   image_variation_enabled: boolean
   /**
@@ -93,8 +91,6 @@ export const DEFAULT_SETTINGS: Settings = {
   question_post_ratio: 0.4, // 계정 활성화 단계에서는 답글을 부르는 질문글 비중을 높게 잡는다
   media_post_ratio: 0.6, // 사진이 있는 글이 노출에 유리하다. inbox 가 비면 자동으로 텍스트만
 
-  keywords: [],
-  keyword_search_approved: false, // keyword-scout 이 실제 응답을 보고 자동 갱신
   image_variation_prompt:
     '이 사진의 인물, 구도, 배경을 그대로 유지하면서 색감과 빛만 자연스럽게 다듬어 주세요. ' +
     '인물의 얼굴, 체형, 옷차림은 절대 바꾸지 마세요. 텍스트나 워터마크를 넣지 마세요.',
