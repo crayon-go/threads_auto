@@ -571,33 +571,50 @@ function countVariationFailure(asset: MediaAssetRow, attempts: number, reason: s
 /* ── 게시물 배정 ──────────────────────────────────────────── */
 
 /**
- * 게시할 미디어를 고른다. 검사를 통과한 것 중 오래된 것부터 — 넣은 순서대로 소비된다.
- * `reserved` 로 표시해 다른 게시물이 같은 사진을 집지 않게 한다.
+ * 게시할 미디어를 고른다. 검사를 통과한 것 중 **변형본이 이미 있는 사진을 먼저**, 그다음
+ * 오래된 것부터. `reserved` 로 표시해 다른 게시물이 같은 사진을 집지 않게 한다.
+ *
+ * 변형본을 먼저 보는 이유: 변형은 1장에 2분·$0.26 이라 미리 만들어 둔 것이 몇 장뿐이다.
+ * 그걸 두고 오래된 순서로만 집으면 변형 없는 사진 3장이 붙고, 만들어 둔 변형본은 계속
+ * 놀았다 — 실제로 그렇게 됐다. 변형본 유무는 파일 존재라 DB 로는 못 걸러서 후보를
+ * 넉넉히 읽어 파일을 확인한 뒤 순서를 정하고, 그 순서로 조건부 UPDATE 를 건다.
  *
  * 검사 상태를 SELECT 와 UPDATE **양쪽** 에 넣는다: 검사 잡과 배정이 같은 순간에 돌 때
  * 방금 격리된 사진을 집어가지 않도록 조건부 UPDATE 로 한 번 더 막는다.
  */
-export function reserveAssets(
+export async function reserveAssets(
   postId: number,
   count: number,
   kind: MediaKind,
-): MediaAssetRow[] {
+): Promise<MediaAssetRow[]> {
   const db = getDb()
-  return db.transaction(() => {
-    const rows = db
-      .prepare(
-        `SELECT * FROM media_assets
-          WHERE status='inbox' AND ${USABLE_SCREEN_SQL} AND kind=?
-          ORDER BY id LIMIT ?`,
-      )
-      .all(kind, count) as MediaAssetRow[]
+  // 후보를 자르지 않는다 — 변형본이 있는 사진은 최근에 넣은 것일 확률이 높아, 오래된 순으로
+  // 몇십 장만 보면 놓친다 (실제로 60장 제한에 걸려 변형본 4장이 전부 밖에 있었다).
+  // fs.access 수백 번은 수십 ms 다.
+  const candidates = db
+    .prepare(
+      `SELECT * FROM media_assets
+        WHERE status='inbox' AND ${USABLE_SCREEN_SQL} AND kind=?
+        ORDER BY id`,
+    )
+    .all(kind) as MediaAssetRow[]
 
+  let ordered = candidates
+  if (kind === 'image' && candidates.length > count) {
+    const withGen = await Promise.all(candidates.map((a) => variationPath(a.path)))
+    const ready = candidates.filter((_, i) => withGen[i])
+    const rest = candidates.filter((_, i) => !withGen[i])
+    ordered = [...ready, ...rest]
+  }
+
+  return db.transaction(() => {
     const stmt = db.prepare(
       `UPDATE media_assets SET status='reserved', used_by_post_id=?
         WHERE id=? AND status='inbox' AND ${USABLE_SCREEN_SQL}`,
     )
     const claimed: MediaAssetRow[] = []
-    for (const row of rows) {
+    for (const row of ordered) {
+      if (claimed.length >= count) break
       if (stmt.run(postId, row.id).changes === 1) claimed.push(row)
     }
     return claimed

@@ -234,6 +234,7 @@ async function runJob(job: Job) {
       logInfo('media', `변형이 끝났지만 사진이 이미 지워져 결과를 버립니다: ${job.filename}`)
       return
     }
+    if (r.status === 'created') attachToPendingPosts(asset.path, r.path)
     remember({ assetId: job.assetId, ...describe(r, job.filename) })
   } catch (e) {
     logError('media', `변형 작업 예외: ${job.filename}`, { error: e })
@@ -241,6 +242,28 @@ async function runJob(job: Job) {
   } finally {
     s.jobs.delete(job.assetId)
     pump()
+  }
+}
+
+/**
+ * 이 사진이 **아직 올라가지 않은** 글에 원본으로 붙어 있으면 변형본으로 바꿔 준다.
+ *
+ * attachToPost 는 붙이는 시점의 변형본만 본다. 글 생성 직후에 변형을 넣으면 승인 전에
+ * 만들어지는데, 그때 post_media 를 고쳐 주지 않으면 승인 큐에 "원본 그대로 올라갑니다" 가
+ * 그대로 남고 실제로도 원본이 올라간다. 게시된 글은 기록이라 건드리지 않는다.
+ */
+function attachToPendingPosts(originalPath: string, generatedPath: string): void {
+  const res = getDb()
+    .prepare(
+      `UPDATE post_media SET generated_path=?
+        WHERE local_path=? AND generated_path IS NULL
+          AND post_id IN (SELECT id FROM posts WHERE status IN ('draft','pending','approved','failed'))`,
+    )
+    .run(generatedPath, originalPath)
+  if (res.changes > 0) {
+    logInfo('media', `대기 중인 글 ${res.changes}건의 첨부를 변형본으로 바꿨습니다`, {
+      file: originalPath.split('/').pop(),
+    })
   }
 }
 

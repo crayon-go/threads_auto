@@ -724,8 +724,8 @@ export async function generateNewPost(
   let assets: MediaAssetRow[] = []
   try {
     // 2) 미디어 예약
-    if (wantVideo) assets = reserveAssets(postId, 1, 'video')
-    else if (wantImages > 0) assets = reserveAssets(postId, wantImages, 'image')
+    if (wantVideo) assets = await reserveAssets(postId, 1, 'video')
+    else if (wantImages > 0) assets = await reserveAssets(postId, wantImages, 'image')
 
     if ((wantVideo || wantImages > 0) && assets.length === 0) {
       logInfo('generator', '쓸 수 있는 미디어가 없어 텍스트 전용으로 생성합니다', { postId })
@@ -752,6 +752,16 @@ export async function generateNewPost(
 
     if (assets.length > 0) {
       await attachToPost(postId, assets, gen.alt_texts)
+      // 변형본 없이 붙은 사진은 지금 대기열에 넣는다. 승인까지 보통 몇 분은 걸리니 그 사이에
+      // 만들어지면 post_media.generated_path 가 채워져(variation-queue) 변형본으로 올라간다.
+      // 이미 실패 한도를 넘긴 사진은 대기열이 건너뛴다 (force 아님).
+      const { enqueueVariation } = await import('@/lib/services/variation-queue')
+      let queued = 0
+      for (const a of assets) {
+        if (a.kind !== 'image' || (await variationPath(a.path))) continue
+        if (enqueueVariation(a.id).ok) queued++
+      }
+      if (queued > 0) logInfo('generator', `첨부 ${queued}장의 변형을 대기열에 넣었습니다`, { postId })
     }
 
     const settings = getSettings()
