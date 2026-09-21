@@ -10,9 +10,9 @@
 `AWS_BEARER_TOKEN_BEDROCK` 이 있으면 Bedrock 을 쓰고, 없고 `ANTHROPIC_API_KEY` 가 있으면
 그쪽으로 자동 전환된다 (`src/lib/env.ts` 의 `claudeBackend()`).
 
-## A. Bedrock (설정 완료됨)
+## A. Bedrock
 
-이미 Claude Code 를 Bedrock 으로 쓰고 있어서 `~/.zshrc` 의 값을 `.env.local` 에 복사해 뒀다.
+사용할 계정의 Bedrock 자격 증명을 `.env.local` 또는 승인된 실행 환경에 설정한다. 이 문서는 현재 머신의 설정 여부를 보장하지 않는다.
 
 ```
 AWS_BEARER_TOKEN_BEDROCK=<Bedrock API 키>
@@ -27,14 +27,12 @@ CLAUDE_FAST_MODEL=global.anthropic.claude-haiku-4-5-20251001-v1:0
 `CLAUDE_FAST_MODEL` 은 스팸 판별·점수 매기기처럼 값싼 판단에 쓴다 (Haiku). 비워 두면
 `CLAUDE_MODEL` 을 그대로 쓴다.
 
-> `~/.zshrc` 의 토큰을 새로 발급하면 `.env.local` 도 함께 갱신해야 한다.
-> 앱은 셸 환경변수가 아니라 `.env.local` 을 읽는다 (`npm start` 를 launchd 로 띄우면
-> 셸 프로필이 로드되지 않기 때문에 의도적으로 이렇게 뒀다).
+앱은 `process.env`를 읽고 Next.js가 `.env.local` 등 환경 파일을 로드한다. 이미 설정된 프로세스 환경값이 파일보다 우선할 수 있다. launchd는 셸 프로필을 로드하지 않으므로 터미널과 같은 값이라고 가정하지 않는다.
+토큰 변경은 별도 승인 후 실제 사용하는 설정 원본에 반영하고 재시작한다. [로컬 운영 절차](LOCAL_OPERATIONS.md)를 참고한다.
 
-## ⚠️ Bedrock 의 실측 제약 — 코드를 "고치지" 말 것
+## 과거 Bedrock 관측
 
-`ap-northeast-2` / `global.anthropic.claude-opus-5` 로 **실제 호출해 확인한** 내용이다.
-공식 문서의 지원 표에는 지원된다고 나오지만 실제로는 거부된다.
+아래는 `ap-northeast-2` / `global.anthropic.claude-opus-5`의 과거 관측 기록이다. 확인 날짜는 기록돼 있지 않다. 현재 모델·SDK의 가용성이나 기능 지원을 다시 검증한 결과가 아니며, 이 문서 정리에서는 유료 호출을 하지 않았다.
 
 | 기능 | Bedrock 결과 |
 |---|---|
@@ -71,10 +69,9 @@ CLAUDE_MODEL=claude-opus-5       # global. 접두사 없음
 CLAUDE_FAST_MODEL=claude-haiku-4-5
 ```
 
-이 경로는 위 표의 제약이 없어서 `output_config.format` 을 쓸 수 있지만, 코드는 두 경로
-모두에서 동작하도록 강제 tool_use 방식을 그대로 쓴다 (분기를 두 개 유지할 이유가 없다).
+코드는 두 경로 모두에서 강제 tool_use 방식을 사용한다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
 
 ## 확인
 
-설정 화면 **연동 상태**에서 `Claude (AWS Bedrock)` 이 초록으로 바뀌고 리전·모델 ID 가
-같이 표시된다. 값을 바꾼 뒤에는 서버를 재시작해야 반영된다.
+설정 화면의 연동 상태는 설정값 존재를 표시하며 인증·모델 가용성·출력 품질을 보장하지 않는다. 값을 바꾼 뒤에는 서버를 재시작해야 반영된다.
+유료 생성 확인은 별도 승인 후 소량으로 진행한다. `THREADS_MOCK=1`은 Claude 호출을 차단하는 샌드박스가 아니다.

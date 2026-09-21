@@ -37,8 +37,7 @@ export type ThreadsErrorInfo = {
 const BLOCKED_ACTIONS = [
   'developers.facebook.com 에 로그인해 "계정 확인이 필요합니다(Account confirmation needed)" 배너가 있는지 보고, 있으면 본인 확인을 끝내세요.',
   '앱 대시보드에서 위반 알림이나 "필요한 조치(Required actions)" 가 있는지 확인하세요.',
-  '비즈니스 인증이 "검토 중" 으로 멈춰 있는지 확인하세요.',
-  '확인 화면이 열리지 않으면 비즈니스 관리자에서 앱을 제거한 뒤 다시 추가해 보세요.',
+  '문제를 해결한 뒤 설정의 "계정 정보 새로고침"으로 연결을 다시 확인하세요.',
 ]
 
 /**
@@ -59,7 +58,7 @@ export function explainThreadsError(e: unknown): ThreadsErrorInfo {
     return {
       kind: 'blocked',
       summary:
-        'Meta 가 이 앱의 API 접근을 막았습니다. 토큰이나 설정 문제가 아니라 개발자 계정·앱 쪽 차단이라 대시보드에서는 풀 수 없습니다.',
+        'Meta가 API 접근을 거부했습니다. 반복 호출하지 말고 개발자 계정·앱의 알림과 필요한 조치를 확인하세요.',
       actions: BLOCKED_ACTIONS,
       raw,
       retryable: false,
@@ -79,8 +78,8 @@ export function explainThreadsError(e: unknown): ThreadsErrorInfo {
   if (e.isRateLimited) {
     return {
       kind: 'rate_limited',
-      summary: 'API 호출 한도를 넘었습니다. 다음 주기에 자동으로 다시 시도합니다.',
-      actions: ['한도는 24시간 이동 윈도우라 시간이 지나면 회복됩니다. 수동 수집을 연타하지 마세요.'],
+      summary: 'API 호출 제한으로 요청을 잠시 중단했습니다.',
+      actions: ['설정에 표시된 대기 시각 이후 다시 시도합니다. 스케줄러가 꺼져 있으면 자동 재개되지 않습니다.'],
       raw,
       retryable: true,
     }
@@ -90,7 +89,7 @@ export function explainThreadsError(e: unknown): ThreadsErrorInfo {
     return {
       kind: 'permission',
       summary: '이 기능에 필요한 권한이 아직 승인되지 않았습니다.',
-      actions: ['앱 심사가 필요한 기능입니다. 승인 전에는 사용할 수 없습니다.'],
+      actions: ['토큰의 권한과 앱 설정을 확인한 뒤 계정 정보를 새로고침하세요. 모든 권한 오류가 앱 심사 문제인 것은 아닙니다.'],
       raw,
       retryable: false,
     }
@@ -123,7 +122,7 @@ export function looksAccessBlocked(message: string): boolean {
 export const ACCESS_BLOCKED_INFO: ThreadsErrorInfo = {
   kind: 'blocked',
   summary:
-    'Meta 가 이 앱의 API 접근을 막았습니다. 토큰이나 설정 문제가 아니라 개발자 계정·앱 쪽 차단이라 대시보드에서는 풀 수 없습니다.',
+    'Meta가 API 접근을 거부했습니다. 반복 호출하지 말고 개발자 계정·앱의 알림과 필요한 조치를 확인하세요.',
   actions: BLOCKED_ACTIONS,
   raw: 'API access blocked.',
   retryable: false,

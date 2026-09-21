@@ -134,7 +134,7 @@ export default function AnalyticsPage() {
       <div className="flex flex-col gap-3">
         {!canCallApi ? (
           <Alert tone="warn" title="토큰이 없어 지표를 수집할 수 없습니다">
-            설정 화면에서 Threads 액세스 토큰을 등록하면 6시간마다 자동으로 스냅샷을 남깁니다.
+            설정에서 토큰을 등록하세요. 자동 수집은 스케줄러가 실행 중이고 API를 사용할 수 있을 때 6시간 주기로 시도합니다.
           </Alert>
         ) : null}
 
@@ -156,7 +156,7 @@ export default function AnalyticsPage() {
             value={num(latest?.likes)}
             sub={delta(latest?.likes ?? null, weekAgo?.likes ?? null)}
           />
-          <Stat label="링크 클릭" value={num(latest?.clicks)} sub="쿠팡파트너스 링크 성과 지표" />
+          <Stat label="링크 클릭" value={num(latest?.clicks)} sub="Threads API 제공 클릭 수 · 구매·수익과는 별개" />
         </section>
 
         {latest ? (
@@ -177,10 +177,8 @@ export default function AnalyticsPage() {
               title="차트를 그리기에 데이터가 부족합니다"
               description={
                 trend.length === 0
-                  ? '지표 수집 잡이 6시간마다 스냅샷을 남깁니다. 지금 보고 싶으면 "지금 수집"을 누르세요.'
-                  : `현재 스냅샷 ${trend.length}건. ${MIN_POINTS}건 이상 모이면 추이 차트를 표시합니다 (자동 수집만으로는 약 ${
-                      (MIN_POINTS - trend.length) * 6
-                    }시간 후).`
+                  ? '스케줄러 실행 중에는 6시간 주기로 수집을 시도합니다. 수동으로 확인하려면 "지금 수집"을 누르세요.'
+                  : `현재 스냅샷 ${trend.length}건. ${MIN_POINTS}건 이상 모이면 추이 차트를 표시합니다. 자동 수집에는 스케줄러 실행과 정상 API 연결이 필요합니다.`
               }
             />
           ) : (
@@ -206,7 +204,7 @@ export default function AnalyticsPage() {
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                선이 끊긴 구간은 수집이 실패한 시점입니다 (0이 아니라 값이 없다는 뜻입니다).
+                값이 없는 지표는 0으로 간주하지 않습니다. 수집 전체가 실패하면 스냅샷이 남지 않을 수 있으므로 마지막 수집 시각과 활동 로그도 확인하세요.
                 조회수는 좋아요·답글보다 값이 훨씬 커서 아래쪽 두 선이 낮게 눌려 보일 수 있습니다.
               </p>
             </div>
@@ -315,7 +313,7 @@ export default function AnalyticsPage() {
             <EmptyState
               icon={BarChart3}
               title="수집된 게시물 지표가 없습니다"
-              description="게시된 글이 있으면 6시간마다 조회수·좋아요·답글 수를 기록합니다."
+              description="스케줄러 실행 중 6시간 주기로 최근 30일 게시물 중 최대 40개의 지표 수집을 시도합니다. 수동으로는 '지금 수집'을 사용하세요."
             />
           ) : (
             <>
@@ -406,9 +404,8 @@ export default function AnalyticsPage() {
         {/* ── 링크 클릭 안내 ── */}
         {latest && latest.clicks === null ? (
           <Alert tone="info" icon={MousePointerClick} title="링크 클릭 데이터가 아직 없습니다">
-            링크 클릭수는 <code className="font-mono">link_attachment</code>로 링크를 붙인 글이 있을
-            때만 집계됩니다. 쿠팡파트너스 링크를 올리기 시작하면 이 지표가 수익화의 핵심 신호가
-            됩니다.
+            API가 클릭 수를 반환하지 않아 표시할 값이 없습니다. 클릭이 0회라는 뜻은 아니며,
+            이 지표만으로 특정 링크의 구매·수익을 확인할 수는 없습니다.
           </Alert>
         ) : null}
       </div>

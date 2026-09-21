@@ -46,6 +46,13 @@ CREATE TABLE IF NOT EXISTS posts (
   point                TEXT,              -- 모델이 스스로 요약한 "이 글의 한 줄". 승인 전에 사람이 보는 검증용
   generated_by         TEXT,              -- 'ai' | 'mock' | NULL(사람이 직접 씀)
   reject_reason        TEXT,              -- 거절할 때 사람이 적은 사유. 다음 생성 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다
+  content_revision     INTEGER NOT NULL DEFAULT 0,
+  generation_token     TEXT,
+  generation_started_at TEXT,
+  container_fingerprint TEXT,
+  publication_uncertain INTEGER NOT NULL DEFAULT 0,
+  content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
+  publish_checked_at   TEXT,              -- 대기열 순환 및 실제 게시 요청 시작 시각
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -59,7 +66,11 @@ CREATE TABLE IF NOT EXISTS post_media (
   post_id        INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   kind           TEXT NOT NULL CHECK (kind IN ('image','video')),
   local_path     TEXT NOT NULL,           -- media/inbox 원본
-  generated_path TEXT,                    -- gpt-image-2 변형 결과 (없으면 원본 게시)
+  generated_path TEXT,                    -- 선택된 변형본. 없는 사진은 게시하지 않는다
+  asset_id       INTEGER REFERENCES media_assets(id),
+  variant_id     INTEGER REFERENCES media_variants(id),
+  source_sha256  TEXT,
+  media_sha256   TEXT,
   r2_key         TEXT,
   r2_url         TEXT,                    -- presigned URL (만료됨, 로그·디버깅용)
   alt_text       TEXT,
@@ -119,7 +130,7 @@ CREATE TABLE IF NOT EXISTS media_assets (
   note         TEXT,               -- rejected 이유 등 사람에게 보여 줄 메모
   used_by_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
   -- gpt-image-2 변형 실패 횟수. 1장에 ~$0.26 이라 30분마다 도는 잡이 같은 사진을
-  -- 무한 재시도하면 하루 $12 이상이 새어 나간다. 한도를 넘으면 원본으로 게시한다.
+  -- 무한 재시도를 막는다. 한도에 도달하면 변형과 사진 게시를 보류한다.
   variation_attempts INTEGER NOT NULL DEFAULT 0,
   -- 게시 전 사진 검사 결과. passed 와 skipped 만 게시에 배정된다.
   -- pending: 아직 안 봤다 / blocked: 격리 / skipped: 검사 대상이 아니거나 검사가 꺼져 있다
@@ -133,9 +144,25 @@ CREATE TABLE IF NOT EXISTS media_assets (
   -- 인물 없는 사진의 세부 카테고리 키 (lib/media/categories.ts). 사진 검사 때 AI 가 매긴다.
   category     TEXT,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-  used_at      TEXT
+  used_at      TEXT,
+  source_sha256 TEXT,
+  active_variant_id INTEGER REFERENCES media_variants(id),
+  variation_token TEXT,
+  variation_started_at TEXT,
+  deleted_at TEXT,
+  import_key TEXT UNIQUE,
+  import_fingerprint TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_media_status ON media_assets(status);
+
+CREATE TABLE IF NOT EXISTS media_variants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_id INTEGER NOT NULL REFERENCES media_assets(id),
+  source_sha256 TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
 
 -- 이미지 생성(/studio) 잡. 고품질 8장이 8분 넘게 걸려 Server Action 안에서 끝낼 수 없다.
 -- 요청은 잡 행만 만들고 즉시 돌아오며, 화면은 이 행을 폴링해 진행 상황을 본다.
@@ -154,9 +181,22 @@ CREATE TABLE IF NOT EXISTS studio_jobs (
   output_tokens INTEGER,                -- 이미지 출력 토큰 → 실비용 산출($30/1M)
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   started_at    TEXT,
-  finished_at   TEXT
+  finished_at   TEXT,
+  run_token TEXT,
+  request_key TEXT UNIQUE,
+  request_fingerprint TEXT,
+  source_sha256 TEXT,
+  retry_of INTEGER REFERENCES studio_jobs(id) ON DELETE SET NULL,
+  delete_started_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_studio_jobs_status ON studio_jobs(status);
+
+CREATE TABLE IF NOT EXISTS studio_requests (
+  request_key TEXT PRIMARY KEY,
+  request_fingerprint TEXT,
+  job_id INTEGER NOT NULL,
+  deleted_at TEXT
+);
 
 -- 생성된 이미지 1장
 CREATE TABLE IF NOT EXISTS studio_images (
@@ -167,6 +207,7 @@ CREATE TABLE IF NOT EXISTS studio_images (
   position   INTEGER NOT NULL DEFAULT 0,
   -- inbox 로 보낸 결과. 같은 이미지를 두 번 보내지 않도록 여기에 남긴다.
   sent_asset_id INTEGER REFERENCES media_assets(id) ON DELETE SET NULL,
+  sha256     TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_studio_images_job ON studio_images(job_id);

@@ -1,6 +1,6 @@
 'use client'
 
-import { useActionState, useState } from 'react'
+import { startTransition, useActionState, useState } from 'react'
 import { CalendarClock, Save, ScanEye, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Select, Textarea } from '@/components/form'
@@ -12,7 +12,10 @@ const HOURS = Array.from({ length: 25 }, (_, i) => i)
 
 // props 는 RSC 페이로드로 HTML 에 직렬화된다 → 시크릿이 빠진 PublicSettings 만 받는다
 export function ScheduleForm({ settings }: { settings: PublicSettings }) {
-  const [state, action] = useActionState<ActionResult | null, FormData>(saveSchedule, null)
+  const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
+    try { return await saveSchedule(prev, data) }
+    catch { return { ok: false, message: '저장 응답을 확인하지 못했습니다. 입력은 유지했습니다. 저장 상태를 확인하세요.' } }
+  }, null)
 
   // 서버에서도 같은 규칙을 검증하지만, 저장 전에 미리 보여 준다
   const [start, setStart] = useState(settings.active_hours_start)
@@ -20,18 +23,28 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
   const [gap, setGap] = useState(settings.min_gap_minutes)
   const [max, setMax] = useState(settings.posts_per_day_max)
 
-  const windowMinutes = Math.max(0, (end - start) * 60)
+  const windowMinutes = Math.max(0, (end - start) * 60 - 1)
   const feasibleMax = gap > 0 ? Math.floor(windowMinutes / gap) + 1 : max
   const infeasible = end > start && max > feasibleMax
 
   return (
     <Card as="section">
       <CardTitle icon={CalendarClock}>게시 스케줄</CardTitle>
+      <p className="mb-3 text-xs text-muted-foreground">
+        시간 제한은 글·답글·이어쓰기에 모두 적용합니다. 하루 최대 개수와 최소 간격은 대시보드의 본글 게시 이력 기준이며,
+        수동 게시에도 적용합니다. 종료 시각부터는 게시하지 않습니다.
+      </p>
 
-      <form action={action} className="flex flex-col gap-3">
+      <form onSubmit={(event) => {
+        event.preventDefault()
+        // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
+        const data = new FormData(event.currentTarget)
+        startTransition(() => action(data))
+      }}>
+        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
         <div className="grid gap-3 md:grid-cols-2">
           <Field
-            label="하루 게시 개수 (최소)"
+            label="하루 본글 계획 (최소)"
             htmlFor="posts_per_day_min"
             hint="0이면 그날 아무것도 올리지 않을 수 있습니다"
           >
@@ -44,7 +57,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
               defaultValue={settings.posts_per_day_min}
             />
           </Field>
-          <Field label="하루 게시 개수 (최대)" htmlFor="posts_per_day_max">
+          <Field label="하루 본글 상한 (최대)" htmlFor="posts_per_day_max" hint="수동 게시 포함. 0이면 본글 게시를 멈춥니다.">
             <Input
               id="posts_per_day_max"
               name="posts_per_day_max"
@@ -87,7 +100,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
             </Select>
           </Field>
           <Field
-            label="게시 간 최소 간격 (분)"
+            label="본글 간 최소 간격 (분)"
             htmlFor="min_gap_minutes"
             hint="연달아 올려 스팸처럼 보이는 것을 막습니다"
           >
@@ -130,7 +143,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
           <Field
             label="질문글 비율 (%)"
             htmlFor="question_post_ratio"
-            hint="질문글이 답글을 가장 많이 끌어옵니다. 계정 활성화 단계에서는 40% 정도를 권합니다."
+            hint="자동 글 생성에서 질문 소재를 선택할 비율입니다. 모든 글에 질문을 붙이지는 않습니다."
           >
             <Input
               id="question_post_ratio"
@@ -144,7 +157,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
           <Field
             label="사진·영상 첨부 비율 (%)"
             htmlFor="media_post_ratio"
-            hint="media/inbox 가 비어 있으면 자동으로 텍스트 전용이 됩니다."
+            hint="선택 가능한 미디어가 없으면 텍스트 전용으로 만듭니다. 사진은 검증된 변형본이 필요합니다."
           >
             <Input
               id="media_post_ratio"
@@ -161,7 +174,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
           <Checkbox
             name="auto_publish"
             label="자동 게시 모드"
-            description="켜면 생성된 글이 승인 없이 바로 게시됩니다. 처음에는 끈 상태로 두고 결과물을 확인하세요."
+            description="스케줄러가 생성한 글은 검토 필요 사유가 없으면 자동 승인됩니다. 게시 제한·첨부 검증을 통과해야 게시되며, 수동 생성·직접 작성은 별도 승인이 필요합니다. 이 설정만으로 스케줄러가 켜지지는 않습니다."
             defaultChecked={settings.auto_publish}
           />
         </div>
@@ -171,8 +184,8 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
         <CardTitle icon={Wand2}>이미지 변형</CardTitle>
         <Checkbox
           name="image_variation_enabled"
-          label="gpt-image-2로 사진 변형 후 게시"
-          description="끄면 원본 사진을 그대로 올립니다. 변형이 안전 필터에 걸리면 자동으로 원본을 씁니다."
+          label="gpt-image-2로 사진 변형 만들기"
+          description="사진은 검증된 변형본만 게시합니다. 끄거나 변형에 실패해도 원본으로 대신 게시하지 않습니다."
           defaultChecked={settings.image_variation_enabled}
         />
         <Field
@@ -195,7 +208,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
         <Checkbox
           name="media_screen_enabled"
           label="사진을 게시에 쓰기 전에 내용을 검사"
-          description="대한항공이 아닌 항공사 승무복, 본인이 아닌 이름이 읽히는 사진만 걸러 media/blocked 로 격리합니다. 브랜드·번호판·술·얼굴은 막지 않습니다. 끄면 넣은 사진이 검사 없이 게시에 쓰입니다."
+          description="대한항공이 아닌 항공사 승무복, 본인이 아닌 이름이 읽히는 사진을 게시에서 제외합니다. 파일은 옮기지 않습니다. 브랜드·번호판·술·얼굴은 막지 않습니다. 꺼도 검증된 변형본만 게시합니다."
           defaultChecked={settings.media_screen_enabled}
         />
         <Field
@@ -215,8 +228,9 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
         {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
 
         <div>
-          <SubmitButton icon={Save}>설정 저장</SubmitButton>
+          <SubmitButton icon={Save} disabled={saving}>{saving ? '저장 중...' : '설정 저장'}</SubmitButton>
         </div>
+        </fieldset>
       </form>
     </Card>
   )

@@ -42,7 +42,7 @@ export const REPLY_STATUS_LABEL: Record<string, string> = {
   new: '미확인',
   drafted: '초안 준비',
   responded: '답변 완료',
-  ignored: '무시',
+  ignored: '응답 안 함',
 }
 
 /** Threads 본문 제한 500자. 이모지는 UTF-8 바이트로 계산되므로 여유를 둔다. */

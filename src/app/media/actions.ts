@@ -1,21 +1,28 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { logInfo, logWarn } from '@/lib/activity-log'
+import { logInfo } from '@/lib/activity-log'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { formatBytes } from '@/lib/media/spec'
+import { isUploadKey, validateBrowserUploads } from '../../lib/media/upload-rules'
 import {
   listAssets,
+  assetLifecycleError,
+  relatedAssetPosts,
   saveUpload,
   scanInbox,
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
+import { invalidateMediaPost } from '@/lib/services/media-bindings'
 import { getSettings } from '@/lib/settings'
 import type { VariationProgress } from '@/lib/services/variation-queue'
 
 export type ActionResult = { ok: boolean; message: string }
+export type UploadResult = ActionResult & {
+  files: Array<{ index: number; name: string; ok: boolean; message: string; assetId?: number }>
+}
 
 /** '지금 스캔' 버튼 — 잡을 기다리지 않고 inbox 를 즉시 반영한다. */
 export async function scanNow(): Promise<ActionResult> {
@@ -39,6 +46,8 @@ export async function recheckAsset(assetId: number): Promise<ActionResult> {
   const { recheck } = await import('@/lib/services/media-manager')
   const r = await recheck(assetId)
   revalidatePath('/media')
+  revalidatePath('/queue')
+  revalidatePath('/posts')
   return r
 }
 
@@ -51,10 +60,11 @@ export async function screenNow(assetId: number): Promise<ActionResult> {
   const { rescreenAsset } = await import('@/lib/services/media-screener')
   const r = await rescreenAsset(assetId)
   revalidatePath('/media')
+  revalidatePath('/queue')
   if ('error' in r) return { ok: false, message: `검사 실패: ${r.error}` }
   if (r.state === 'blocked') return { ok: false, message: `격리했습니다 — ${r.reason ?? '사유 없음'}` }
   if (r.state === 'skipped') return { ok: true, message: r.reason ?? '검사를 건너뛰었습니다.' }
-  return { ok: true, message: '통과했습니다. 게시에 쓸 수 있습니다.' }
+  return { ok: true, message: '검사를 통과했습니다. 사진 게시에는 검증된 변형본이 필요합니다.' }
 }
 
 /** AI 가 잘못 막은 사진을 사람이 되살린다. */
@@ -70,6 +80,7 @@ export async function quarantineAsset(assetId: number): Promise<ActionResult> {
   const { blockAsset } = await import('@/lib/services/media-screener')
   const r = await blockAsset(assetId, '사람이 직접 격리했습니다.')
   revalidatePath('/media')
+  revalidatePath('/queue')
   return r
 }
 
@@ -99,26 +110,55 @@ export async function screenAll(): Promise<ActionResult> {
 
 /** 브라우저 업로드. 여러 파일을 한 번에 받는다. 인물 유무는 폼의 라디오가 정한다. */
 export async function uploadMedia(
-  _prev: ActionResult | null,
+  _prev: UploadResult | null,
   formData: FormData,
-): Promise<ActionResult> {
-  const files = formData.getAll('files').filter((f): f is File => f instanceof File && f.size > 0)
-  if (files.length === 0) return { ok: false, message: '파일을 선택하세요.' }
-  const subject = formData.get('subject') === 'person' ? 'person' : 'scene'
-
-  const errors: string[] = []
-  let saved = 0
-  for (const file of files) {
-    const bytes = Buffer.from(await file.arrayBuffer())
-    const r = await saveUpload(file.name, bytes, subject)
-    if (r.ok) saved++
-    else errors.push(r.error)
+): Promise<UploadResult> {
+  const entries = formData.getAll('files')
+  const reject = (message: string): UploadResult => ({
+    ok: false, message,
+    files: entries.map((entry, index) => ({ index, name: entry instanceof File ? entry.name : '', ok: false, message })),
+  })
+  if (!entries.every((entry): entry is File => entry instanceof File)) return reject('파일 입력이 올바르지 않습니다.')
+  const invalid = validateBrowserUploads(entries)
+  if (invalid) return reject(invalid)
+  const subject = formData.get('subject')
+  if (subject !== 'person' && subject !== 'scene') return reject('인물 분류를 선택하세요.')
+  let keys: unknown
+  try {
+    const raw = formData.getAll('upload_keys')
+    if (raw.length !== 1 || typeof raw[0] !== 'string') return reject('업로드 요청 키가 필요합니다.')
+    keys = JSON.parse(raw[0])
+  } catch {
+    return reject('업로드 요청 키가 올바르지 않습니다.')
+  }
+  if (!Array.isArray(keys) || keys.length !== entries.length || !keys.every(isUploadKey) || new Set(keys).size !== keys.length) {
+    return reject('파일별 고유 업로드 요청 키가 올바르지 않습니다.')
   }
 
-  revalidatePath('/media')
-  if (saved === 0) return { ok: false, message: errors.join(' / ') }
-  const suffix = errors.length ? ` (${errors.length}개 실패: ${errors[0]})` : ''
-  return { ok: true, message: `${saved}개를 업로드했습니다.${suffix}` }
+  const files: UploadResult['files'] = []
+  for (const [index, file] of entries.entries()) {
+    try {
+      const bytes = Buffer.from(await file.arrayBuffer())
+      if (bytes.length !== file.size) throw new Error('파일 크기가 변경됐습니다. 다시 선택하세요.')
+      const result = await saveUpload(file.name, bytes, subject, { importKey: keys[index] })
+      files.push(result.ok
+        ? { index, name: file.name, ok: true, message: result.reused ? '이미 저장된 업로드입니다.' : '업로드했습니다.', assetId: result.asset.id }
+        : { index, name: file.name, ok: false, message: result.error })
+    } catch (error) {
+      files.push({ index, name: file.name, ok: false, message: error instanceof Error ? error.message : '업로드 결과를 확인하지 못했습니다. 같은 파일로 재시도하세요.' })
+    }
+  }
+  const saved = files.filter((file) => file.ok).length
+  // Cache refresh failure must not discard confirmed per-file outcomes.
+  let refreshFailed = false
+  if (saved) {
+    try { revalidatePath('/media') } catch { refreshFailed = true }
+  }
+  return {
+    ok: saved === files.length,
+    message: `${saved}개 업로드 완료${saved < files.length ? `, ${files.length - saved}개 실패. 남은 파일을 재시도하세요.` : '.'}${refreshFailed ? ' 목록을 새로고침하세요.' : ''}`,
+    files,
+  }
 }
 
 /**
@@ -130,10 +170,16 @@ export async function uploadMedia(
  * 돌린다. 카드는 진행 상황을 폴링해 그린다.
  */
 export async function queueVariation(assetId: number): Promise<ActionResult> {
+  const blocked = assetLifecycleError(assetId)
+  if (blocked) return { ok: false, message: blocked }
+  const settings = getSettings()
+  if (!settings.image_variation_enabled) {
+    return { ok: false, message: '설정에서 사진 변형이 꺼져 있습니다.' }
+  }
   if (!isAzureImageConfigured()) {
     return { ok: false, message: 'Azure OpenAI 설정이 비어 있습니다. .env.local 을 확인하세요.' }
   }
-  if (!getSettings().image_variation_prompt.trim()) {
+  if (!settings.image_variation_prompt.trim()) {
     return { ok: false, message: '설정에서 이미지 변형 프롬프트를 먼저 입력하세요.' }
   }
   const { enqueueVariation } = await import('@/lib/services/variation-queue')
@@ -167,39 +213,50 @@ export async function variationQueueProgress(): Promise<VariationProgress> {
   return variationProgress()
 }
 
-/** 변형본을 지우고 원본으로 게시하게 만든다 (결과가 마음에 안 들 때). */
+/** Stop selecting this variant; its registered bytes and published references are retained. */
 export async function discardVariation(assetId: number): Promise<ActionResult> {
-  const asset = getDb().prepare('SELECT * FROM media_assets WHERE id = ?').get(assetId) as
-    | MediaAssetRow
-    | undefined
-  if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
-
-  const { variationPath } = await import('@/lib/services/media-manager')
-  const p = await variationPath(asset.path)
-  if (!p) return { ok: false, message: '변형본이 없습니다.' }
-
-  const fs = await import('node:fs/promises')
-  await fs.unlink(p).catch((e) => logWarn('media', '변형본 삭제 실패', { error: e }))
-  // 이미 게시물에 붙어 있으면 그 참조도 끊어 원본으로 게시되게 한다
-  getDb()
-    .prepare('UPDATE post_media SET generated_path = NULL WHERE generated_path = ?')
-    .run(p)
-  logInfo('media', `변형본 삭제: ${asset.filename}`)
+  const db = getDb()
+  const result = db.transaction(() => {
+    const blocked = assetLifecycleError(assetId)
+    if (blocked) return { ok: false, message: blocked }
+    const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow
+    for (const post of relatedAssetPosts(assetId)) {
+      const hasVariant = db.prepare(`SELECT 1 FROM post_media WHERE post_id=?
+        AND (asset_id=? OR (asset_id IS NULL AND local_path=?))
+        AND (variant_id IS NOT NULL OR generated_path IS NOT NULL)`).get(post.id, assetId, asset.path)
+      if (!hasVariant || !invalidateMediaPost(post.id, '변형본 선택을 해제했습니다. 최종 사진과 본문을 다시 확인하세요.')) continue
+      db.prepare(`UPDATE post_media SET variant_id=NULL, generated_path=NULL, media_sha256=source_sha256,
+        alt_text=NULL, r2_key=NULL, r2_url=NULL WHERE post_id=?
+        AND (asset_id=? OR (asset_id IS NULL AND local_path=?))`).run(post.id, assetId, asset.path)
+    }
+    db.prepare('UPDATE media_assets SET active_variant_id=NULL WHERE id=?').run(assetId)
+    logInfo('media', `변형본 선택 해제: ${asset.filename}. 파일과 게시 기록은 보존합니다.`)
+    return { ok: true, message: '변형본 선택을 해제했습니다. 파일은 보존하며, 게시 전 최종 사진과 본문을 다시 확인해야 합니다.' }
+  })()
   revalidatePath('/media')
-  return { ok: true, message: '변형본을 삭제했습니다. 이 사진은 원본으로 게시됩니다.' }
+  revalidatePath('/queue')
+  revalidatePath('/posts')
+  return result
 }
 
-/**
- * 자산을 삭제한다 — 대장에서 지우고 원본(변형본 포함)은 media/trash 로 옮긴다.
- * 변형이 돌고 있으면 먼저 끊는다. 삭제는 변형을 기다리지 않는다.
- */
+/** Logical archive only. Cancellation does not release a still-running variation lease. */
 export async function deleteAsset(assetId: number): Promise<ActionResult> {
   const { cancelVariation } = await import('@/lib/services/variation-queue')
   cancelVariation(assetId)
   const { trashAsset } = await import('@/lib/services/media-manager')
   const r = await trashAsset(assetId)
   revalidatePath('/media')
+  revalidatePath('/queue')
+  revalidatePath('/posts')
   return r
+}
+
+export async function restoreAssetAction(assetId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '미디어 번호가 올바르지 않습니다.' }
+  const { restoreAsset } = await import('@/lib/services/media-manager')
+  const result = await restoreAsset(assetId)
+  for (const route of ['/media', '/queue', '/posts', '/']) revalidatePath(route)
+  return result
 }
 
 /** 인물 유무를 사람이 직접 지정한다 (미분류 자산 정리, 잘못 넣은 폴더 교정). */

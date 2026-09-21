@@ -3,6 +3,7 @@ import { Fira_Code, Fira_Sans } from 'next/font/google'
 import './globals.css'
 import { AppShell } from '@/components/app-shell'
 import { HeaderStatus } from '@/components/header-status'
+import { ActionNoticeBanner, ActionNoticeProvider } from '@/components/action-notice'
 import { getPendingCount } from '@/lib/services/queue'
 
 const firaSans = Fira_Sans({
@@ -36,9 +37,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body className={`${firaSans.variable} ${firaCode.variable} antialiased`}>
-        <AppShell pendingCount={pendingCount} headerStatus={<HeaderStatus />}>
-          {children}
-        </AppShell>
+        <ActionNoticeProvider>
+          <AppShell pendingCount={pendingCount} headerStatus={<HeaderStatus />}>
+            <ActionNoticeBanner />
+            {children}
+          </AppShell>
+        </ActionNoticeProvider>
       </body>
     </html>
   )

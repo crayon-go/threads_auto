@@ -1,16 +1,15 @@
-import { Wand2 } from 'lucide-react'
-import { Alert, Card, CardTitle, PageHeader } from '@/components/ui'
+import { Alert, PageHeader } from '@/components/ui'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { STUDIO_DIR, relativeToProject } from '@/lib/media/paths'
 import {
   availableModels,
+  listImages,
   listJobs,
   reapStaleJobs,
   type StudioJobRow,
 } from '@/lib/services/studio'
 import { timeAgo } from '@/lib/time'
-import { StudioForm } from './studio-form'
-import { JobHistory, type JobHistoryView } from './job-history'
+import { StudioWorkspace, type JobHistoryView } from './job-history'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,7 +22,7 @@ export default async function StudioPage() {
   const { models, error } = azureReady
     ? await availableModels()
     : { models: [], error: null }
-  const jobs = listJobs(10)
+  const jobs = listJobs(20)
 
   return (
     <>
@@ -40,17 +39,14 @@ export default async function StudioPage() {
             있습니다. <code className="font-mono">.env.local</code> 을 채우고 서버를 다시 시작하세요.
           </Alert>
         ) : error ? (
-          <Alert tone="warn" title="모델 목록을 가져오지 못했습니다">
+          <Alert tone="warn" title="모델 설정을 확인하세요">
             {error}
           </Alert>
+        ) : models.length === 0 ? (
+          <Alert tone="warn">설정된 이미지 모델이 없습니다. 모델 배포 설정을 확인하세요.</Alert>
         ) : null}
 
-        <Card as="section">
-          <CardTitle icon={Wand2}>새로 생성</CardTitle>
-          <StudioForm models={models} disabled={!azureReady || models.length === 0} />
-        </Card>
-
-        {jobs.length > 0 ? <JobHistory jobs={jobs.map(toHistoryView)} /> : null}
+        <StudioWorkspace models={models} disabled={!azureReady || models.length === 0} jobs={jobs.map(toHistoryView)} />
       </div>
     </>
   )
@@ -62,6 +58,7 @@ function toHistoryView(job: StudioJobRow): JobHistoryView {
     id: job.id,
     status: job.status,
     count: job.count,
+    imageCount: listImages(job.id).length,
     model: job.model,
     quality: job.quality,
     prompt: job.prompt,

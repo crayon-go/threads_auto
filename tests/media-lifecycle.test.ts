@@ -1,0 +1,595 @@
+import { createHash } from 'node:crypto'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { db } from './setup'
+import * as manager from '../src/lib/services/media-manager'
+import * as screener from '../src/lib/services/media-screener'
+import { deleteAsset, discardVariation } from '../src/app/media/actions'
+import { reacquirePostAssets } from '../src/lib/services/media-bindings'
+
+const mock = vi.hoisted(() => ({
+  files: new Map<string, Buffer>(),
+  forbidden: [] as string[],
+  stat: vi.fn(),
+  writeFile: vi.fn(),
+  open: vi.fn(),
+  close: vi.fn(),
+  unlink: vi.fn(),
+  readdir: vi.fn(),
+  digest: vi.fn(),
+  ai: vi.fn(),
+  snapshot: vi.fn(),
+  variationPath: vi.fn(async () => null),
+  cancel: vi.fn(() => ({ ok: true, message: 'Cancellation requested' })),
+}))
+
+vi.mock('@/lib/services/media-manager', async () => import('../src/lib/services/media-manager'))
+// The production aliases are intentionally blocked by the shared setup. Override only here.
+vi.mock('@/lib/services/media-screener', () => ({ USABLE_SCREEN_SQL: "screen_state IN ('passed','skipped')" }))
+vi.mock('@/lib/services/media-variants', () => ({
+  recoverStuckVariations: vi.fn(() => 0),
+  variationPath: mock.variationPath,
+  ensureVariation: vi.fn(),
+  MAX_VARIATION_ATTEMPTS: 2,
+}))
+vi.mock('@/lib/services/media-integrity', () => ({ captureAssetSnapshot: mock.snapshot }))
+vi.mock('@/lib/media/file-hash', () => ({ fileDigest: mock.digest }))
+vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
+vi.mock('@/lib/media/categories', async () => import('../src/lib/media/categories'))
+vi.mock('@/lib/media/paths', () => ({
+  INBOX_DIR: '/synthetic/media/inbox',
+  INBOX_PERSON_DIR: '/synthetic/media/inbox_person',
+  UPLOAD_DIR: '/synthetic/media/uploads',
+  ensureMediaDirs: vi.fn(async () => {}),
+  relativeToProject: (p: string) => p,
+}))
+vi.mock('@/lib/media/image-prep', () => ({
+  checkImage: () => null,
+  readImageInfo: vi.fn(async (p: string) => {
+    if (!mock.files.has(p)) throw new Error('Unknown synthetic image')
+    return { width: 640, height: 640, format: 'png', bytes: 100 }
+  }),
+}))
+vi.mock('node:fs/promises', () => ({
+  default: new Proxy({ stat: mock.stat, writeFile: mock.writeFile, readdir: mock.readdir,
+    open: mock.open, unlink: mock.unlink }, {
+    get(target, key) {
+      if (key in target) return target[key as keyof typeof target]
+      return () => {
+        mock.forbidden.push(String(key))
+        throw new Error(`Forbidden filesystem operation: ${String(key)}`)
+      }
+    },
+  }),
+}))
+vi.mock('sharp', () => ({
+  default: (p: string) => {
+    if (!mock.files.has(p)) throw new Error('Unknown synthetic image')
+    const image = {
+      rotate: () => image,
+      resize: () => image,
+      jpeg: () => image,
+      toBuffer: async () => Buffer.from(mock.files.get(p)!),
+    }
+    return image
+  },
+}))
+vi.mock('@/lib/clients/claude', () => ({
+  isClaudeConfigured: () => true,
+  withRetry: (fn: () => unknown) => fn(),
+  generateStructured: mock.ai,
+}))
+vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: () => false }))
+vi.mock('@/lib/services/variation-queue', () => ({ cancelVariation: mock.cancel }))
+vi.mock('@/lib/services/persona', () => ({ getPersona: () => ({ name: 'Synthetic', job: 'Synthetic' }) }))
+vi.mock('@/lib/settings', () => ({ getSettings: () => ({ media_screen_enabled: true, media_screen_extra_rules: '' }) }))
+vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
+
+function hash(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function asset(id: number): manager.MediaAssetRow {
+  return db.prepare('SELECT * FROM media_assets WHERE id=?').get(id) as manager.MediaAssetRow
+}
+
+function addAsset(name = 'photo.png', folder = 'inbox'): number {
+  const p = `/synthetic/media/${folder}/${name}`
+  const bytes = Buffer.from(`synthetic:${p}`)
+  mock.files.set(p, bytes)
+  return Number(db.prepare(`INSERT INTO media_assets
+    (filename,path,kind,bytes,status,screen_state,source_sha256,subject,category,screen_flags,note)
+    VALUES (?,?,'image',?,'inbox','passed',?,'scene','food','["human-flag"]','human note')`)
+    .run(name, p, bytes.length, hash(bytes)).lastInsertRowid)
+}
+
+function addPost(status = 'approved'): number {
+  return Number(db.prepare(`INSERT INTO posts(type,status,text,media_type,content_revision,
+    threads_container_id,container_fingerprint,publish_checked_at) VALUES ('post',?,'original caption','IMAGE',3,'container','fingerprint','checked')`)
+    .run(status).lastInsertRowid)
+}
+
+function addVariant(id: number): number {
+  const a = asset(id)
+  const p = `/synthetic/media/generated/asset-${id}.png`
+  const bytes = Buffer.from(`variant-${id}`)
+  mock.files.set(p, bytes)
+  const variant = Number(db.prepare('INSERT INTO media_variants(asset_id,source_sha256,sha256,path) VALUES (?,?,?,?)')
+    .run(id, a.source_sha256, hash(bytes), p).lastInsertRowid)
+  db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(variant, id)
+  return variant
+}
+
+function attach(postId: number, assetId: number, legacy = false): void {
+  const a = asset(assetId)
+  const v = db.prepare('SELECT * FROM media_variants WHERE id=?').get(a.active_variant_id) as { path: string; sha256: string } | undefined
+  db.prepare(`INSERT INTO post_media(post_id,asset_id,variant_id,kind,local_path,generated_path,source_sha256,media_sha256,alt_text,r2_key,r2_url)
+    VALUES (?,?,?,'image',?,?,?,?, 'old alt','old-key','old-url')`)
+    .run(postId, legacy ? null : assetId, a.active_variant_id, a.path, v?.path ?? null, a.source_sha256, v?.sha256 ?? a.source_sha256)
+}
+
+function post(id: number) {
+  return db.prepare('SELECT * FROM posts WHERE id=?').get(id) as {
+    status: string; media_type: string; content_revision: number; threads_container_id: string | null;
+    container_fingerprint: string | null; publish_checked_at: string | null; text: string
+  }
+}
+
+function attachments(id: number) {
+  return db.prepare('SELECT * FROM post_media WHERE post_id=? ORDER BY id').all(id)
+}
+
+beforeEach(() => {
+  mock.files.clear()
+  mock.forbidden.length = 0
+  mock.ai.mockReset().mockResolvedValue({ verdict: 'pass', flags: [], reason: 'synthetic pass', category: 'landscape' })
+  mock.stat.mockReset().mockImplementation(async (p: string) => {
+    if (!p.startsWith('/synthetic/media/')) { mock.forbidden.push(p); throw new Error('Not synthetic') }
+    const bytes = mock.files.get(p)
+    if (!bytes) throw new Error('ENOENT')
+    return { size: bytes.length, isFile: () => true }
+  })
+  mock.digest.mockReset().mockImplementation(async (p: string) => {
+    if (!p.startsWith('/synthetic/media/')) { mock.forbidden.push(p); throw new Error('Not synthetic') }
+    const bytes = mock.files.get(p)
+    if (!bytes) throw new Error('ENOENT')
+    return hash(bytes)
+  })
+  mock.readdir.mockReset().mockImplementation(async (dir: string) => {
+    if (!['/synthetic/media/inbox', '/synthetic/media/inbox_person'].includes(dir)) {
+      mock.forbidden.push(dir)
+      throw new Error('Not synthetic inbox')
+    }
+    return [...mock.files.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p))
+  })
+  mock.writeFile.mockReset().mockImplementation(async (p: string, bytes: Buffer, options: { flag: string }) => {
+    if (!p.startsWith('/synthetic/media/') || options.flag !== 'wx') {
+      mock.forbidden.push(`write:${p}`)
+      throw new Error('Unsafe write')
+    }
+    if (mock.files.has(p)) throw new Error('EEXIST')
+    mock.files.set(p, Buffer.from(bytes))
+  })
+  mock.close.mockReset().mockResolvedValue(undefined)
+  mock.open.mockReset().mockImplementation(async (p: string, flag: string) => {
+    if (path.dirname(p) !== '/synthetic/media/uploads' || flag !== 'wx') {
+      mock.forbidden.push(`open:${p}:${flag}`)
+      throw new Error('Unsafe open')
+    }
+    if (mock.files.has(p)) throw new Error('EEXIST')
+    mock.files.set(p, Buffer.alloc(0))
+    return {
+      writeFile: async (bytes: Buffer) => { mock.files.set(p, Buffer.from(bytes)) },
+      close: mock.close,
+    }
+  })
+  mock.unlink.mockReset().mockImplementation(async (p: string) => {
+    if (path.dirname(p) !== '/synthetic/media/uploads') {
+      mock.forbidden.push(`unlink:${p}`)
+      throw new Error('Unsafe unlink')
+    }
+    mock.files.delete(p)
+  })
+  mock.snapshot.mockReset().mockImplementation(async (id: number) => {
+    const a = asset(id)
+    const v = db.prepare('SELECT * FROM media_variants WHERE id=?').get(a.active_variant_id) as { path: string; sha256: string } | undefined
+    return { assetId: id, variantId: a.active_variant_id, sourcePath: a.path, sourceHash: a.source_sha256,
+      mediaPath: v?.path ?? a.path, mediaHash: v?.sha256 ?? a.source_sha256, kind: a.kind }
+  })
+})
+
+afterEach(() => {
+  expect(mock.forbidden).toEqual([])
+})
+
+describe('logical archive', () => {
+  it('excludes archived inbox rows from usable, pending, categorization and reservation queries', async () => {
+    const pending = addAsset('pending.png')
+    const usable = addAsset('usable.png')
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(pending)
+    db.prepare('UPDATE media_assets SET category=NULL WHERE id=?').run(usable)
+    await manager.trashAsset(pending)
+    await manager.trashAsset(usable)
+    expect(manager.listUsableAssets('image')).toEqual([])
+    expect(screener.countPendingScreen()).toBe(0)
+    expect(screener.countScreenStates()).toEqual({ pending: 0, passed: 0, blocked: 0, skipped: 0 })
+    expect(screener.countUncategorized()).toBe(0)
+    expect(await manager.reserveAssets(addPost(), 2, 'image')).toEqual([])
+    expect((await screener.screenPending()).remaining).toBe(0)
+    expect((await manager.scanInbox()).added).toBe(0)
+    expect(mock.ai).not.toHaveBeenCalled()
+    expect(mock.digest).not.toHaveBeenCalled()
+  })
+
+  it('retains registered assets, variants, files and published history; hides archived rows everywhere', async () => {
+    const id = addAsset()
+    addVariant(id)
+    const published = addPost('published')
+    attach(published, id)
+    db.prepare("UPDATE media_assets SET status='used',used_by_post_id=? WHERE id=?").run(published, id)
+    const history = attachments(published)
+    const originalPost = post(published)
+    const originalFiles = new Map(mock.files)
+    const variants = db.prepare('SELECT * FROM media_variants').all()
+    expect(await manager.trashAsset(id)).toEqual({ ok: true, message: '목록에서 보관했습니다. 원본과 변형 파일은 그대로 보존합니다.' })
+    expect(asset(id).deleted_at).not.toBeNull()
+    expect(attachments(published)).toEqual(history)
+    expect(post(published)).toEqual(originalPost)
+    expect(mock.files).toEqual(originalFiles)
+    expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(variants)
+    expect(manager.listAssets()).toEqual([])
+    expect(manager.listAssets(['used'])).toEqual([])
+    expect(manager.listUsableAssets()).toEqual([])
+    expect(Object.values(manager.countAssets()).every((count) => count === 0)).toBe(true)
+    expect(screener.countPendingScreen()).toBe(0)
+    expect(Object.values(screener.countScreenStates()).every((count) => count === 0)).toBe(true)
+    expect(screener.countUncategorized()).toBe(0)
+    expect((await manager.scanInbox()).added).toBe(0)
+    expect(mock.digest).not.toHaveBeenCalled()
+    expect((await manager.recheck(id)).ok).toBe(false)
+    expect((await screener.screenPending()).passed).toBe(0)
+    expect(mock.ai).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 1, 2])('detaches only mutable posts and safely recomputes type with %i remaining attachments', async (remaining) => {
+    const id = addAsset()
+    const mutable = addPost()
+    const published = addPost('published')
+    attach(mutable, id)
+    attach(published, id)
+    const history = attachments(published)
+    for (let i = 0; i < remaining; i++) attach(mutable, addAsset(`remaining-${i}.png`))
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(mutable, id)
+    expect((await manager.trashAsset(id)).ok).toBe(true)
+    expect(attachments(mutable)).toHaveLength(remaining)
+    expect(attachments(published)).toEqual(history)
+    expect(post(mutable)).toMatchObject({ status: 'pending', content_revision: 4,
+      media_type: ['TEXT', 'IMAGE', 'CAROUSEL'][remaining], threads_container_id: null,
+      container_fingerprint: null, publish_checked_at: null, text: 'original caption' })
+  })
+
+  it.each(['generation', 'publishing', 'uncertain', 'legacy-container', 'variation'])('refuses archive, recheck and discard under %s protection', async (protection) => {
+    const id = addAsset()
+    addVariant(id)
+    const owner = addPost(protection === 'publishing' ? 'publishing' : 'approved')
+    attach(owner, id)
+    if (protection === 'generation') db.prepare("UPDATE posts SET generation_token='lease' WHERE id=?").run(owner)
+    if (protection === 'uncertain') db.prepare('UPDATE posts SET publication_uncertain=1 WHERE id=?').run(owner)
+    if (protection === 'legacy-container') db.prepare('UPDATE posts SET container_fingerprint=NULL WHERE id=?').run(owner)
+    if (protection === 'variation') db.prepare("UPDATE media_assets SET variation_token='lease' WHERE id=?").run(id)
+    const before = asset(id)
+    const media = attachments(owner)
+    expect((await manager.trashAsset(id)).ok).toBe(false)
+    expect((await manager.recheck(id)).ok).toBe(false)
+    expect((await discardVariation(id)).ok).toBe(false)
+    expect(manager.setSubject(id, 'person').ok).toBe(false)
+    expect(asset(id)).toEqual(before)
+    expect(attachments(owner)).toEqual(media)
+    expect(mock.stat).not.toHaveBeenCalled()
+  })
+
+  it.each(['legacy-path', 'owner-only'])('also protects %s references, never basename matches', async (reference) => {
+    const id = addAsset()
+    const owner = addPost('publishing')
+    if (reference === 'legacy-path') attach(owner, id, true)
+    else db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(owner, id)
+    expect((await manager.trashAsset(id)).ok).toBe(false)
+    const unrelated = addAsset('photo.png', 'inbox_person')
+    expect((await manager.trashAsset(unrelated)).ok).toBe(true)
+  })
+
+  it('waits after cancellation while the variation token is still held', async () => {
+    const id = addAsset()
+    db.prepare("UPDATE media_assets SET variation_token='running' WHERE id=?").run(id)
+    expect(await deleteAsset(id)).toMatchObject({ ok: false, message: expect.stringContaining('기다려') })
+    expect(mock.cancel).toHaveBeenCalledWith(id)
+    expect(asset(id).deleted_at).toBeNull()
+  })
+})
+
+describe('variant discard and ownership', () => {
+  it('clears only mutable variant bindings and stale alt/hosting data, retaining all history and bytes', async () => {
+    const id = addAsset()
+    addVariant(id)
+    const mutable = addPost()
+    const published = addPost('published')
+    attach(mutable, id)
+    attach(published, id)
+    const history = attachments(published)
+    const files = new Map(mock.files)
+    const registry = db.prepare('SELECT * FROM media_variants').all()
+    expect((await discardVariation(id)).ok).toBe(true)
+    expect(asset(id).active_variant_id).toBeNull()
+    expect(attachments(mutable)[0]).toMatchObject({ variant_id: null, generated_path: null,
+      alt_text: null, r2_key: null, r2_url: null, source_sha256: asset(id).source_sha256, media_sha256: asset(id).source_sha256 })
+    expect(post(mutable)).toMatchObject({ status: 'pending', content_revision: 4, threads_container_id: null })
+    expect(attachments(published)).toEqual(history)
+    expect(mock.files).toEqual(files)
+    expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(registry)
+  })
+
+  it('markUsed requires asset identity and matching owner; no path or history rewriting', async () => {
+    const id = addAsset()
+    const duplicate = addAsset('photo.png', 'inbox_person')
+    const published = addPost('published')
+    const other = addPost()
+    attach(published, id)
+    attach(published, duplicate)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(published, id)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(other, duplicate)
+    const history = attachments(published)
+    const files = new Map(mock.files)
+    await manager.markUsed(published)
+    expect(asset(id)).toMatchObject({ status: 'used', path: '/synthetic/media/inbox/photo.png' })
+    expect(asset(duplicate).status).toBe('reserved')
+    expect(attachments(published)).toEqual(history)
+    expect(mock.files).toEqual(files)
+  })
+
+  it.each(['rejected', 'failed'])('releases %s ownership without losing bindings so it can be reacquired', (status) => {
+    const id = addAsset()
+    addVariant(id)
+    const owner = addPost(status)
+    attach(owner, id)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(owner, id)
+    const media = attachments(owner)
+    manager.releaseAssets(owner)
+    expect(asset(id)).toMatchObject({ status: 'inbox', used_by_post_id: null })
+    expect(attachments(owner)).toEqual(media)
+    expect(db.transaction(() => reacquirePostAssets(owner))()).toBeNull()
+    expect(asset(id)).toMatchObject({ status: 'reserved', used_by_post_id: owner })
+  })
+
+  it('attaches captured identity and hashes, not basename-derived paths', async () => {
+    const id = addAsset()
+    const variant = addVariant(id)
+    const owner = addPost()
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(owner, id)
+    await manager.attachToPost(owner, [asset(id)], ['final alt'])
+    expect(attachments(owner)[0]).toMatchObject({ asset_id: id, variant_id: variant,
+      source_sha256: asset(id).source_sha256, generated_path: `/synthetic/media/generated/asset-${id}.png`, alt_text: 'final alt' })
+    expect(post(owner).status).toBe('pending')
+  })
+
+  it('rolls back attachment replacement and approval invalidation if ownership changes during capture', async () => {
+    const id = addAsset()
+    addVariant(id)
+    const owner = addPost()
+    const other = addPost()
+    attach(owner, id)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(owner, id)
+    const previousPost = post(owner)
+    const previousMedia = attachments(owner)
+    const capture = mock.snapshot.getMockImplementation()!
+    mock.snapshot.mockImplementationOnce(async (id: number) => {
+      const snapshot = await capture(id)
+      db.prepare('UPDATE media_assets SET used_by_post_id=? WHERE id=?').run(other, id)
+      return snapshot
+    })
+    await expect(manager.attachToPost(owner, [asset(id)])).rejects.toThrow()
+    expect(post(owner)).toEqual(previousPost)
+    expect(attachments(owner)).toEqual(previousMedia)
+  })
+
+  it('does not reserve a candidate archived during async variation lookup or after generation lease loss', async () => {
+    const id = addAsset()
+    const owner = addPost()
+    mock.variationPath.mockImplementationOnce(async () => {
+      await manager.trashAsset(id)
+      return null
+    })
+    expect(await manager.reserveAssets(owner, 1, 'image')).toEqual([])
+    const available = addAsset('available.png')
+    expect(await manager.reserveAssets(owner, 1, 'image', () => false)).toEqual([])
+    expect(asset(available).status).toBe('inbox')
+  })
+})
+
+describe('source identity and screening CAS', () => {
+  it('registers a browser-keyed saved image as a new private source, not an existing asset or variant', async () => {
+    const original = addAsset('downloaded.png')
+    addVariant(original)
+    const published = addPost('published')
+    attach(published, original)
+    db.prepare("UPDATE media_assets SET status='used',used_by_post_id=? WHERE id=?").run(published, original)
+    const before = asset(original)
+    const history = attachments(published)
+    const registry = db.prepare('SELECT * FROM media_variants').all()
+    const bytes = mock.files.get(`/synthetic/media/generated/asset-${original}.png`)!
+    const importKey = '11111111-1111-4111-8111-111111111111'
+    const uploaded = await manager.saveUpload('downloaded.png', bytes, 'scene', { importKey })
+    expect(uploaded.ok).toBe(true)
+    if (!uploaded.ok) throw new Error(uploaded.error)
+    expect(uploaded.asset.id).not.toBe(original)
+    expect(path.dirname(uploaded.asset.path)).toBe('/synthetic/media/uploads')
+    expect(uploaded.asset).toMatchObject({ filename: 'downloaded.png', import_key: importKey,
+      source_sha256: hash(bytes), status: 'inbox', screen_state: 'pending', active_variant_id: null,
+      used_by_post_id: null, used_at: null, deleted_at: null })
+    expect(mock.files.get(uploaded.asset.path)).toEqual(bytes)
+    expect(await manager.saveUpload('downloaded.png', bytes, 'scene', { importKey }))
+      .toEqual({ ok: true, asset: uploaded.asset, reused: true })
+    expect(mock.open).toHaveBeenCalledTimes(1)
+    expect(asset(original)).toEqual(before)
+    expect(attachments(published)).toEqual(history)
+    expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(registry)
+  })
+
+  it('concurrent same-name uploads use exclusive UUID storage and retain display names and hashes', async () => {
+    const results = await Promise.all([manager.saveUpload('same.png', Buffer.from('first')),
+      manager.saveUpload('same.png', Buffer.from('second'))])
+    expect(results.every((r) => r.ok)).toBe(true)
+    const rows = manager.listAssets()
+    expect(new Set(rows.map((a) => a.path)).size).toBe(2)
+    for (const a of rows) {
+      expect(a.filename).toBe('same.png')
+      expect(path.dirname(a.path)).toBe('/synthetic/media/uploads')
+      expect(a.path).toMatch(/\/[0-9a-f-]{36}\.png$/)
+      expect(a.source_sha256).toBe(hash(mock.files.get(a.path)!))
+    }
+    expect(mock.open).toHaveBeenCalledTimes(2)
+    expect(mock.open.mock.calls.every(([, flag]) => flag === 'wx')).toBe(true)
+    expect(mock.close).toHaveBeenCalledTimes(2)
+    expect(mock.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('keeps private uploads outside scanner discovery even while validation is in flight', async () => {
+    const open = mock.open.getMockImplementation()!
+    mock.open.mockImplementationOnce(async (p: string, flag: string) => {
+      const handle = await open(p, flag)
+      return { ...handle, writeFile: async (bytes: Buffer) => {
+        await handle.writeFile(bytes)
+        expect((await manager.scanInbox()).added).toBe(0)
+        expect(manager.listAssets()).toEqual([])
+      } }
+    })
+    const uploaded = await manager.saveUpload('display.png', Buffer.from('private upload'))
+    expect(uploaded.ok).toBe(true)
+    expect(manager.listAssets()).toHaveLength(1)
+    expect(manager.listAssets()[0]).toMatchObject({ filename: 'display.png', subject: null, screen_state: 'pending' })
+    expect(mock.readdir.mock.calls.map(([dir]) => dir)).toEqual(['/synthetic/media/inbox', '/synthetic/media/inbox_person'])
+  })
+
+  it('does not adopt, overwrite or delete a human record on a forced DB path collision', async () => {
+    const open = mock.open.getMockImplementation()!
+    let human!: manager.MediaAssetRow
+    let originalFiles!: Map<string, Buffer>
+    mock.open.mockImplementationOnce(async (p: string, flag: string) => {
+      const handle = await open(p, flag)
+      return { ...handle, writeFile: async (bytes: Buffer) => {
+        await handle.writeFile(bytes)
+        const inserted = db.prepare(`INSERT INTO media_assets(filename,path,kind,bytes,source_sha256,subject,screen_state,note)
+          VALUES ('human-name.png',?,'image',?,?,'person','blocked','human decision')`).run(p, bytes.length, hash(bytes))
+        human = asset(Number(inserted.lastInsertRowid))
+        originalFiles = new Map(mock.files)
+      } }
+    })
+    expect((await manager.saveUpload('display.png', Buffer.from('human changed it'), 'scene')).ok).toBe(false)
+    expect(manager.listAssets()).toEqual([human])
+    expect(mock.files).toEqual(originalFiles)
+    expect(mock.unlink).not.toHaveBeenCalled()
+  })
+
+  it('never overwrites or unlinks an existing file on an exclusive-open collision', async () => {
+    const open = mock.open.getMockImplementation()!
+    let collisionPath!: string
+    mock.open.mockImplementationOnce(async (p: string, flag: string) => {
+      collisionPath = p
+      mock.files.set(p, Buffer.from('existing file'))
+      return open(p, flag)
+    })
+    expect(await manager.saveUpload('display.png', Buffer.from('new bytes'))).toMatchObject({ ok: false, error: expect.stringContaining('EEXIST') })
+    expect(mock.files.get(collisionPath)).toEqual(Buffer.from('existing file'))
+    expect(manager.listAssets()).toEqual([])
+    expect(mock.unlink).not.toHaveBeenCalled()
+    const retry = await manager.saveUpload('display.png', Buffer.from('new bytes'))
+    expect(retry.ok).toBe(true)
+    if (!retry.ok) throw new Error(retry.error)
+    expect(retry.asset.path).not.toBe(collisionPath)
+    expect(mock.files.get(collisionPath)).toEqual(Buffer.from('existing file'))
+    expect(mock.files.get(retry.asset.path)).toEqual(Buffer.from('new bytes'))
+  })
+
+  it.each(['scan', 'recheck'])('%s detects replacement bytes, invalidates approval, preserves ownership and human metadata', async (operation) => {
+    const id = addAsset()
+    addVariant(id)
+    const owner = addPost()
+    attach(owner, id)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(owner, id)
+    const before = asset(id)
+    const media = attachments(owner)
+    mock.files.set(before.path, Buffer.from('replacement source'))
+    if (operation === 'scan') await manager.scanInbox()
+    else expect((await manager.recheck(id)).ok).toBe(true)
+    expect(asset(id)).toMatchObject({ status: 'reserved', used_by_post_id: owner,
+      active_variant_id: null, screen_state: 'pending', screened_at: null,
+      category: before.category, subject: before.subject, screen_flags: before.screen_flags, note: before.note,
+      source_sha256: hash(mock.files.get(before.path)!) })
+    expect(post(owner)).toMatchObject({ status: 'pending', content_revision: 4, threads_container_id: null })
+    expect(attachments(owner)).toEqual(media)
+  })
+
+  it('does not adopt an unproven variant when initializing a legacy null source hash', async () => {
+    const id = addAsset()
+    addVariant(id)
+    db.prepare('UPDATE media_assets SET source_sha256=NULL WHERE id=?').run(id)
+    await manager.recheck(id)
+    expect(asset(id)).toMatchObject({ active_variant_id: null, screen_state: 'pending' })
+    expect(asset(id).source_sha256).not.toBeNull()
+    expect(db.prepare('SELECT COUNT(*) AS c FROM media_variants').get()).toEqual({ c: 1 })
+  })
+
+  it('rechecks protection after async filesystem work', async () => {
+    const id = addAsset()
+    const owner = addPost()
+    attach(owner, id)
+    const before = asset(id)
+    mock.stat.mockImplementationOnce(async () => {
+      db.prepare("UPDATE posts SET status='publishing' WHERE id=?").run(owner)
+      return { size: 10, isFile: () => true }
+    })
+    expect((await manager.recheck(id)).ok).toBe(false)
+    expect(asset(id)).toEqual(before)
+  })
+
+  it('blocks mutable attachments with revision invalidation but does not rewrite published history or move files', async () => {
+    const id = addAsset()
+    const owner = addPost()
+    const published = addPost('published')
+    attach(owner, id)
+    attach(published, id)
+    const history = attachments(published)
+    const files = new Map(mock.files)
+    expect((await screener.blockAsset(id, 'human block')).ok).toBe(true)
+    expect(asset(id)).toMatchObject({ screen_state: 'blocked', path: '/synthetic/media/inbox/photo.png', category: 'food' })
+    expect(post(owner)).toMatchObject({ status: 'pending', content_revision: 4 })
+    expect(attachments(published)).toEqual(history)
+    expect(mock.files).toEqual(files)
+  })
+
+  it.each(['human', 'source', 'archive', 'publishing'])('rejects a late AI verdict after %s changes', async (change) => {
+    const id = addAsset()
+    const owner = addPost()
+    attach(owner, id)
+    let resolve!: (value: unknown) => void
+    let started!: () => void
+    const called = new Promise<void>((r) => { started = r })
+    mock.ai.mockImplementationOnce(() => {
+      started()
+      return new Promise((r) => { resolve = r })
+    })
+    const screening = screener.screenAsset(asset(id))
+    const rejected = expect(screening).rejects.toThrow()
+    await called
+    if (change === 'human') expect((await screener.blockAsset(id, 'human wins')).ok).toBe(true)
+    if (change === 'source') mock.files.set(asset(id).path, Buffer.from('changed during AI'))
+    if (change === 'archive') expect((await manager.trashAsset(id)).ok).toBe(true)
+    if (change === 'publishing') db.prepare("UPDATE posts SET status='publishing' WHERE id=?").run(owner)
+    resolve({ verdict: 'pass', flags: [], reason: 'late AI', category: 'landscape' })
+    await rejected
+    if (change === 'human') expect(asset(id)).toMatchObject({ screen_state: 'blocked', screen_reason: 'human wins' })
+    if (change === 'source') expect(asset(id)).toMatchObject({ screen_state: 'pending', active_variant_id: null })
+    if (change === 'archive') expect(asset(id).deleted_at).not.toBeNull()
+    expect(asset(id).screen_reason).not.toBe('late AI')
+    expect(asset(id).category).toBe('food')
+  })
+})

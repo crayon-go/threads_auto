@@ -5,6 +5,7 @@ import { PenLine, Send, Sparkles } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Textarea } from '@/components/form'
 import { Button, SubmitButton } from '@/components/button'
+import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
 import { TEXT_LIMIT, validateTopicTag } from '@/lib/status'
 import { suggestTagAction } from '../queue/actions'
 import { createPostAction, type ActionResult } from './actions'
@@ -16,9 +17,25 @@ export function ComposeForm({
   canPublish: boolean
   claudeReady: boolean
 }) {
-  const [state, action] = useActionState<ActionResult | null, FormData>(createPostAction, null)
+  const { notify } = useActionNotice()
+  const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
+    let result: ActionResult
+    try { result = await createPostAction(prev, data) }
+    catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
+    const destination = result.ok && data.get('publish_now') !== 'on' ? '/queue' : '/posts'
+    notify({ ...result, href: result.postId ? `${destination}?post=${result.postId}#post-${result.postId}` : '/posts' })
+    if (result.ok) {
+      setText('')
+      setTag('')
+      setLink('')
+      setNow(false)
+      setSuggestError(null)
+    }
+    return result
+  }, null)
   const [text, setText] = useState('')
   const [tag, setTag] = useState('')
+  const [link, setLink] = useState('')
   const [now, setNow] = useState(false)
   const [suggesting, startSuggest] = useTransition()
   const [suggestError, setSuggestError] = useState<string | null>(null)
@@ -30,9 +47,15 @@ export function ComposeForm({
   function suggestTag() {
     setSuggestError(null)
     startSuggest(async () => {
-      const r = await suggestTagAction(text)
-      if (r.ok) setTag(r.tag ?? '')
-      else setSuggestError(r.message)
+      try {
+        const r = await suggestTagAction(text)
+        if (r.ok) setTag(r.tag ?? '')
+        else setSuggestError(r.message)
+        notify(r.ok ? { ok: true, message: r.tag ? '토픽 태그를 제안했습니다.' : '추천할 토픽 태그가 없습니다.' } : r)
+      } catch {
+        setSuggestError(ACTION_NETWORK_ERROR)
+        notify({ ok: false, message: ACTION_NETWORK_ERROR })
+      }
     })
   }
 
@@ -40,7 +63,7 @@ export function ComposeForm({
     <Card as="section">
       <CardTitle icon={PenLine}>수동 작성</CardTitle>
 
-      <form action={action} className="flex flex-col gap-3" key={state?.ok ? 'reset' : 'edit'}>
+      <form action={action} className="flex flex-col gap-3">
         <Field
           label="본문"
           htmlFor="text"
@@ -52,6 +75,7 @@ export function ComposeForm({
             name="text"
             rows={5}
             value={text}
+            readOnly={saving || suggesting}
             onChange={(e) => setText(e.target.value)}
             placeholder="오늘 있었던 일이나 물어보고 싶은 것을 적어 보세요."
           />
@@ -73,6 +97,7 @@ export function ComposeForm({
                 id="topic_tag"
                 name="topic_tag"
                 value={tag}
+                readOnly={saving || suggesting}
                 onChange={(e) => setTag(e.target.value)}
                 maxLength={50}
                 placeholder="홈트"
@@ -82,7 +107,7 @@ export function ComposeForm({
                 size="sm"
                 icon={Sparkles}
                 loading={suggesting}
-                disabled={!claudeReady || len === 0}
+                disabled={!claudeReady || len === 0 || saving}
                 title={
                   !claudeReady
                     ? 'Claude 키가 설정되지 않았습니다'
@@ -106,12 +131,15 @@ export function ComposeForm({
               id="link_attachment"
               name="link_attachment"
               type="url"
+              value={link}
+              readOnly={saving}
+              onChange={(e) => setLink(e.target.value)}
               placeholder="https://..."
             />
           </Field>
         </div>
 
-        <div className="rounded-[var(--radius-md)] border border-border bg-muted p-2.5">
+        <fieldset disabled={saving} className="rounded-[var(--radius-md)] border border-border bg-muted p-2.5">
           <Checkbox
             name="publish_now"
             label="지금 바로 게시"
@@ -119,7 +147,7 @@ export function ComposeForm({
             checked={now}
             onCheckedChange={setNow}
           />
-        </div>
+        </fieldset>
 
         {now && !canPublish ? (
           <Alert tone="warn">
@@ -127,10 +155,10 @@ export function ComposeForm({
           </Alert>
         ) : null}
 
-        {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
+        {state && !state.ok ? <Alert tone="danger">{state.message}</Alert> : null}
 
         <div>
-          <SubmitButton icon={Send} disabled={over || Boolean(tagError) || len === 0}>
+          <SubmitButton icon={Send} disabled={saving || suggesting || over || Boolean(tagError) || len === 0 || (now && !canPublish)}>
             {now ? '작성하고 게시' : '승인 큐에 저장'}
           </SubmitButton>
         </div>

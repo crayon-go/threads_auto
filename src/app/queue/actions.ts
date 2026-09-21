@@ -24,7 +24,7 @@ import { logInfo } from '@/lib/activity-log'
 import { VOICES, type VoiceKey } from '@/lib/services/voice'
 import { setSettings } from '@/lib/settings'
 
-export type ActionResult = { ok: boolean; message: string }
+export type ActionResult = { ok: boolean; message: string; postId?: number }
 
 function revalidateAll() {
   revalidatePath('/queue')
@@ -99,6 +99,7 @@ export async function generatePostAction(
   revalidateAll()
 
   if (!result.ok) return { ok: false, message: `생성 실패: ${result.error}` }
+  if (result.reviewReasons?.length) return { ok: true, message: `초안을 만들었지만 확인이 필요해 승인 대기로 남겼습니다. ${result.reviewReasons.join(' / ')} (#${result.postId})` }
   return {
     ok: true,
     message: result.mocked
@@ -110,15 +111,18 @@ export async function generatePostAction(
 /** 이미 있는 초안의 본문을 다시 생성한다. 붙어 있는 미디어는 그대로 둔다. */
 export async function regenerateAction(
   postId: number,
-  opts: { angle?: PostAngle; voice?: VoiceKey; extra?: string } = {},
+  opts: { angle?: PostAngle; voice?: VoiceKey; extra?: string; expectedRevision: number },
 ): Promise<ActionResult> {
+  if (!Number.isInteger(opts.expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 생성하세요.' }
   const result = await regeneratePost(postId, {
     angle: opts.angle,
     voice: opts.voice,
     extraInstruction: opts.extra,
+    expectedRevision: opts.expectedRevision,
   })
   revalidateAll()
   if (!result.ok) return { ok: false, message: `재생성 실패: ${result.error}` }
+  if (result.reviewReasons?.length) return { ok: true, message: `다시 썼습니다. 확인 후 승인해 주세요. ${result.reviewReasons.join(' / ')}` }
   return {
     ok: true,
     message: result.mocked
@@ -132,13 +136,14 @@ export async function generateSelfThreadAction(parentPostId: number): Promise<Ac
   const gen = await generateSelfThreadText(parentPostId)
   if (!gen.ok) return { ok: false, message: `생성 실패: ${gen.error}` }
 
-  const created = createSelfThread(parentPostId, gen.text)
+  const created = createSelfThread(parentPostId, gen.text, gen.mocked ? 'mock' : 'ai')
   if (!created.ok) return { ok: false, message: created.error }
 
   logInfo('generator', `이어쓰기 초안 생성 #${created.id}`, { parent: parentPostId })
   revalidateAll()
   return {
     ok: true,
+    postId: created.id,
     message: gen.mocked
       ? `목업 이어쓰기 초안을 만들었습니다 (#${created.id}).`
       : `이어쓰기 초안을 만들었습니다. 승인 큐에서 확인하세요. (#${created.id})`,

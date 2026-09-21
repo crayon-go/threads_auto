@@ -61,11 +61,11 @@ export type AssetView = {
   fullUrl: string | null
   /** 변형본 미리보기 URL (없으면 null) */
   variationUrl: string | null
-  /** 변형본 썸네일 (카드 안에서 원본 대신 보여 준다 — 실제로 올라가는 쪽이다) */
+  /** 등록된 변형본 썸네일. 원본 대신 카드에 표시한다. */
   variationThumbUrl: string | null
   /** 마지막 변형 실패 사유. 변형본이 없고 실패 기록이 있을 때만 값이 있다 */
   variationError: string | null
-  /** 변형을 재시도 한도까지 실패해 잡이 포기한 사진 — 원본으로 게시된다 */
+  /** 자동 재시도 한도에 도달한 사진. 원본으로 대신 게시하지 않는다. */
   variationGaveUp: boolean
   usedByPostId: number | null
 }
@@ -74,7 +74,7 @@ const STATUS: Record<
   AssetView['status'],
   { label: string; tone: 'neutral' | 'warn' | 'success' | 'danger' }
 > = {
-  inbox: { label: '사용 가능', tone: 'neutral' },
+  inbox: { label: '미사용', tone: 'neutral' },
   reserved: { label: '사용 예정', tone: 'warn' },
   used: { label: '사용 완료', tone: 'success' },
   missing: { label: '파일 없음', tone: 'danger' },
@@ -95,15 +95,16 @@ const SCREEN: Record<
 export function AssetCard({
   asset,
   priority = false,
+  variationDisabledReason,
 }: {
   asset: AssetView
+  variationDisabledReason: string | null
   /** 첫 화면에 보이는 카드에만 true — LCP 이미지를 미리 불러온다 */
   priority?: boolean
 }) {
   const [result, setResult] = useState<{ at: number; r: ActionResult } | null>(null)
   const [pending, startTransition] = useTransition()
-  // 삭제·변형은 각자 진행 상태를 갖는다. 하나의 pending 을 나눠 쓰면 삭제를 누른 카드의
-  // 변형 버튼이 '변형 중' 으로 보이고, 변형 중인 카드의 삭제가 잠긴다 — 둘 다 실제로 겪었다.
+  // 보관·변형은 각자 진행 상태를 갖는다. 변형 작업의 표시와 보관 버튼이 서로 묶이지 않게 한다.
   const [deleting, startDelete] = useTransition()
   const [varPending, startVariation] = useTransition()
   const [hoverCancel, setHoverCancel] = useState(false)
@@ -112,8 +113,7 @@ export function AssetCard({
   const variation = useVariationJob(asset.id)
   const status = STATUS[asset.status]
   const screen = SCREEN[asset.screen]
-  // 검사 판정을 손댈 수 있는 것은 아직 어느 글에도 붙지 않은 사진뿐이다 —
-  // reserved/used 는 post_media 가 경로를 들고 있어 파일을 옮기면 게시가 깨진다
+  // 이 카드의 수동 통과·격리 버튼은 미배정 사진에만 표시한다.
   const screenable = asset.status === 'inbox'
 
   function run(fn: () => Promise<ActionResult>, start = startTransition) {
@@ -130,6 +130,9 @@ export function AssetCard({
   const job = variation.job
   const hasJob = Boolean(job)
   const canVary = asset.kind === 'image' && asset.status !== 'missing' && asset.status !== 'rejected'
+  const creationBlocked = asset.status !== 'inbox' && asset.status !== 'reserved'
+    ? '이미 사용했거나 현재 상태에서는 사진을 변형할 수 없습니다.'
+    : variationDisabledReason
   const failed = !asset.variationUrl && Boolean(asset.variationError)
   // 작업이 끝나 버튼이 사라질 때 hover 상태를 지운다 — 남겨 두면 다음 작업의 버튼이
   // 마우스를 올리지도 않았는데 '취소' 로 뜬다
@@ -158,7 +161,7 @@ export function AssetCard({
               className="h-full w-full object-cover"
             />
           ) : asset.variationThumbUrl ? (
-            // 변형본이 있으면 **변형본** 을 크게 보여 준다 — 실제로 올라가는 사진이 이쪽이다.
+            // 등록된 변형본이 있으면 크게 보여 준다.
             // 원본은 구석에 작게 붙여 "무엇에서 나왔나" 를 잃지 않게 하고, 누르면 나란히 비교한다.
             <>
               <Image
@@ -253,7 +256,7 @@ export function AssetCard({
         ) : asset.variationGaveUp ? (
           <span className="absolute top-1.5 left-1.5">
             <Badge tone="neutral" icon={ImageIcon}>
-              원본으로 게시
+              변형 재시도 필요
             </Badge>
           </span>
         ) : null}
@@ -282,7 +285,7 @@ export function AssetCard({
           <p className="text-xs text-muted-foreground">게시물 #{asset.usedByPostId}</p>
         ) : null}
 
-        {/* 검사 사유는 격리됐을 때만 — 그때는 "왜 막혔나" 가 삭제/되돌리기의 근거다 */}
+        {/* 검사 사유는 격리됐을 때만 표시해 보관·통과 여부를 판단하게 한다. */}
         {asset.screen === 'blocked' && asset.screenReason ? (
           <p className="text-xs text-destructive">
             격리: {asset.screenReason}
@@ -295,10 +298,12 @@ export function AssetCard({
             <p className="font-semibold text-destructive">변형 실패 — {asset.variationError}</p>
             <p className="mt-0.5 text-muted-foreground">
               {asset.variationGaveUp
-                ? '자동 변형은 더 시도하지 않고 원본으로 게시됩니다. 아래에서 직접 다시 시도할 수 있습니다.'
-                : '게시는 막히지 않습니다 — 변형본이 없으면 원본이 올라갑니다.'}
+                ? '자동 재시도가 끝났습니다. 원본은 게시하지 않습니다. 아래에서 변형을 다시 시도하세요.'
+                : '검증된 변형본이 준비될 때까지 이 사진은 게시되지 않습니다.'}
             </p>
           </div>
+        ) : asset.kind === 'image' && !asset.variationUrl && !asset.note ? (
+          <p className="text-xs text-muted-foreground">참고용 원본입니다. 검증된 변형본만 게시합니다.</p>
         ) : asset.note ? (
           <p className="text-xs text-destructive">{asset.note}</p>
         ) : null}
@@ -309,13 +314,17 @@ export function AssetCard({
           </p>
         ) : null}
 
+        {canVary && !job && !asset.variationUrl && creationBlocked ? (
+          <p className="text-xs text-muted-foreground">{creationBlocked}</p>
+        ) : null}
+
         <div className="mt-auto flex flex-wrap gap-1 pt-1">
           {screenable && asset.screen === 'blocked' ? (
             <Button
               size="sm"
               icon={ShieldCheck}
               loading={pending}
-              title="AI 판정이 틀렸다고 보면 눌러 게시 풀(media/ready)로 되돌립니다"
+              title="잘못된 격리 판정을 통과로 바꿉니다. 사진 게시에는 검증된 변형본이 필요합니다"
               onClick={() => run(() => passAsset(asset.id))}
             >
               통과로 되돌리기
@@ -328,7 +337,7 @@ export function AssetCard({
               variant="ghost"
               icon={ShieldAlert}
               loading={pending}
-              title="이 사진을 게시에서 빼고 media/blocked 로 옮깁니다"
+              title="이 사진을 게시 대상에서 제외합니다. 파일 위치는 바뀌지 않습니다"
               onClick={() => run(() => quarantineAsset(asset.id))}
             >
               격리
@@ -350,12 +359,12 @@ export function AssetCard({
             </Button>
           ) : null}
 
-          {asset.status === 'rejected' ? (
+          {asset.status === 'rejected' || asset.status === 'missing' ? (
             <Button
               size="sm"
               icon={RotateCcw}
               loading={pending}
-              title="파일을 고친 뒤 누르면 다시 검사합니다"
+              title={asset.status === 'missing' ? '파일을 원래 위치에 복원한 뒤 다시 검사하세요.' : '파일을 고친 뒤 누르면 다시 검사합니다'}
               onClick={() => run(() => recheckAsset(asset.id))}
             >
               다시 검사
@@ -407,20 +416,21 @@ export function AssetCard({
                 variant="ghost"
                 icon={Undo2}
                 loading={pending}
-                title="변형본을 지우고 원본으로 게시합니다"
+                title="변형 선택만 해제합니다. 파일과 게시 이력은 남고, 미게시 글은 다시 확인해야 합니다"
                 onClick={() => run(() => discardVariation(asset.id))}
               >
-                변형 취소
+                변형 선택 해제
               </Button>
             ) : (
               <Button
                 size="sm"
                 icon={failed ? AlertTriangle : Sparkles}
                 loading={varPending}
+                disabled={Boolean(creationBlocked)}
                 className={failed ? 'border-destructive/50 text-destructive' : ''}
                 title={
-                  (failed ? `직전 시도가 실패했습니다: ${asset.variationError}. ` : '') +
-                  '대기열에 넣습니다. 동시에 5장까지 돌고, 1장에 약 2분·약 $0.26 이 듭니다'
+                  creationBlocked ?? ((failed ? `직전 시도가 실패했습니다: ${asset.variationError}. ` : '') +
+                  '대기열에 넣습니다. 동시에 5장까지 돌고, 1장에 약 2분·약 $0.26 이 듭니다')
                 }
                 onClick={() =>
                   run(async () => {
@@ -461,8 +471,7 @@ export function AssetCard({
             </Button>
           ) : null}
 
-          {/* 한 번에 지운다. 확인 단계를 두지 않는 이유: 파일은 media/trash 에 남아 있어
-              잘못 눌러도 되돌릴 수 있고, 격리 사진을 훑어 지우는 작업이 대부분이다. */}
+          {/* 목록에서만 숨긴다. 원본·변형 파일과 게시 이력은 보존한다. */}
           <Button
             size="sm"
             variant="destructive"
@@ -470,9 +479,7 @@ export function AssetCard({
             loading={deleting}
             title={
               (job ? '진행 중인 변형을 끊고 ' : '') +
-              (asset.status === 'reserved'
-                ? '대장에서 지우고 원본을 media/trash 로 옮깁니다. 이 사진이 붙어 있던 게시물에서는 첨부가 떨어집니다'
-                : '대장에서 지우고 원본과 변형본을 media/trash 로 옮깁니다')
+              '라이브러리에서만 숨깁니다. 파일과 게시 이력은 남고, 미게시 글의 첨부는 다시 확인해야 합니다'
             }
             onClick={() =>
               run(async () => {
@@ -482,7 +489,7 @@ export function AssetCard({
               }, startDelete)
             }
           >
-            삭제
+            목록에서 보관
           </Button>
         </div>
       </div>
@@ -543,21 +550,21 @@ function CompareDialog({
         </div>
         <div className="grid gap-2 overflow-auto p-3 sm:grid-cols-2">
           <figure className="m-0">
-            <figcaption className="mb-1 text-xs font-semibold text-muted-foreground">원본</figcaption>
+            <figcaption className="mb-1 text-xs font-semibold text-muted-foreground">원본 (참고용, 게시 안 함)</figcaption>
             {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 이고 크기가 가변이라 next/image 최적화가 무의미하다 */}
             <img src={originalUrl} alt={`${filename} 원본`} className="w-full rounded-[var(--radius-md)]" />
           </figure>
           <figure className="m-0">
             <figcaption className="mb-1 text-xs font-semibold text-muted-foreground">
-              변형 (게시에 사용됨)
+              등록된 변형본
             </figcaption>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={variationUrl} alt={`${filename} 변형`} className="w-full rounded-[var(--radius-md)]" />
           </figure>
         </div>
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
-          얼굴·체형·옷차림이 바뀌었다면 &lsquo;변형 취소&rsquo; 를 눌러 원본으로 게시하세요. 반복해서 어긋나면
-          설정에서 변형 프롬프트를 조정하는 편이 낫습니다.
+          얼굴·체형·옷차림이 바뀌었다면 &lsquo;변형 선택 해제&rsquo; 후 다시 만드세요.
+          파일과 게시 이력은 남으며, 미게시 글은 다시 확인해야 합니다. 원본은 게시하지 않습니다.
         </p>
       </div>
     </Overlay>

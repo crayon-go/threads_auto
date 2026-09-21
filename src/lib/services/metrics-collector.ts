@@ -28,6 +28,7 @@ import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
 import { hasToken } from '@/lib/settings'
 import { SQL_NOW } from '@/lib/time'
+import { apiPause } from '@/lib/api-block'
 
 /** 게시물 지표를 갱신할 기간. 이보다 오래된 글의 수치는 사실상 움직이지 않는다. */
 const POST_LOOKBACK_DAYS = 30
@@ -140,9 +141,10 @@ function hasAnyValue(map: InsightMap): boolean {
  * 특히 `clicks` 는 링크를 한 번도 붙이지 않은 계정에서 빈 응답이 오는데, 그것 때문에
  * 팔로워 추이가 끊기면 대시보드의 가장 중요한 선이 사라진다.
  */
-async function collectAccountSnapshot(errors: string[]): Promise<boolean> {
+async function collectAccountSnapshot(errors: string[]): Promise<{ snapshot: boolean; halted?: ThreadsApiError }> {
   let totals: InsightMap = {}
   let followers: InsightMap = {}
+  let halted: ThreadsApiError | undefined
 
   try {
     totals = await getUserInsights(USER_TOTAL_METRICS)
@@ -152,7 +154,7 @@ async function collectAccountSnapshot(errors: string[]): Promise<boolean> {
     // 계정 차단은 모든 엔드포인트가 같은 오류를 준다 → 팔로워 호출도 낭비다
     if (
       e instanceof ThreadsApiError &&
-      (e.isAuthError || e.isRateLimited || e.isAccessBlocked)
+      (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError)
     ) {
       throw e
     }
@@ -163,12 +165,13 @@ async function collectAccountSnapshot(errors: string[]): Promise<boolean> {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     errors.push(`팔로워 수: ${msg}`)
+    if (e instanceof ThreadsApiError && (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError)) halted = e
   }
 
   const merged: InsightMap = { ...totals, ...followers }
   if (!hasAnyValue(merged)) {
     logWarn('metrics', '계정 지표가 비어 있어 스냅샷을 남기지 않았습니다')
-    return false
+    return { snapshot: false, halted }
   }
 
   getDb()
@@ -186,7 +189,7 @@ async function collectAccountSnapshot(errors: string[]): Promise<boolean> {
       quotes: merged.quotes ?? null,
       clicks: merged.clicks ?? null,
     })
-  return true
+  return { snapshot: true, halted }
 }
 
 type TargetPost = { id: number; threads_media_id: string }
@@ -219,9 +222,16 @@ export async function collectMetrics(): Promise<CollectResult> {
     blocked: false,
   }
   if (!hasToken() && !isMockMode()) return result
+  const pause = apiPause('insights')
+  if (pause) return { ...result, blocked: pause.reason === 'access', errors: [pause.message] }
 
   try {
-    result.snapshot = await collectAccountSnapshot(result.errors)
+    const collected = await collectAccountSnapshot(result.errors)
+    result.snapshot = collected.snapshot
+    if (collected.halted) {
+      result.blocked = collected.halted.isAccessBlocked
+      return result
+    }
   } catch (e) {
     // 인증 실패·쿼터 초과·계정 차단은 게시물 지표도 똑같이 실패한다 → 호출을 더 낭비하지 않는다
     const msg = e instanceof Error ? e.message : String(e)
@@ -242,6 +252,8 @@ export async function collectMetrics(): Promise<CollectResult> {
   )
 
   for (const post of posts) {
+    const pause = apiPause('insights')
+    if (pause) { result.errors.push(pause.message); result.blocked = pause.reason === 'access'; break }
     let insights: InsightMap
     try {
       insights = await getMediaInsights(post.threads_media_id)
@@ -251,7 +263,7 @@ export async function collectMetrics(): Promise<CollectResult> {
       // 토큰이 죽었거나 쿼터를 넘겼거나 차단됐으면 나머지 게시물도 전부 실패한다 → 즉시 중단
       if (e instanceof ThreadsApiError) {
         if (e.isAccessBlocked) result.blocked = true
-        if (e.isAuthError || e.isRateLimited || e.isAccessBlocked) break
+        if (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError) break
       }
       continue
     }

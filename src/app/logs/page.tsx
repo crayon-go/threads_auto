@@ -17,8 +17,7 @@ export const dynamic = 'force-dynamic'
  * 설계 결정
  * - **오류만 보기가 기본 동선.** 정상 로그가 훨씬 많아서 섞여 있으면 오류를 못 찾는다
  *   → 상단에 레벨 필터를 두고, 오류가 있으면 개수를 배지로 강조한다.
- * - **detail_json 을 접어서 그대로 보여 준다.** 가공하면 원인 추적에 필요한 필드가 사라진다.
- *   API 응답 원문이 남아 있어야 Meta 쪽 문제인지 우리 문제인지 가려낼 수 있다.
+ * - 상세 정보는 접어서 보여 주되, 인증 정보는 저장·조회 단계에서 가린다.
  */
 
 const LEVEL_META: Record<LogLevel, { label: string; tone: 'neutral' | 'warn' | 'danger'; icon: typeof Info }> = {
@@ -38,7 +37,8 @@ function weekCounts(): Record<LogLevel, number> {
   const rows = getDb()
     .prepare(
       `SELECT level, COUNT(*) AS n FROM activity_log
-        WHERE at >= datetime('now','-7 days') GROUP BY level`,
+        WHERE julianday(at) >= julianday('now','-7 days')
+          AND julianday(at) <= julianday('now') GROUP BY level`,
     )
     .all() as { level: LogLevel; n: number }[]
   const out: Record<LogLevel, number> = { info: 0, warn: 0, error: 0 }
@@ -106,6 +106,8 @@ export default async function LogsPage({
             )
           })}
         </nav>
+
+        <p className="text-xs text-muted-foreground">위 집계는 최근 7일 기준이며, 아래 목록은 선택한 레벨의 최신 {LIMIT}건입니다.</p>
 
         {logs.length === 0 ? (
           <Card>

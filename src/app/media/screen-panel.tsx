@@ -3,8 +3,7 @@
 /**
  * 게시 전 사진 검사 패널.
  *
- * 폴더 세 개(inbox → ready / blocked)를 화면에 그대로 적어 둔다 — Finder 로 파일을
- * 넣고 빼는 사람에게 "지금 이 사진이 어디 있고 왜 거기 있는지" 가 보여야 한다.
+ * 검사 판정과 파일 보관은 별개다. 격리·목록 보관으로 파일을 옮기거나 지우지 않는다.
  *
  * 검사·분류는 요청 밖(백그라운드)에서 돌아 서버가 화면을 밀어 줄 수 없다. 그래서
  * 돌고 있는 동안만 진행 상황을 폴링해 "12/255" 를 그리고, 끝난 것을 감지하면
@@ -142,9 +141,8 @@ export function ScreenPanel({
         <p className="text-muted-foreground">
           사진을 <code className="font-mono">media/inbox</code>(인물 없음)나{' '}
           <code className="font-mono">media/inbox_person</code>(인물)에 넣으면 매일 새벽 03:40 에 한
-          번 검사해서, 통과한 것만 <code className="font-mono">media/ready</code> 로 옮겨 게시에
-          씁니다. 걸린 사진은 <code className="font-mono">media/blocked</code> 로 격리되고 지워지지
-          않습니다. 검사 때 인물 없는 사진의 카테고리(동물·풍경·음식 등)도 함께 매겨집니다.
+          번 검사합니다. 격리된 사진은 게시에서 제외되며 파일 위치는 그대로입니다.
+          사진은 검증된 변형본만 게시합니다. 인물 없는 사진은 카테고리도 함께 분류합니다.
         </p>
         <p className="text-muted-foreground">
           보는 것은 두 가지입니다 — <strong>대한항공이 아닌 항공사 승무복</strong>, 그리고{' '}
@@ -155,17 +153,17 @@ export function ScreenPanel({
 
         {!claudeReady ? (
           <Alert tone="warn" title="Claude 키가 없어 검사가 동작하지 않습니다">
-            검사가 불가능한 동안 사진은 <strong>검사 없이</strong> 게시에 쓰입니다 — 검사 때문에
-            게시가 멈추지 않게 한 선택입니다. 사진 내용은 승인 큐에서 직접 확인하세요.
+            자동 내용 검사를 건너뜁니다. 그래도 사진 게시에는 검증된 변형본이 필요합니다.
+            사진 내용은 승인 큐에서 직접 확인하세요.
           </Alert>
         ) : !enabled ? (
           <Alert tone="warn" title="설정에서 사진 검사가 꺼져 있습니다">
-            새로 넣은 사진이 검사 없이 게시 풀로 들어갑니다. 설정 화면에서 다시 켤 수 있습니다.
+            자동 내용 검사를 건너뜁니다. 검증된 변형본만 게시하는 규칙은 유지됩니다. 설정에서 다시 켤 수 있습니다.
           </Alert>
         ) : blocked > 0 ? (
           <Alert tone="danger" title={`격리된 사진이 ${blocked}장 있습니다`}>
             라이브러리의 &lsquo;격리&rsquo; 탭에서 사유를 확인하세요. 잘못 막힌 것은 &lsquo;통과로
-            되돌리기&rsquo;, 올리면 안 되는 것은 &lsquo;삭제&rsquo; 를 누르면 됩니다.
+            되돌리기&rsquo;, 쓰지 않을 사진은 &lsquo;목록에서 보관&rsquo; 을 누르세요. 파일과 게시 이력은 남습니다.
           </Alert>
         ) : null}
 

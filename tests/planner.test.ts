@@ -1,0 +1,382 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { generateDueSlots } from '@/lib/scheduler/jobs'
+import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
+import { createDraft } from '@/lib/services/composer'
+import { getSettings, setSetting, setSettings, type Settings } from '@/lib/settings'
+import { seoulDateKey, seoulToUtc, toIso } from '@/lib/time'
+import { db } from './setup'
+
+const day = '2026-01-15'
+const at = (hour: number, minute = 0, date = day) => toIso(seoulToUtc(date, hour, minute))
+
+function slots() {
+  return db.prepare("SELECT scheduled_at FROM posts WHERE text='' ORDER BY scheduled_at")
+    .all() as { scheduled_at: string }[]
+}
+
+function seed(opts: {
+  status?: string
+  type?: 'post' | 'reply' | 'self_thread'
+  scheduled?: string | null
+  published?: string | null
+}) {
+  const result = createDraft({ text: 'Existing post', type: opts.type, scheduled_at: opts.scheduled })
+  if (!result.ok) throw new Error(result.error)
+  db.prepare('UPDATE posts SET status=?, published_at=? WHERE id=?')
+    .run(opts.status ?? 'approved', opts.published ?? null, result.id)
+  return result.id
+}
+
+beforeEach(() => {
+  vi.setSystemTime(new Date(at(0, 5)))
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  vi.spyOn(console, 'log').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  setSettings({
+    posts_per_day_min: 3,
+    posts_per_day_max: 3,
+    active_hours_start: 9,
+    active_hours_end: 22,
+    min_gap_minutes: 60,
+  })
+})
+
+afterEach(() => {
+  vi.mocked(Math.random).mockRestore()
+  vi.mocked(console.log).mockRestore()
+  vi.mocked(console.warn).mockRestore()
+})
+
+describe('atomic daily planning', () => {
+  it('keeps a zero draw committed without redrawing after settings change', async () => {
+    setSettings({ posts_per_day_min: 0, posts_per_day_max: 3 })
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(getSettings().last_planned_date).toBe(day)
+    expect(Math.random).toHaveBeenCalledTimes(1)
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3 })
+    vi.mocked(Math.random).mockClear()
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+
+  it('respects a legacy marker with no records', async () => {
+    setSetting('last_planned_date', day)
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(Math.random).not.toHaveBeenCalled()
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual([])
+  })
+
+  it('fails closed on a settings SELECT error without redrawing a committed zero day', async () => {
+    setSettings({ posts_per_day_min: 0, posts_per_day_max: 0 })
+    await planToday()
+    expect(getSettings().last_planned_date).toBe(day)
+    const settings = db.prepare('SELECT * FROM settings ORDER BY key').all()
+    const logs = db.prepare('SELECT * FROM activity_log').all()
+    vi.mocked(Math.random).mockClear().mockReturnValue(0.999999)
+
+    const failure = new Error('Synthetic settings SELECT failure')
+    const prepare = vi.spyOn(db, 'prepare').mockImplementationOnce((sql) => {
+      expect(sql).toBe('SELECT key, value FROM settings')
+      throw failure
+    })
+    try {
+      await expect(planToday()).rejects.toBe(failure)
+      expect(prepare).toHaveBeenCalledTimes(1)
+    } finally {
+      prepare.mockRestore()
+    }
+
+    expect(db.inTransaction).toBe(false)
+    expect(slots()).toEqual([])
+    expect(db.prepare('SELECT * FROM settings ORDER BY key').all()).toEqual(settings)
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual(logs)
+    expect(Math.random).not.toHaveBeenCalled()
+
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(getSettings().last_planned_date).toBe(day)
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual(logs)
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+
+  it('retries a transient boot planning failure on the next generation tick without entering AI', async () => {
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2, last_planned_date: '2026-01-14' })
+    const failure = new Error('Synthetic transient boot failure')
+    const prepare = vi.spyOn(db, 'prepare').mockImplementationOnce((sql) => {
+      expect(sql).toBe('SELECT key, value FROM settings')
+      throw failure
+    })
+    try {
+      await expect(planToday()).rejects.toBe(failure)
+      expect(prepare).toHaveBeenCalledTimes(1)
+    } finally {
+      prepare.mockRestore()
+    }
+    expect(db.inTransaction).toBe(false)
+    expect(getSettings().last_planned_date).toBe('2026-01-14')
+    expect(slots()).toEqual([])
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual([])
+    expect(Math.random).not.toHaveBeenCalled()
+
+    // Keep the real generation guard armed: both slots are hours beyond its lead time.
+    vi.setSystemTime(new Date(at(0, 10)))
+    await generateDueSlots()
+    expect(slots()).toEqual([9, 10].map((hour) => ({ scheduled_at: at(hour) })))
+    expect(getSettings().last_planned_date).toBe(day)
+    const posts = db.prepare('SELECT * FROM posts ORDER BY id').all()
+    expect(posts).toEqual([9, 10].map((hour) => expect.objectContaining({
+      type: 'post', status: 'draft', text: '', scheduled_at: at(hour),
+      attempt_count: 0, generation_token: null,
+    })))
+    for (const slot of slots()) {
+      expect(new Date(slot.scheduled_at).getTime()).toBeGreaterThan(Date.now() + PLAN_BUFFER_MINUTES * 60_000)
+    }
+
+    vi.mocked(Math.random).mockClear()
+    vi.setSystemTime(new Date(at(0, 15)))
+    await generateDueSlots()
+    expect(db.prepare('SELECT * FROM posts ORDER BY id').all()).toEqual(posts)
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+
+  it('commits drafts once across repeated and concurrent calls', async () => {
+    await Promise.all([planToday(), planToday(), planToday()])
+    expect(slots()).toEqual([9, 10, 11].map((hour) => ({ scheduled_at: at(hour) })))
+    expect(db.prepare('SELECT DISTINCT type, status, media_type FROM posts').all())
+      .toEqual([{ type: 'post', status: 'draft', media_type: 'TEXT' }])
+    const logs = db.prepare('SELECT * FROM activity_log').all()
+    vi.mocked(Math.random).mockClear()
+    await planToday()
+    expect(Math.random).not.toHaveBeenCalled()
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual(logs)
+  })
+
+  it('rolls back every slot, log and marker on a mid-insert failure, then retries', async () => {
+    setSetting('last_planned_date', '2026-01-14')
+    seed({ scheduled: at(8) })
+    const posts = db.prepare('SELECT * FROM posts').all()
+    const logs = db.prepare('SELECT * FROM activity_log').all()
+    db.exec(`CREATE TRIGGER fail_second_slot BEFORE INSERT ON posts
+      WHEN NEW.text='' AND (SELECT COUNT(*) FROM posts WHERE text='')=1
+      BEGIN SELECT RAISE(ABORT, 'synthetic slot failure'); END`)
+
+    await expect(planToday()).rejects.toThrow('synthetic slot failure')
+    expect(db.prepare('SELECT * FROM posts').all()).toEqual(posts)
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual(logs)
+    expect(getSettings().last_planned_date).toBe('2026-01-14')
+    expect(db.inTransaction).toBe(false)
+
+    db.exec('DROP TRIGGER fail_second_slot')
+    await planToday()
+    expect(slots()).toHaveLength(2)
+    expect(getSettings().last_planned_date).toBe(day)
+  })
+
+  it('draws under the transaction and writes the marker only after every slot', async () => {
+    vi.mocked(Math.random).mockImplementation(() => {
+      expect(db.inTransaction).toBe(true)
+      expect(getSettings().last_planned_date).toBe('')
+      return 0
+    })
+    db.exec(`CREATE TRIGGER require_completed_slots BEFORE INSERT ON settings
+      WHEN NEW.key='last_planned_date' AND (SELECT COUNT(*) FROM posts WHERE text='')<>3
+      BEGIN SELECT RAISE(ABORT, 'marker before slots'); END`)
+    await planToday()
+    expect(slots()).toHaveLength(3)
+    expect(getSettings().last_planned_date).toBe(day)
+  })
+
+  it('rolls back all slots and logs if the final marker cannot be written', async () => {
+    db.exec(`CREATE TRIGGER fail_marker BEFORE INSERT ON settings
+      WHEN NEW.key='last_planned_date'
+      BEGIN SELECT RAISE(ABORT, 'synthetic marker failure'); END`)
+    await expect(planToday()).rejects.toThrow('synthetic marker failure')
+    expect(slots()).toEqual([])
+    expect(db.prepare('SELECT * FROM activity_log').all()).toEqual([])
+    expect(getSettings().last_planned_date).toBe('')
+  })
+})
+
+describe('daily cap and spacing', () => {
+  it.each([0, 0.999999])('draws the inclusive configured bounds (random %s)', async (random) => {
+    setSettings({ posts_per_day_min: 1, posts_per_day_max: 4 })
+    vi.mocked(Math.random).mockReturnValue(random)
+    await planToday()
+    expect(slots()).toHaveLength(random === 0 ? 1 : 4)
+  })
+
+  it('counts scheduled and published timestamps once per post and uses actual time for spacing', async () => {
+    seed({ status: 'published', scheduled: at(8), published: at(9, 30) })
+    seed({ scheduled: at(12) })
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(10, 30) }])
+  })
+
+  it('counts failed schedules but excludes rejected posts, replies and self threads', async () => {
+    seed({ status: 'failed', scheduled: at(9) })
+    seed({ status: 'rejected', scheduled: at(10) })
+    seed({ type: 'reply', scheduled: at(10) })
+    seed({ type: 'self_thread', scheduled: at(11) })
+    await planToday()
+    expect(slots()).toEqual([10, 11].map((hour) => ({ scheduled_at: at(hour) })))
+  })
+
+  it('does not add posts when existing count already exceeds the current cap', async () => {
+    for (const hour of [8, 10, 12]) seed({ scheduled: at(hour) })
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2 })
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(getSettings().last_planned_date).toBe(day)
+  })
+
+  it('never duplicates times even when the configured gap is zero', async () => {
+    setSetting('min_gap_minutes', 0)
+    seed({ scheduled: at(9) })
+    await planToday()
+    expect(slots()).toEqual([1, 2].map((minute) => ({ scheduled_at: at(9, minute) })))
+  })
+
+  it.each<Partial<Settings>>([
+    { posts_per_day_min: 4, posts_per_day_max: 2 },
+    { posts_per_day_max: 11 },
+    { posts_per_day_min: -1 },
+    { posts_per_day_min: 1.5 },
+    { active_hours_start: 22, active_hours_end: 22 },
+    { active_hours_end: 25 },
+    { min_gap_minutes: 721 },
+  ])('rejects invalid bounded settings without committing: %j', async (patch) => {
+    setSettings(patch)
+    await expect(planToday()).rejects.toThrow('하루 게시 계획 설정이 올바르지 않습니다.')
+    expect(slots()).toEqual([])
+    expect(getSettings().last_planned_date).toBe('')
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+})
+
+describe('KST and activity boundaries', () => {
+  it.each([
+    '2026-01-14T15:00:00Z',
+    '2026-01-14T15:00:00.000Z',
+    '2026-01-14T15:00:00.001Z',
+    '2026-01-14 15:00:00',
+    '2026-01-15T00:00:00.000+09:00',
+    '2026-01-14T10:00:00.000-05:00',
+  ])('counts scheduled and published posts at KST midnight in format %s', async (timestamp) => {
+    setSetting('min_gap_minutes', 0)
+    seed({ scheduled: timestamp })
+    seed({ status: 'published', published: timestamp })
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(9) }])
+  })
+
+  it.each([
+    '2026-01-15T15:00:00Z',
+    '2026-01-15T15:00:00.000Z',
+    '2026-01-15 15:00:00',
+    '2026-01-16T00:00:00.000+09:00',
+    '2026-01-15T10:00:00.000-05:00',
+  ])('excludes next KST midnight from both counts and spacing in format %s', async (timestamp) => {
+    setSettings({ posts_per_day_min: 1, posts_per_day_max: 1, active_hours_end: 24, min_gap_minutes: 90 })
+    vi.setSystemTime(new Date(at(22)))
+    vi.mocked(Math.random).mockReturnValue(0.999999)
+    seed({ scheduled: timestamp })
+    seed({ status: 'published', published: timestamp })
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(23, 59) }])
+  })
+
+  it.each([
+    ['2026-01-14T14:05:00Z', 35],
+    ['2026-01-14T14:05:00.000Z', 35],
+    ['2026-01-14T14:05:00.001Z', 36],
+    ['2026-01-14 14:05:00.001', 36],
+    ['2026-01-14T23:05:00.001+09:00', 36],
+    ['2026-01-14T09:05:00.001-05:00', 36],
+    ['2026-01-14T14:04:59.999Z', 35],
+  ])('respects the previous-day gap boundary for %s', async (published, minute) => {
+    setSettings({ posts_per_day_min: 1, posts_per_day_max: 1, active_hours_start: 0, min_gap_minutes: 90 })
+    seed({ status: 'published', published })
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(0, minute) }])
+  })
+
+  it('excludes the closing minute, including midnight at hour 24', async () => {
+    setSettings({ posts_per_day_min: 1, posts_per_day_max: 1, active_hours_end: 24 })
+    vi.mocked(Math.random).mockReturnValue(0.999999)
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(23, 59) }])
+    expect(seoulDateKey(new Date(slots()[0].scheduled_at))).toBe(day)
+  })
+
+  it('commits only the slots that fit before closing, without later topping up', async () => {
+    vi.setSystemTime(new Date(at(21, 29)))
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(21, 59) }])
+    expect(getSettings().last_planned_date).toBe(day)
+    setSetting('min_gap_minutes', 0)
+    await planToday()
+    expect(slots()).toHaveLength(1)
+  })
+
+  it('does not schedule at closing or catch up an exhausted window', async () => {
+    vi.setSystemTime(new Date(at(21, 30)))
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(getSettings().last_planned_date).toBe(day)
+    vi.setSystemTime(new Date(at(23)))
+    await planToday()
+    expect(slots()).toEqual([])
+  })
+
+  it('late boot plans only today and preserves a full 30 minute lead including seconds', async () => {
+    setSetting('last_planned_date', '2026-01-01')
+    vi.setSystemTime(new Date('2026-01-15T09:00:30.500Z')) // KST 18:00:30.500
+    await planToday()
+    expect(slots()).toEqual([18, 19, 20].map((hour) => ({ scheduled_at: at(hour, 31) })))
+    expect(getSettings().last_planned_date).toBe(day)
+  })
+
+  it('starts a new draw at KST midnight, not UTC midnight', async () => {
+    setSettings({ posts_per_day_min: 1, posts_per_day_max: 1, active_hours_start: 0, active_hours_end: 24 })
+    vi.setSystemTime(new Date('2026-01-15T14:59:59.999Z'))
+    await planToday()
+    expect(slots()).toEqual([])
+    expect(getSettings().last_planned_date).toBe(day)
+    vi.setSystemTime(new Date('2026-01-15T15:00:00.000Z'))
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(0, 30, '2026-01-16') }])
+    expect(getSettings().last_planned_date).toBe('2026-01-16')
+    vi.mocked(Math.random).mockClear()
+    vi.setSystemTime(new Date('2026-01-16T00:00:00.000Z'))
+    await planToday()
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+
+  it('respects current reservations and the previous day latest publication with seconds', async () => {
+    setSettings({ active_hours_start: 0, active_hours_end: 6, min_gap_minutes: 90 })
+    seed({ status: 'published', published: '2026-01-14T14:50:30Z' }) // Yesterday 23:50:30 KST
+    seed({ scheduled: at(2, 30) })
+    await planToday()
+    // First free minute is 01:21, but that conflicts with the existing 02:30 slot.
+    expect(slots()).toEqual([at(4), at(5, 30)].map((scheduled_at) => ({ scheduled_at })))
+    expect(getSettings().last_planned_date).toBe(day)
+  })
+
+  it('retains cross-midnight gap without counting yesterday toward today', async () => {
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2, active_hours_start: 0, active_hours_end: 4, min_gap_minutes: 90 })
+    seed({ status: 'published', scheduled: at(23, 45, '2026-01-14'), published: '2026-01-14T14:50:30Z' })
+    await planToday()
+    expect(slots()).toEqual([at(1, 21), at(2, 51)].map((scheduled_at) => ({ scheduled_at })))
+  })
+
+  it('counts a post published today but scheduled yesterday, and excludes next midnight', async () => {
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2 })
+    seed({ status: 'published', scheduled: at(23, 30, '2026-01-14'), published: at(0) })
+    seed({ scheduled: at(0, 0, '2026-01-16') })
+    await planToday()
+    expect(slots()).toEqual([{ scheduled_at: at(9) }])
+  })
+})

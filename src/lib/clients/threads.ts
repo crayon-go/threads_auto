@@ -9,12 +9,14 @@
  */
 import { isMockMode } from '@/lib/env'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
-import { noteApiBlocked } from '@/lib/api-block'
+import { recordApiPause, requestPause, type ApiCredential, type ApiPause, type ApiScope } from '@/lib/api-block'
 import { getSettings } from '@/lib/settings'
 import { nowIso, toIso } from '@/lib/time'
+import { sanitizeText } from '@/lib/redact'
 
 const GRAPH = 'https://graph.threads.net'
 const VERSION = 'v1.0'
+const REQUEST_TIMEOUT_MS = 30_000
 
 /* ── 에러 ─────────────────────────────────────────────────── */
 
@@ -26,6 +28,7 @@ export class ThreadsApiError extends Error {
     readonly subcode?: number,
     readonly type?: string,
     readonly fbtraceId?: string,
+    readonly requestSent = true,
   ) {
     super(message)
     this.name = 'ThreadsApiError'
@@ -43,7 +46,7 @@ export class ThreadsApiError extends Error {
 
   /** 권한 미승인 (심사 필요한 scope 등). */
   get isPermissionError(): boolean {
-    return this.code === 10 || (this.code !== undefined && this.code >= 200 && this.code <= 299)
+    return this.status === 403 || this.code === 10 || (this.code !== undefined && this.code >= 200 && this.code <= 299)
   }
 
   /**
@@ -63,6 +66,16 @@ export class ThreadsApiError extends Error {
   }
 }
 
+export class ThreadsRequestPausedError extends ThreadsApiError {
+  constructor(readonly pause: ApiPause) {
+    super(pause.message, pause.reason === 'rate_limit' ? 429 : pause.reason === 'auth' ? 401 : 403,
+      pause.reason === 'access' ? 200 : undefined, undefined, undefined, undefined, false)
+    this.name = 'ThreadsRequestPausedError'
+  }
+  get isAccessBlocked(): boolean { return this.pause.reason === 'access' }
+  get isPermissionError(): boolean { return this.pause.reason === 'permission' }
+}
+
 /* ── 저수준 요청 ───────────────────────────────────────────── */
 
 type QueryValue = string | number | boolean | undefined | null
@@ -79,9 +92,7 @@ function buildUrl(path: string, query: Record<string, QueryValue>): string {
 }
 
 /** 로그와 예외 메시지에서 토큰을 지운다. 로그 파일에 시크릿이 남지 않게. */
-function redact(s: string): string {
-  return s.replace(/(access_token=)[^&\s]+/g, '$1<redacted>')
-}
+const redact = (s: string, secrets: string[] = []) => sanitizeText(s, secrets)
 
 type MetaErrorBody = {
   error?: {
@@ -97,11 +108,21 @@ async function request<T>(
   method: 'GET' | 'POST',
   path: string,
   query: Record<string, QueryValue>,
-  opts: { label: string; body?: Record<string, QueryValue> } = { label: path },
+  opts: { label: string; body?: Record<string, QueryValue>; probe?: boolean; expectedCredential?: ApiCredential } = { label: path },
 ): Promise<T> {
   const url = buildUrl(path, method === 'GET' ? query : {})
-
-  const init: RequestInit = { method, headers: { Accept: 'application/json' } }
+  if (new URL(url).origin !== GRAPH) throw new ThreadsApiError('Threads API 주소가 올바르지 않습니다.', 400, undefined, undefined, undefined, undefined, false)
+  const settings = getSettings()
+  const token = String(query.access_token ?? opts.body?.access_token ?? new URL(url).searchParams.get('access_token') ?? '')
+  const credential: ApiCredential = { token, revision: settings.token_credential_revision }
+  const secrets = [token, ...Object.entries({ ...query, ...opts.body })
+    .filter(([key, value]) => /token|secret|code/i.test(key) && typeof value === 'string')
+    .map(([, value]) => String(value))].filter(Boolean)
+  const scope: ApiScope = /Insights/.test(opts.label) ? 'insights'
+    : /Conversation|manageReply/.test(opts.label) ? 'replies'
+      : /Container|PublishingLimit/.test(opts.label) ? 'publish'
+        : /Profile|Token/.test(opts.label) ? 'profile' : 'read'
+  const init: RequestInit = { method, redirect: 'error', headers: { Accept: 'application/json' } }
   if (method === 'POST') {
     // Graph API 는 POST 도 form-urlencoded 를 받는다. 토큰이 URL 에 남지 않는 이점도 있다.
     const form = new URLSearchParams()
@@ -113,60 +134,88 @@ async function request<T>(
     init.headers = { ...init.headers, 'Content-Type': 'application/x-www-form-urlencoded' }
   }
 
-  let res: Response
-  try {
-    res = await fetch(url, init)
-  } catch (e) {
-    logError('threads', `${opts.label} 네트워크 실패`, { url: redact(url), error: e })
-    throw new ThreadsApiError(
-      `Threads API 연결 실패 (${opts.label}). 네트워크를 확인하세요.`,
-      0,
-    )
+  // These GET endpoints mutate tokens. Never retry them or any POST automatically.
+  const safeRead = method === 'GET' && !/\/(?:refresh_access_token|access_token)$/.test(new URL(url).pathname)
+  for (let attempt = 0; ; attempt++) {
+    if (opts.expectedCredential) {
+      const current = getSettings()
+      if (token !== opts.expectedCredential.token || current.threads_access_token !== token ||
+          current.token_credential_revision !== opts.expectedCredential.revision) {
+        throw new ThreadsRequestPausedError({ reason: 'auth', until: null, message: '조회 중 계정 연결이 변경돼 요청을 중단했습니다.' })
+      }
+    }
+    const pause = requestPause(credential, scope, opts.probe)
+    if (pause) throw new ThreadsRequestPausedError(pause)
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let retryMs = 500
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          reject(new ThreadsApiError(`Threads API 응답이 ${REQUEST_TIMEOUT_MS / 1000}초 안에 완료되지 않았습니다 (${opts.label}).`, 0))
+        }, REQUEST_TIMEOUT_MS)
+      })
+      const { res, raw } = await Promise.race([
+        (async () => {
+          const res = await fetch(url, { ...init, signal: controller.signal })
+          const raw = await res.text()
+          return { res, raw }
+        })(), deadline,
+      ])
+      const retryAfter = res.headers.get('retry-after')
+      const seconds = retryAfter !== null && /^\d+(?:\.\d+)?$/.test(retryAfter.trim()) ? Number(retryAfter) : NaN
+      const retryAfterMs = Number.isFinite(seconds) ? seconds * 1000 : retryAfter ? Date.parse(retryAfter) - Date.now() : NaN
+      if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) retryMs = Math.max(retryMs, retryAfterMs)
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch {
+        if (res.ok) throw new ThreadsApiError('Threads API 응답 형식이 올바르지 않습니다.', 0)
+        parsed = {}
+      }
+      const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as MetaErrorBody : null
+      if (!res.ok || body?.error) {
+        const err = body?.error ?? {}
+        const apiError = new ThreadsApiError(redact(err.message || `HTTP ${res.status}`, secrets), res.status,
+          err.code, err.error_subcode, err.type, err.fbtrace_id)
+        try {
+          if (apiError.isRateLimited) recordApiPause(credential, scope, 'rate_limit', Math.max(1000, Number.isFinite(retryAfterMs) ? retryAfterMs : 300_000))
+          else if (apiError.isAccessBlocked) recordApiPause(credential, scope, 'access')
+          else if (apiError.isAuthError) recordApiPause(credential, scope, 'auth')
+          else if (apiError.isPermissionError) recordApiPause(credential, scope, 'permission')
+        } catch { logWarn('threads', 'API 중단 상태를 저장하지 못했습니다') }
+        throw apiError
+      }
+      if (!body) throw new ThreadsApiError('Threads API 응답 형식이 올바르지 않습니다.', 0)
+      try { logRateLimit(res, opts.label, credential, scope) } catch { /* Observation must not change the API outcome. */ }
+      return parsed as T
+    } catch (e) {
+      const error = e instanceof ThreadsApiError ? e
+        : new ThreadsApiError(`Threads API 연결 또는 응답 수신 실패 (${opts.label}).`, 0)
+      const transient = (error.status === 0 || error.status >= 500) && error.code !== 100 &&
+        !error.isRateLimited && !error.isAuthError && !error.isAccessBlocked && !error.isPermissionError
+      if (safeRead && transient && attempt === 0 && retryMs <= 2000) {
+        if (timer) clearTimeout(timer)
+        await new Promise((resolve) => setTimeout(resolve, retryMs))
+        continue
+      }
+      if (transient) {
+        try { recordApiPause(credential, scope, 'transient', Math.max(30_000, retryMs)) } catch { /* Best effort. */ }
+      }
+      logError('threads', `${opts.label} 실패: ${redact(error.message, secrets)}`, {
+        status: error.status, code: error.code, url: redact(url, secrets),
+      })
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
-
-  logRateLimit(res, opts.label)
-
-  const raw = await res.text()
-  let parsed: unknown
-  try {
-    parsed = raw ? JSON.parse(raw) : {}
-  } catch {
-    parsed = { error: { message: raw.slice(0, 300) } }
-  }
-
-  if (!res.ok) {
-    const err = (parsed as MetaErrorBody).error ?? {}
-    const apiError = new ThreadsApiError(
-      err.message || `HTTP ${res.status}`,
-      res.status,
-      err.code,
-      err.error_subcode,
-      err.type,
-      err.fbtrace_id,
-    )
-    logError('threads', `${opts.label} 실패: ${apiError.message}`, {
-      status: res.status,
-      code: err.code,
-      subcode: err.error_subcode,
-      url: redact(url),
-    })
-    // 차단은 여기서만 알 수 있다. 실패 종류가 다르면(쿼터·잘못된 파라미터) 상태를 건드리지
-    // 않는다 — 그런 실패는 차단이 풀렸다는 근거가 못 된다.
-    if (apiError.isAccessBlocked) noteApiBlocked(true)
-    throw apiError
-  }
-
-  // 성공했으면 차단이 풀린 것이다. 사용자가 Meta 쪽에서 해결한 뒤 화면이 스스로 정상으로
-  // 돌아가야 한다 — 그러려면 성공 응답도 관측해야 한다.
-  noteApiBlocked(false)
-  return parsed as T
 }
 
 /**
  * Meta 는 사용량을 응답 헤더로 알려준다. 한도에 가까워지면 경고로 남긴다.
  * 헤더가 없는 엔드포인트도 있어서 없으면 조용히 지나간다.
  */
-function logRateLimit(res: Response, label: string) {
+function logRateLimit(res: Response, label: string, credential: ApiCredential, scope: ApiScope) {
   const raw = res.headers.get('x-app-usage') || res.headers.get('X-App-Usage')
   if (!raw) return
   try {
@@ -175,6 +224,7 @@ function logRateLimit(res: Response, label: string) {
     if (peak >= 80) {
       logWarn('threads', `API 사용량 ${peak}% (${label}) — 한도에 근접했습니다`, usage)
     }
+    if (peak >= 95) recordApiPause(credential, scope, 'rate_limit', 60_000)
   } catch {
     // 헤더 포맷이 바뀌었을 뿐이므로 무시
   }
@@ -228,7 +278,23 @@ export async function getProfile(token?: string): Promise<ThreadsProfile> {
   return request<ThreadsProfile>('GET', 'me', {
     fields: PROFILE_FIELDS,
     access_token: token ?? accessToken(),
-  }, { label: 'getProfile' })
+  }, { label: 'getProfile', probe: token !== undefined })
+}
+
+export async function debugToken(token?: string): Promise<{
+  isValid: boolean; userId: string; expiresAt: string | null; issuedAt: string | null; scopes: string[]
+}> {
+  const selected = token ?? accessToken()
+  const res = await request<{ data?: { is_valid?: boolean; user_id?: string; expires_at?: number; issued_at?: number; scopes?: string[] } }>(
+    'GET', `${GRAPH}/debug_token`, { input_token: selected, access_token: selected },
+    { label: 'debugToken', probe: token !== undefined },
+  )
+  const data = res.data
+  const date = (seconds: unknown) => typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 && seconds < 8.64e12
+    ? toIso(new Date(seconds * 1000)) : null
+  return { isValid: data?.is_valid === true, userId: typeof data?.user_id === 'string' ? data.user_id : '',
+    expiresAt: date(data?.expires_at), issuedAt: date(data?.issued_at),
+    scopes: Array.isArray(data?.scopes) ? data.scopes.filter((scope): scope is string => typeof scope === 'string') : [] }
 }
 
 /* ── 게시 ─────────────────────────────────────────────────── */
@@ -287,6 +353,7 @@ export async function createContainer(input: CreateContainerInput): Promise<stri
     label: 'createContainer',
     body,
   })
+  if (typeof res.id !== 'string' || !res.id.trim()) throw new ThreadsApiError('컨테이너 응답에 유효한 ID가 없습니다.', 0)
   logInfo('threads', `컨테이너 생성 ${input.media_type}`, { id: res.id })
   return res.id
 }
@@ -302,6 +369,7 @@ export async function publishContainer(creationId: string): Promise<string> {
     label: 'publishContainer',
     body: { creation_id: creationId, access_token: accessToken() },
   })
+  if (typeof res.id !== 'string' || !res.id.trim()) throw new ThreadsApiError('게시 응답에 유효한 ID가 없습니다. 실제 게시 여부를 확인해야 합니다.', 0)
   logInfo('threads', '게시 완료', { creationId, mediaId: res.id })
   return res.id
 }
@@ -343,6 +411,94 @@ export async function getPost(mediaId: string): Promise<ThreadsPost> {
     fields: POST_FIELDS,
     access_token: accessToken(),
   }, { label: 'getPost' })
+}
+
+export type PublicationCredential = ApiCredential & { userId: string }
+export type PublicationEvidence = {
+  id: string
+  ownerId: string
+  text: string
+  mediaType: MediaType
+  timestamp: string
+  permalink: string
+  replyToId: string | null
+}
+
+/** Metadata proof only; attachments must be confirmed by the operator. No mock success.
+ * Fields: fbsamples/threads_api Postman collection at 854fc140a37e20f6a7086cf3ee0065f99d41f646.
+ */
+export async function getPublicationEvidence(
+  identifier: string, credential: PublicationCredential, isReply: boolean,
+): Promise<PublicationEvidence> {
+  const invalid = () => new Error('게시 증거를 확인하지 못했습니다. 내 Threads 게시물의 숫자 미디어 ID와 계정 연결을 확인하세요.')
+  const numeric = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,39}$/.test(value)
+  const postPath = (value: unknown): string | null => {
+    if (typeof value !== 'string' || value.length > 2048 || /[\s\\]/.test(value) ||
+        !/^https:\/\/(?:www\.)?threads\.(?:net|com)\/@[A-Za-z0-9_.]+\/post\/[A-Za-z0-9_-]+\/?(?:[?#].*)?$/.test(value)) return null
+    try {
+      const url = new URL(value)
+      if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+          !['threads.net', 'www.threads.net', 'threads.com', 'www.threads.com'].includes(url.hostname) ||
+          !/^\/@[A-Za-z0-9_.]+\/post\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) return null
+      return url.pathname.replace(/\/$/, '')
+    } catch { return null }
+  }
+  const input = typeof identifier === 'string' ? identifier.trim() : ''
+  let mediaId = numeric(input) ? input : null
+  const path = mediaId ? null : postPath(input)
+  if ((!mediaId && !path) || isMockMode() || !credential.token || !numeric(credential.userId)) throw invalid()
+  const assertCurrent = () => {
+    const current = getSettings({ strict: true })
+    if (current.threads_access_token !== credential.token || current.token_credential_revision !== credential.revision ||
+        current.threads_user_id !== credential.userId) throw new Error('조회 중 계정 연결이 변경됐습니다. 다시 확인하세요.')
+  }
+  const read = async <T>(endpoint: string, fields: string, after?: string): Promise<T> => {
+    assertCurrent()
+    const result = await request<T>('GET', endpoint, {
+      fields, access_token: credential.token, ...(endpoint.includes('/') ? { limit: 50, after } : {}),
+    }, { label: isReply ? 'getConversationPublicationEvidence' : 'getPublicationEvidence', expectedCredential: credential })
+    assertCurrent()
+    return result
+  }
+  const profile = await read<ThreadsProfile>('me', 'id,username')
+  if (profile.id !== credential.userId || typeof profile.username !== 'string' || !profile.username) throw invalid()
+  const fields = 'id,owner,text,media_type,timestamp,username,permalink'
+  type Detail = ThreadsPost & { owner?: { id?: string }; username?: string }
+  // Numeric IDs get direct ownership proof before spending requests on list membership.
+  let detail = mediaId ? await read<Detail>(mediaId, fields) : null
+  if (detail && (detail.id !== mediaId || detail.owner?.id !== profile.id)) throw invalid()
+  let found: ThreadsReply | undefined
+  let after: string | undefined
+  const cursors = new Set<string>()
+  for (let page = 0; page < 3; page++) {
+    // Root membership comes from the own-threads edge, not an unsupported detail is_reply field.
+    const result = await read<Paged<ThreadsReply>>(isReply ? 'me/replies' : 'me/threads',
+      isReply ? 'id,permalink,is_reply,replied_to' : 'id,permalink', after)
+    if (!Array.isArray(result.data) || result.data.length > 50) throw invalid()
+    const matches = result.data.filter((item) => item && (mediaId ? item.id === mediaId : postPath(item.permalink) === path))
+    if (matches.length > 1) throw invalid()
+    if (matches.length === 1) { found = matches[0]; break }
+    // Never follow provider-supplied URLs: even same-origin GETs can mutate tokens.
+    if (!result.paging?.next) break
+    after = result.paging.cursors?.after
+    if (typeof after !== 'string' || !after || after.length > 2048 || cursors.has(after)) throw invalid()
+    cursors.add(after)
+  }
+  if (!found || !numeric(found.id)) throw new Error('최근 게시물 150개 안에서 증거를 찾지 못했습니다. 숫자 미디어 ID를 확인하세요. 확인되지 않은 글은 재게시하지 마세요.')
+  mediaId = found.id
+  detail ??= await read<Detail>(mediaId, fields)
+  const permalinkPath = postPath(detail.permalink)
+  const mediaType = detail.media_type === 'TEXT_POST' ? 'TEXT' : detail.media_type
+  if (detail.id !== mediaId || detail.owner?.id !== profile.id || detail.username !== profile.username ||
+      typeof detail.text !== 'string' || typeof detail.timestamp !== 'string' || !permalinkPath ||
+      postPath(found.permalink) !== permalinkPath || (path && path !== permalinkPath) ||
+      !['TEXT', 'IMAGE', 'VIDEO', 'CAROUSEL'].includes(mediaType ?? '') ||
+      (!isReply && (found.is_reply === true || found.replied_to != null)) ||
+      (isReply && (found.is_reply !== true || !numeric(found.replied_to?.id)))) throw invalid()
+  assertCurrent()
+  return { id: mediaId, ownerId: profile.id, text: detail.text, mediaType: mediaType as MediaType,
+    timestamp: detail.timestamp, permalink: `https://www.threads.com${permalinkPath}`,
+    replyToId: isReply ? found.replied_to!.id : null }
 }
 
 /* ── 답글 조회 ────────────────────────────────────────────── */
@@ -402,12 +558,14 @@ export async function getConversation(
   if (isMockMode()) return mockConversation(mediaId)
 
   const out: ThreadsReply[] = []
+  const settings = getSettings()
+  const expectedCredential = { token: settings.threads_access_token, revision: settings.token_credential_revision }
   // 오래된 답글이 먼저 오게 한다 (reverse=false) — 대화 순서대로 저장되어야 읽기 쉽다
   let query: Record<string, QueryValue> = {
     fields: REPLY_FIELDS,
     reverse: 'false',
     limit: opts.limit ?? 50,
-    access_token: accessToken(),
+    access_token: expectedCredential.token || accessToken(),
   }
   let path: string | undefined = `${mediaId}/conversation`
   const maxPages = opts.maxPages ?? 3
@@ -415,6 +573,7 @@ export async function getConversation(
   for (let page = 0; page < maxPages && path; page++) {
     const res: Paged<ThreadsReply> = await request<Paged<ThreadsReply>>('GET', path, query, {
       label: 'getConversation',
+      expectedCredential,
     })
     out.push(...(res.data ?? []))
     path = res.paging?.next
@@ -608,7 +767,7 @@ export async function getMediaInsights(mediaId: string): Promise<InsightMap> {
     // code 100 = 잘못된 파라미터. 지원되지 않는 metric 이 섞였을 때 나온다.
     // 계정 차단(code 200)은 isPermissionError 범위(200~299)에 걸리지만 metric 과 무관하다 →
     // 여기서 제외하지 않으면 게시물마다 호출이 두 번씩 나가며 전부 같은 오류로 실패한다.
-    if (e instanceof ThreadsApiError && !e.isAccessBlocked && (e.code === 100 || e.isPermissionError)) {
+    if (e instanceof ThreadsApiError && !e.isAccessBlocked && e.code === 100) {
       logWarn('threads', 'shares 지표를 지원하지 않아 핵심 지표만 수집합니다', { mediaId })
       return fetchWith(MEDIA_CORE_METRICS)
     }
@@ -687,12 +846,16 @@ export async function getPublishingLimit(): Promise<PublishingLimit> {
     access_token: accessToken(),
   }, { label: 'getPublishingLimit' })
 
-  const row = res.data?.[0] ?? {}
+  const row = res.data?.[0]
+  if (!row || ![row.quota_usage, row.config?.quota_total, row.reply_quota_usage, row.reply_config?.quota_total]
+    .every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
+    throw new ThreadsApiError('게시 할당량을 확인할 수 없어 게시를 보류합니다.', 0)
+  }
   return {
-    quotaUsage: row.quota_usage ?? 0,
-    quotaTotal: row.config?.quota_total ?? 250,
-    replyUsage: row.reply_quota_usage ?? 0,
-    replyTotal: row.reply_config?.quota_total ?? 1000,
+    quotaUsage: row.quota_usage!,
+    quotaTotal: row.config!.quota_total!,
+    replyUsage: row.reply_quota_usage!,
+    replyTotal: row.reply_config!.quota_total!,
   }
 }
 
@@ -707,6 +870,9 @@ export type TokenResult = {
 }
 
 function toTokenResult(accessTokenValue: string, expiresIn: number): TokenResult {
+  if (typeof accessTokenValue !== 'string' || !accessTokenValue || !Number.isFinite(expiresIn) || expiresIn <= 0 || expiresIn > 31_536_000) {
+    throw new ThreadsApiError('토큰 응답의 값이나 만료 시간이 올바르지 않습니다.', 0)
+  }
   const obtained = new Date()
   return {
     accessToken: accessTokenValue,

@@ -11,18 +11,23 @@
  *   boundary 를 만들어야 한다. 헤더는 api-key 만 넣는다.
  * - 응답은 항상 base64(`data[0].b64_json`). gpt-image 계열은 URL 을 주지 않는다.
  * - 콘텐츠 필터 에러는 chat 과 형태가 다르다: `{"error":{"code":"contentFilter",...}}` (camelCase).
- *   이 경우 호출자가 **원본 사진으로 폴백**해야 한다 (사진을 낭비하지 않도록).
+ *   이 경우 자동 재시도를 중단한다. 원본 사진 게시를 허용하는 의미는 아니다.
  * - 기본 쿼터가 5 images/min 이라 429 는 정상적으로 발생한다 → 백오프 재시도.
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { optionalEnv, requireEnv } from '@/lib/env'
+import { sanitizeText } from '@/lib/redact'
 
-/** 변형이 안전 필터에 막힌 경우. 호출자는 원본으로 폴백해야 한다. */
+const EDIT_TIMEOUT_MS = 10 * 60_000
+const LIST_TIMEOUT_MS = 30_000
+const MAX_RETRY_WAIT_MS = 60_000
+
+/** 변형이 안전 필터에 막힌 경우. 자동 재시도하지 않는다. */
 export class ContentFilterError extends Error {
   constructor(message: string) {
-    super(message)
+    super(sanitizeText(message))
     this.name = 'ContentFilterError'
   }
 }
@@ -32,14 +37,15 @@ export class AzureImageError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    readonly retryAfterMs = 0,
   ) {
-    super(message)
+    super(sanitizeText(message))
     this.name = 'AzureImageError'
   }
 
   /** 쿼터(5 images/min) 또는 일시적 서버 오류 — 재시도할 만하다. */
   get retryable(): boolean {
-    return this.status === 429 || this.status === 0 || this.status >= 500
+    return this.status === 429 || (this.status >= 500 && this.status < 600)
   }
 }
 
@@ -107,6 +113,11 @@ export type EditImageOptions = {
    * 재시도하지 않고 AbortError 를 그대로 던진다.
    */
   signal?: AbortSignal
+  /**
+   * 실제 편집 파이프라인과 모든 파일 작업이 끝나면 이행되는 Promise를 동기적으로 전달한다.
+   * 전달된 Promise는 거부되지 않는다. 취소로 editImage가 먼저 끝나도 정리는 이 Promise 뒤에 한다.
+   */
+  onWorkSettled?: (work: Promise<unknown>) => void
 }
 
 /** 취소 신호로 끊긴 오류인지. fetch 는 DOMException(name='AbortError') 을 던진다. */
@@ -117,55 +128,130 @@ export function isAbortError(e: unknown): boolean {
 /** 기다리는 동안 취소되면 바로 깨어난다 — 재시도 대기 45초를 취소 뒤에도 잠자지 않게. */
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason ?? new DOMException('중단됨', 'AbortError'))
+    if (signal?.aborted) return reject(new DOMException('Request cancelled', 'AbortError'))
     const id = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolve()
     }, ms)
     const onAbort = () => {
       clearTimeout(id)
-      reject(signal?.reason ?? new DOMException('중단됨', 'AbortError'))
+      reject(new DOMException('Request cancelled', 'AbortError'))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 
+async function request(url: string, init: RequestInit, timeoutMs: number, apiKey: string): Promise<{ res: Response; raw: string }> {
+  const controller = new AbortController()
+  const signal = init.signal
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+  try {
+    return await Promise.race([
+      new Promise<never>((_, reject) => {
+        onAbort = () => {
+          reject(new DOMException('Request cancelled', 'AbortError'))
+          controller.abort()
+        }
+        if (signal?.aborted) return onAbort()
+        signal?.addEventListener('abort', onAbort, { once: true })
+        timer = setTimeout(() => {
+          reject(new AzureImageError('Azure request timed out; outcome unknown', 0, 'TIMEOUT'))
+          controller.abort()
+        }, timeoutMs)
+      }),
+      (async () => {
+        if (controller.signal.aborted) throw new DOMException('Request cancelled', 'AbortError')
+        const res = await fetch(url, { ...init, signal: controller.signal })
+        // The deadline includes body consumption, even if fetch already returned headers.
+        return { res, raw: await res.text() }
+      })(),
+    ])
+  } catch (e) {
+    if (signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
+    if (e instanceof AzureImageError) throw e
+    // The server may have generated a paid image before the connection failed.
+    throw new AzureImageError(
+      sanitizeText(`Azure request failed; outcome unknown: ${e instanceof Error ? e.message : String(e)}`, [apiKey]),
+      0,
+      'OUTCOME_UNKNOWN',
+    )
+  } finally {
+    clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener('abort', onAbort)
+  }
+}
+
 /**
  * 이미지를 편집한다.
  *
- * @throws ContentFilterError 안전 필터에 막힌 경우 (호출자가 원본으로 폴백)
+ * @throws ContentFilterError 안전 필터에 막힌 경우
  * @throws AzureImageError 그 외 API 오류
  */
 export async function editImage(opts: EditImageOptions): Promise<EditImageResult> {
-  const maxAttempts = opts.maxAttempts ?? 3
-  let lastError: unknown
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await editImageOnce(opts)
-    } catch (e) {
-      lastError = e
-      // 사용자가 끊은 것은 실패가 아니다 — 재시도하지 않는다
-      if (isAbortError(e) || opts.signal?.aborted) throw e
-      // 필터 차단은 재시도해도 같은 결과다
-      if (e instanceof ContentFilterError) throw e
-      if (e instanceof AzureImageError && !e.retryable) throw e
-      if (attempt < maxAttempts) {
-        // 쿼터가 분당 5장이라 넉넉히 기다린다
-        const waitMs = 15_000 * attempt
-        logWarn('azure-image', `변형 실패 — ${waitMs / 1000}초 후 재시도 (${attempt}/${maxAttempts})`, {
-          error: e instanceof Error ? e.message : String(e),
-        })
-        await sleep(waitMs, opts.signal)
-      }
-    }
+  const maxAttempts = Math.min(3, Math.max(1, Math.trunc(opts.maxAttempts ?? 3) || 1))
+  const deadline = Date.now() + EDIT_TIMEOUT_MS
+  const controller = new AbortController()
+  const cancel = () => controller.abort(new DOMException('Request cancelled', 'AbortError'))
+  const timeout = () => controller.abort(new AzureImageError('Azure edit deadline exceeded', 0, 'TIMEOUT'))
+  const timer = setTimeout(timeout, EDIT_TIMEOUT_MS)
+  const checkActive = () => {
+    if (Date.now() >= deadline) timeout()
+    controller.signal.throwIfAborted()
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  let onStop: (() => void) | undefined
+  try {
+    const stopped = new Promise<never>((_, reject) => {
+      onStop = () => reject(controller.signal.reason)
+      controller.signal.addEventListener('abort', onStop, { once: true })
+      if (opts.signal?.aborted) cancel()
+      else opts.signal?.addEventListener('abort', cancel, { once: true })
+    })
+    const work = (async () => {
+      let waitedMs = 0
+      for (let attempt = 1; ; attempt++) {
+        checkActive()
+        try {
+          const result = await editImageOnce({ ...opts, signal: controller.signal }, deadline, checkActive)
+          checkActive()
+          return result
+        } catch (e) {
+          checkActive()
+          if (!(e instanceof AzureImageError) || !e.retryable || attempt >= maxAttempts) throw e
+          // 쿼터가 분당 5장이라 넉넉히 기다린다
+          const waitMs = Math.max(15_000 * attempt, e.retryAfterMs)
+          if (!Number.isFinite(waitMs) || waitedMs + waitMs > MAX_RETRY_WAIT_MS || waitMs >= deadline - Date.now()) throw e
+          waitedMs += waitMs
+          logWarn('azure-image', `변형 실패 — ${waitMs / 1000}초 후 재시도 (${attempt}/${maxAttempts})`, {
+            error: e.message,
+          })
+          await sleep(waitMs, controller.signal)
+        }
+      }
+    })()
+    const response = Promise.race([stopped, work])
+    try {
+      opts.onWorkSettled?.(work.then(() => undefined, () => undefined))
+    } catch (error) {
+      cancel()
+      await response.catch(() => {})
+      throw error
+    }
+    const result = await response
+    checkActive()
+    return result
+  } finally {
+    clearTimeout(timer)
+    opts.signal?.removeEventListener('abort', cancel)
+    if (onStop) controller.signal.removeEventListener('abort', onStop)
+  }
 }
 
-async function editImageOnce(opts: EditImageOptions): Promise<EditImageResult> {
+async function editImageOnce(opts: EditImageOptions, deadline: number, checkActive: () => void): Promise<EditImageResult> {
+  checkActive()
   const apiKey = requireEnv('AZURE_OPENAI_API_KEY', 'docs 의 Azure 설정을 확인하세요.')
   const bytes = await fs.readFile(opts.imagePath)
+  checkActive()
   const ext = path.extname(opts.imagePath).toLowerCase()
   const mime = ext === '.png' ? 'image/png' : 'image/jpeg'
 
@@ -183,41 +269,45 @@ async function editImageOnce(opts: EditImageOptions): Promise<EditImageResult> {
   form.set('output_format', 'png')
   if (opts.size) form.set('size', opts.size)
 
-  let res: Response
-  try {
-    // Content-Type 을 직접 넣지 않는다 — FormData 가 boundary 를 만들어야 한다.
-    res = await fetch(editsUrl(), {
-      method: 'POST',
-      headers: { 'api-key': apiKey },
-      body: form,
-      signal: opts.signal,
-    })
-  } catch (e) {
-    if (isAbortError(e)) throw e
-    throw new AzureImageError(`Azure OpenAI 연결 실패: ${(e as Error).message}`, 0)
-  }
+  checkActive()
+  const remainingMs = deadline - Date.now()
+  // Content-Type 을 직접 넣지 않는다 — FormData 가 boundary 를 만들어야 한다.
+  const { res, raw } = await request(editsUrl(), {
+    method: 'POST',
+    headers: { 'api-key': apiKey },
+    body: form,
+    signal: opts.signal,
+  }, remainingMs, apiKey)
+  checkActive()
 
-  const raw = await res.text()
   let parsed: EditResponse
   try {
     parsed = raw ? (JSON.parse(raw) as EditResponse) : {}
+    if (!parsed || typeof parsed !== 'object') parsed = {}
   } catch {
-    parsed = { error: { message: raw.slice(0, 300) } }
+    parsed = { error: { message: sanitizeText(raw, [apiKey]).slice(0, 300) } }
   }
 
   if (!res.ok) {
-    const code = parsed.error?.code
-    const message = parsed.error?.message ?? `HTTP ${res.status}`
+    const code = typeof parsed.error?.code === 'string' ? sanitizeText(parsed.error.code, [apiKey]) : undefined
+    const message = sanitizeText(String(parsed.error?.message ?? `HTTP ${res.status}`), [apiKey])
     // 필터 차단: code 가 contentFilter 이거나 결과물 차단 메시지가 온다
     if (code === 'contentFilter' || /safety system|was filtered/i.test(message)) {
-      logWarn('azure-image', '안전 필터에 막혀 원본을 그대로 사용합니다', {
+      logWarn('azure-image', '이미지 생성이 안전 필터에 막혀 자동 재시도를 중단합니다', {
         file: path.basename(opts.imagePath),
         message,
       })
       throw new ContentFilterError(message)
     }
     logError('azure-image', `이미지 변형 실패: ${message}`, { status: res.status, code })
-    throw new AzureImageError(message, res.status, code)
+    const retryAfter = res.headers.get('retry-after')
+    const retryAfterMs = res.headers.get('retry-after-ms')
+    const wait = retryAfterMs !== null && !Number.isNaN(Number(retryAfterMs))
+      ? Number(retryAfterMs)
+      : retryAfter
+        ? (!Number.isNaN(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now())
+        : 0
+    throw new AzureImageError(message, res.status, code, Number.isNaN(wait) ? 0 : Math.max(0, wait))
   }
 
   const images = (parsed.data ?? [])
@@ -225,18 +315,29 @@ async function editImageOnce(opts: EditImageOptions): Promise<EditImageResult> {
     .filter((b): b is string => Boolean(b))
   if (images.length === 0) throw new AzureImageError('응답에 이미지 데이터가 없습니다.', res.status)
 
+  checkActive()
   await fs.mkdir(opts.outDir, { recursive: true })
+  checkActive()
   const base = opts.outBasename ?? path.basename(opts.imagePath, path.extname(opts.imagePath))
   // n=1 은 기존 파일명 규칙(`-gen.png`)을 유지한다 — media-manager 의 variationPath 가
   // 이 이름으로 캐시를 찾으므로 바꾸면 기존 변형본을 못 찾는다.
-  const paths = await Promise.all(
+  // One rejected write must not report settlement while sibling writes still use outDir.
+  const writes = await Promise.allSettled(
     images.map(async (b64, i) => {
       const name = images.length === 1 ? `${base}-gen.png` : `${base}-gen-${i + 1}.png`
       const outPath = path.join(opts.outDir, name)
+      checkActive()
+      // Dispatched disk writes may finish, but must not report success after cancellation.
       await fs.writeFile(outPath, Buffer.from(b64, 'base64'))
+      checkActive()
       return outPath
     }),
   )
+  checkActive()
+  const paths = writes.map((write) => {
+    if (write.status === 'rejected') throw write.reason
+    return write.value
+  })
 
   // 토큰 과금이라 실비용을 알려면 usage 를 남겨야 한다
   logInfo('azure-image', `이미지 생성 완료 (${paths.length}장)`, {
@@ -267,13 +368,19 @@ export type ImageModel = { deployment: string; model: string }
 export async function listImageModels(): Promise<ImageModel[]> {
   const endpoint = requireEnv('AZURE_OPENAI_ENDPOINT').replace(/\/+$/, '')
   const apiKey = requireEnv('AZURE_OPENAI_API_KEY')
-  const res = await fetch(`${endpoint}/openai/deployments?api-version=2023-03-15-preview`, {
+  const { res, raw } = await request(`${endpoint}/openai/deployments?api-version=2023-03-15-preview`, {
     headers: { 'api-key': apiKey },
-  })
+  }, LIST_TIMEOUT_MS, apiKey)
   if (!res.ok) {
     throw new AzureImageError(`배포 목록을 가져오지 못했습니다 (HTTP ${res.status})`, res.status)
   }
-  const body = (await res.json()) as { data?: { id?: string; model?: string }[] }
+  let body: { data?: { id?: string; model?: string }[] }
+  try {
+    body = JSON.parse(raw)
+    if (!body || !Array.isArray(body.data)) throw new Error('Invalid deployment list')
+  } catch {
+    throw new AzureImageError('Invalid deployment list response', res.status, 'INVALID_RESPONSE')
+  }
   return (body.data ?? [])
     .filter((d) => d.id && /image/i.test(d.model ?? d.id ?? ''))
     .map((d) => ({ deployment: d.id as string, model: d.model ?? (d.id as string) }))

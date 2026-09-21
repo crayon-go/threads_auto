@@ -8,8 +8,8 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
-import { logInfo, logWarn } from '@/lib/activity-log'
 import {
   IMAGE_MAX_ASPECT,
   IMAGE_MAX_BYTES,
@@ -20,17 +20,24 @@ import {
 
 export type ImageInfo = { width: number; height: number; format: string; bytes: number }
 
-export async function readImageInfo(filePath: string): Promise<ImageInfo> {
-  const [meta, stat] = await Promise.all([sharp(filePath).metadata(), fs.stat(filePath)])
-  if (!meta.width || !meta.height) {
-    throw new Error(`이미지 크기를 읽을 수 없습니다: ${path.basename(filePath)}`)
-  }
+async function inspectImage(bytes: Buffer): Promise<{ info: ImageInfo; orientation: number }> {
+  const meta = await sharp(bytes, { failOn: 'warning' }).metadata()
+  if ((meta.pages ?? 1) !== 1) throw new Error('여러 장이 포함된 이미지 파일은 지원하지 않습니다.')
+  // Metadata alone accepts truncated images. Decode every pixel and apply EXIF first.
+  const decoded = await sharp(bytes, { failOn: 'warning' }).rotate().raw().toBuffer({ resolveWithObject: true })
   return {
-    width: meta.width,
-    height: meta.height,
-    format: meta.format ?? 'unknown',
-    bytes: stat.size,
+    info: {
+      width: decoded.info.width,
+      height: decoded.info.height,
+      format: meta.format ?? 'unknown',
+      bytes: bytes.length,
+    },
+    orientation: meta.orientation ?? 1,
   }
+}
+
+export async function readImageInfo(filePath: string): Promise<ImageInfo> {
+  return (await inspectImage(await fs.readFile(filePath))).info
 }
 
 /**
@@ -40,11 +47,11 @@ export async function readImageInfo(filePath: string): Promise<ImageInfo> {
 export function checkImage(info: ImageInfo): string | null {
   const longer = Math.max(info.width, info.height)
   const shorter = Math.min(info.width, info.height)
-  if (shorter === 0) return '이미지 크기가 0입니다.'
+  if (!Number.isFinite(longer) || !Number.isFinite(shorter) || shorter <= 0) return '이미지 크기가 올바르지 않습니다.'
   if (longer / shorter > IMAGE_MAX_ASPECT) {
     return `종횡비가 ${(longer / shorter).toFixed(1)}:1 로 Threads 한도(10:1)를 넘습니다. 잘라서 다시 넣어 주세요.`
   }
-  if (info.width < IMAGE_MIN_WIDTH && info.height < IMAGE_MIN_WIDTH) {
+  if (info.width < IMAGE_MIN_WIDTH) {
     return `이미지가 너무 작습니다 (${info.width}×${info.height}). 폭 ${IMAGE_MIN_WIDTH}px 이상이 필요합니다.`
   }
   return null
@@ -70,52 +77,54 @@ export async function prepareImage(
 ): Promise<PreparedImage> {
   const maxWidth = opts.maxWidth ?? IMAGE_MAX_WIDTH
   const maxBytes = opts.maxBytes ?? IMAGE_MAX_BYTES
+  if (!Number.isInteger(maxWidth) || maxWidth < IMAGE_MIN_WIDTH || !Number.isFinite(maxBytes) || maxBytes <= 0) {
+    throw new Error('이미지 크기나 용량 제한이 올바르지 않습니다.')
+  }
 
-  const info = await readImageInfo(filePath)
+  const input = await fs.readFile(filePath)
+  const { info, orientation } = await inspectImage(input)
   const violation = checkImage(info)
   if (violation) throw new Error(violation)
 
   const needsResize = info.width > maxWidth
   const needsRecompress = info.bytes > maxBytes
   const isJpegOrPng = info.format === 'jpeg' || info.format === 'png'
+  const ext = path.extname(filePath).toLowerCase()
+  const correctExtension = info.format === 'jpeg' ? ['.jpg', '.jpeg'].includes(ext) : ext === '.png'
 
-  if (!needsResize && !needsRecompress && isJpegOrPng) {
+  if (!needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
     return { path: filePath, created: false, info }
   }
 
-  await fs.mkdir(outDir, { recursive: true })
-  const base = path.basename(filePath, path.extname(filePath))
-  const outPath = path.join(outDir, `${base}-fit.jpg`)
-
   // JPEG 로 통일한다 — PNG 는 사진에서 용량이 커서 8MB 를 넘기기 쉽다.
-  let quality = 90
-  let result: ImageInfo | null = null
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await sharp(filePath)
+  let output: Buffer | undefined
+  for (const quality of [90, 75, 60, 45]) {
+    const candidate = await sharp(input, { failOn: 'warning' })
       .rotate() // EXIF 회전을 실제 픽셀에 반영 (Threads 는 EXIF 를 안 본다)
       .resize({ width: Math.min(info.width, maxWidth), withoutEnlargement: true })
       .jpeg({ quality, mozjpeg: true })
-      .toFile(outPath)
-
-    result = await readImageInfo(outPath)
-    if (result.bytes <= maxBytes) break
-    quality -= 15
-    if (quality < 45) break
+      .toBuffer()
+    if (candidate.length <= maxBytes) {
+      output = candidate
+      break
+    }
   }
 
-  if (!result) throw new Error('이미지 변환에 실패했습니다.')
-  if (result.bytes > maxBytes) {
-    logWarn('media', `이미지를 ${formatBytes(maxBytes)} 이하로 줄이지 못했습니다`, {
-      file: path.basename(filePath),
-      bytes: result.bytes,
-    })
+  if (!output) throw new Error(`이미지를 ${formatBytes(maxBytes)} 이하로 줄이지 못했습니다.`)
+  const result = (await inspectImage(output)).info
+  const resultViolation = checkImage(result)
+  if (resultViolation || result.width > maxWidth || result.bytes > maxBytes) {
+    throw new Error(resultViolation ?? '이미지가 크기나 용량 제한을 초과했습니다.')
   }
 
-  logInfo('media', `이미지를 Threads 스펙에 맞췄습니다`, {
-    file: path.basename(filePath),
-    from: `${info.width}×${info.height} ${formatBytes(info.bytes)}`,
-    to: `${result.width}×${result.height} ${formatBytes(result.bytes)}`,
-  })
+  await fs.mkdir(outDir, { recursive: true })
+  const outPath = path.join(outDir, `fit-${randomUUID()}.jpg`)
+  try {
+    await fs.writeFile(outPath, output, { flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await fs.unlink(outPath).catch(() => {})
+    throw error
+  }
 
   return { path: outPath, created: true, info: result }
 }

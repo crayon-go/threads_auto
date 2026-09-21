@@ -30,23 +30,33 @@
  */
 import Anthropic from '@anthropic-ai/sdk'
 import AnthropicBedrock from '@anthropic-ai/bedrock-sdk'
-import type { MessageParam, Tool } from '@anthropic-ai/sdk/resources/messages'
+import type { Message, MessageCreateParamsNonStreaming, MessageParam, Tool } from '@anthropic-ai/sdk/resources/messages'
 import type { z } from 'zod'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { claudeBackend, optionalEnv, requireEnv } from '@/lib/env'
+import { sanitizeText } from '@/lib/redact'
+
+const REQUEST_TIMEOUT_MS = 120_000
+const MAX_RETRY_WAIT_MS = 30_000
+let cachedSecret = ''
 
 export class ClaudeError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly retryAfterMs = 0,
+    private readonly retryForbidden = false,
   ) {
-    super(message)
+    super(sanitizeText(message, cachedSecret ? [cachedSecret] : []))
     this.name = 'ClaudeError'
   }
 
-  /** 429(쿼터)·5xx·네트워크 오류는 다음 주기에 재시도할 만하다. */
+  /** Preserve transient SDK statuses unless the server explicitly forbids retries. */
   get retryable(): boolean {
-    return this.status === 429 || this.status === 0 || this.status >= 500
+    return !this.retryForbidden && (
+      this.status === 408 || this.status === 409 || this.status === 429 || this.status === 0 ||
+      (this.status >= 500 && this.status < 600)
+    )
   }
 }
 
@@ -58,6 +68,10 @@ export class ClaudeNotConfiguredError extends ClaudeError {
       0,
     )
     this.name = 'ClaudeNotConfiguredError'
+  }
+
+  get retryable(): boolean {
+    return false
   }
 }
 
@@ -81,13 +95,16 @@ function messages(): MessagesLike {
   // 백엔드가 바뀌면(키를 새로 넣고 재시작) 캐시를 버린다
   if (cached && cachedFor === backend) return cached
 
+  cachedSecret = requireEnv(backend === 'bedrock' ? 'AWS_BEARER_TOKEN_BEDROCK' : 'ANTHROPIC_API_KEY')
   cached =
     backend === 'bedrock'
       ? new AnthropicBedrock({
-          apiKey: requireEnv('AWS_BEARER_TOKEN_BEDROCK'),
+          apiKey: cachedSecret,
           awsRegion: optionalEnv('BEDROCK_REGION') ?? 'ap-northeast-2',
+          maxRetries: 0,
+          timeout: REQUEST_TIMEOUT_MS,
         }).messages
-      : new Anthropic({ apiKey: requireEnv('ANTHROPIC_API_KEY') }).messages
+      : new Anthropic({ apiKey: cachedSecret, maxRetries: 0, timeout: REQUEST_TIMEOUT_MS }).messages
   cachedFor = backend
   return cached
 }
@@ -153,18 +170,49 @@ function toMessages(prompt: string, images?: ImageInput[]): MessageParam[] {
 
 function wrap(e: unknown): ClaudeError {
   if (e instanceof ClaudeError) return e
-  const status =
-    typeof e === 'object' && e !== null && 'status' in e && typeof e.status === 'number'
-      ? e.status
+  // Unknown local/programming errors must not become retryable transport errors.
+  const status = e instanceof Anthropic.APIError ? (e.status ?? 0) : -1
+  const headers = e instanceof Anthropic.APIError ? e.headers : undefined
+  const retryAfter = headers?.get('retry-after')
+  const retryAfterMs = headers?.get('retry-after-ms')
+  const wait = retryAfterMs !== null && retryAfterMs !== undefined && !Number.isNaN(Number(retryAfterMs))
+    ? Number(retryAfterMs)
+    : retryAfter
+      ? (!Number.isNaN(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now())
       : 0
-  return new ClaudeError(e instanceof Error ? e.message : String(e), status)
+  return new ClaudeError(
+    e instanceof Error ? e.message : String(e),
+    status,
+    Number.isNaN(wait) ? 0 : Math.max(0, wait),
+    headers?.get('x-should-retry') === 'false',
+  )
+}
+
+async function request(params: MessageCreateParamsNonStreaming): Promise<Message> {
+  const client = messages()
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    // SDK timeouts may end at headers. Keep our deadline through body decoding.
+    return await Promise.race([
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new ClaudeError('Claude request timed out', 0))
+          controller.abort()
+        }, REQUEST_TIMEOUT_MS)
+      }),
+      client.create(params, { signal: controller.signal, timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** 자유 텍스트 한 번 받기. */
 export async function generateText(prompt: string, opts: GenerateOptions = {}): Promise<string> {
   const mdl = opts.tier === 'fast' ? fastModel() : model()
   try {
-    const res = await messages().create({
+    const res = await request({
       model: mdl,
       max_tokens: opts.maxTokens ?? 2048,
       // Bedrock 은 enabled/budget_tokens 를 거부한다 — adaptive 또는 disabled 만.
@@ -217,7 +265,7 @@ export async function generateStructured<T>(
   const mdl = opts.tier === 'fast' ? fastModel() : model()
   const name = opts.toolName ?? 'respond'
   try {
-    const res = await messages().create({
+    const res = await request({
       model: mdl,
       max_tokens: opts.maxTokens ?? 4096,
       thinking: opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
@@ -262,11 +310,10 @@ export async function generateStructured<T>(
   }
 }
 
-/**
- * 재시도 래퍼. 429/5xx 에만 지수 백오프로 재시도한다.
- * 스키마 위반(status 0)은 재시도해도 같을 가능성이 높지만 모델 편차가 있어 1회는 준다.
- */
+/** Retry only explicitly retryable Claude errors, with at most three attempts and 30s total backoff. */
 export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  attempts = Math.min(3, Math.max(1, Math.trunc(attempts) || 1))
+  let waitedMs = 0
   let last: unknown
   for (let i = 0; i < attempts; i++) {
     try {
@@ -274,9 +321,11 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<
     } catch (e) {
       last = e
       const err = wrap(e)
-      if (err instanceof ClaudeNotConfiguredError) throw err
+      if (!(e instanceof ClaudeError) || !err.retryable) throw err
       if (i === attempts - 1) break
-      const waitMs = 1000 * 2 ** i
+      const waitMs = Math.max(1000 * 2 ** i, err.retryAfterMs)
+      if (!Number.isFinite(waitMs) || waitedMs + waitMs > MAX_RETRY_WAIT_MS) throw err
+      waitedMs += waitMs
       logWarn('claude', `재시도 ${i + 1}/${attempts - 1} (${waitMs}ms 후): ${err.message}`)
       await new Promise((r) => setTimeout(r, waitMs))
     }

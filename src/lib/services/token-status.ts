@@ -8,8 +8,10 @@ export type TokenStatus = {
   /** 마지막으로 발급·갱신된 시각. 자동 갱신이 실제로 동작했는지 보는 유일한 근거다. */
   obtainedAt: string | null
   daysLeft: number | null
+  expired: boolean
   /** refresh_access_token 은 발급 후 24시간이 지나야 호출 가능 */
   refreshable: boolean
+  refreshDisabledReason: string | null
   severity: TokenSeverity
   headerLabel: string
   message: string
@@ -32,7 +34,9 @@ export function tokenStatus(settings: Settings): TokenStatus {
       expiresAt: null,
       obtainedAt: null,
       daysLeft: null,
+      expired: false,
       refreshable: false,
+      refreshDisabledReason: '저장된 토큰이 없습니다.',
       severity: 'none',
       headerLabel: '토큰 없음',
       message: '설정 화면에서 Threads 액세스 토큰을 등록해야 게시가 가능합니다.',
@@ -44,12 +48,19 @@ export function tokenStatus(settings: Settings): TokenStatus {
   const obtainedAt = settings.token_obtained_at || null
 
   const expMs = expiresAt ? new Date(expiresAt).getTime() : NaN
-  const daysLeft = Number.isNaN(expMs) ? null : Math.floor((expMs - Date.now()) / DAY_MS)
+  const now = Date.now()
+  const daysLeft = Number.isNaN(expMs) ? null : Math.floor((expMs - now) / DAY_MS)
+  const expired = Number.isFinite(expMs) && expMs <= now
 
   const obtainedMs = obtainedAt ? new Date(obtainedAt).getTime() : NaN
-  const refreshable = Number.isNaN(obtainedMs)
-    ? true // 발급 시각을 모르면 시도해 보고 API 응답으로 판단한다
-    : Date.now() - obtainedMs >= DAY_MS && (daysLeft === null || daysLeft > 0)
+  const refreshable = Number.isFinite(obtainedMs) && now - obtainedMs >= DAY_MS &&
+    Number.isFinite(expMs) && !expired
+  const unavailableNote = !Number.isFinite(obtainedMs) || !Number.isFinite(expMs)
+    ? '발급 시각 또는 만료일을 몰라 갱신할 수 없습니다. "계정 정보 새로고침"을 실행하세요.'
+    : '발급 후 24시간이 지나야 갱신할 수 있습니다 (Threads API 제약).'
+  const refreshDisabledReason = refreshable ? null : expired
+    ? '토큰이 만료됐습니다. 새로 발급받아 등록하세요.'
+    : unavailableNote
 
   if (daysLeft === null) {
     return {
@@ -57,23 +68,27 @@ export function tokenStatus(settings: Settings): TokenStatus {
       expiresAt,
       obtainedAt,
       daysLeft: null,
+      expired,
       refreshable,
+      refreshDisabledReason,
       severity: 'warn',
       headerLabel: '토큰 만료일 미확인',
       message:
-        '토큰은 있지만 만료일을 모릅니다. 설정 화면에서 "토큰 정보 새로고침"을 실행하세요.',
+        '토큰은 있지만 만료일을 모릅니다. 설정 화면에서 "계정 정보 새로고침"을 실행하세요.',
       autoRefreshNote:
         '만료일을 몰라 자동 갱신이 시점을 판단할 수 없습니다. 만료일을 먼저 확인하세요.',
     }
   }
 
-  if (daysLeft <= 0) {
+  if (expired) {
     return {
       hasToken: true,
       expiresAt,
       obtainedAt,
       daysLeft,
+      expired,
       refreshable: false,
+      refreshDisabledReason,
       severity: 'critical',
       headerLabel: '토큰 만료됨',
       message:
@@ -83,18 +98,21 @@ export function tokenStatus(settings: Settings): TokenStatus {
   }
 
   if (daysLeft <= 2) {
+    const remaining = daysLeft === 0 ? `${Math.ceil((expMs - now) / 3_600_000)}시간` : `${daysLeft}일`
     return {
       hasToken: true,
       expiresAt,
       obtainedAt,
       daysLeft,
+      expired,
       refreshable,
+      refreshDisabledReason,
       severity: 'critical',
-      headerLabel: `토큰 D-${daysLeft}`,
-      message: `토큰이 ${daysLeft}일 뒤 만료됩니다. 지금 갱신하세요. 만료 후에는 갱신이 불가능합니다.`,
+      headerLabel: daysLeft === 0 ? `토큰 ${remaining} 남음` : `토큰 D-${daysLeft}`,
+      message: `토큰이 ${remaining} 뒤 만료됩니다. ${refreshable ? '지금 갱신하세요.' : unavailableNote} 만료 후에는 갱신이 불가능합니다.`,
       autoRefreshNote: refreshable
         ? '다음 09:00 자동 갱신에서 갱신됩니다. 그때까지 기다리기 위험하니 지금 수동 갱신하세요.'
-        : '발급 후 24시간이 지나지 않아 아직 갱신할 수 없습니다. 24시간 뒤 자동 갱신이 처리합니다.',
+        : unavailableNote,
     }
   }
 
@@ -104,13 +122,15 @@ export function tokenStatus(settings: Settings): TokenStatus {
       expiresAt,
       obtainedAt,
       daysLeft,
+      expired,
       refreshable,
+      refreshDisabledReason,
       severity: 'warn',
       headerLabel: `토큰 D-${daysLeft}`,
       message: `토큰이 ${daysLeft}일 뒤 만료됩니다. 매일 09시 자동 갱신이 동작하는지 확인하세요.`,
       autoRefreshNote: refreshable
         ? '다음 09:00 자동 갱신에서 60일이 다시 채워집니다.'
-        : '발급 후 24시간이 지나야 갱신할 수 있습니다 (Threads API 제약).',
+        : unavailableNote,
     }
   }
 
@@ -119,12 +139,14 @@ export function tokenStatus(settings: Settings): TokenStatus {
     expiresAt,
     obtainedAt,
     daysLeft,
+    expired,
     refreshable,
+    refreshDisabledReason,
     severity: 'ok',
     headerLabel: `토큰 D-${daysLeft}`,
     message: `토큰이 정상입니다. ${daysLeft}일 남았습니다.`,
     // 만료 7일 이내부터만 갱신하는 이유: 갱신은 60일을 다시 채우는 것이므로 매일 해도
     // 이득이 없고 호출만 낭비된다.
-    autoRefreshNote: `만료 7일 이내가 되면 매일 09:00 잡이 자동으로 갱신합니다 (${daysLeft - 7}일 후부터).`,
+    autoRefreshNote: !Number.isFinite(obtainedMs) ? unavailableNote : `만료 7일 이내가 되면 매일 09:00 잡이 자동으로 갱신합니다 (${daysLeft - 7}일 후부터).`,
   }
 }

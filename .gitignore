@@ -43,6 +43,7 @@ yarn-error.log*
 next-env.d.ts
 
 # threads_auto
+/backups/
 /data/*.db
 /data/*.db-journal
 /data/*.db-wal
@@ -53,6 +54,7 @@ next-env.d.ts
 *.log
 /media/inbox/*
 /media/inbox_person/*
+/media/uploads/*
 /media/ready/*
 /media/blocked/*
 /media/trash/*

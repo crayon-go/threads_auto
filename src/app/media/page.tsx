@@ -1,17 +1,18 @@
-import fs from 'node:fs/promises'
 import Link from 'next/link'
-import { Images, Upload } from 'lucide-react'
-import { Alert, Card, CardTitle, EmptyState, PageHeader, Stat } from '@/components/ui'
+import { Archive, Images, Upload } from 'lucide-react'
+import { Alert, Card, CardTitle, EmptyState, LinkButton, PageHeader, Stat } from '@/components/ui'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
+import { getDb } from '@/lib/db'
 import { CATEGORIES, categoryLabel, isCategoryKey } from '@/lib/media/categories'
 import { formatBytes } from '@/lib/media/spec'
 import {
   MAX_VARIATION_ATTEMPTS,
   listAssets,
-  variationPath,
+  type MediaAssetRow,
 } from '@/lib/services/media-manager'
+import type { MediaVariantRow } from '@/lib/services/media-variants'
 import {
   countUncategorized,
   isBulkCategorizeRunning,
@@ -25,6 +26,7 @@ import { AssetCard, type AssetView } from './asset-card'
 import { ScreenPanel } from './screen-panel'
 import { UploadForm } from './upload-form'
 import { VariationBar, VariationTracker } from './variation-tracker'
+import { ArchivedMedia } from './archived-media'
 
 export const dynamic = 'force-dynamic'
 
@@ -54,54 +56,78 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; before?: string }>
 }) {
   const params = await searchParams
-  const view: ViewKey = params.view && params.view in VIEWS ? (params.view as ViewKey) : 'all'
+  const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
+  if (params.view === 'archived') {
+    const cursor = Number(params.before)
+    const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : Number.MAX_SAFE_INTEGER
+    const rows = getDb().prepare(`SELECT a.*, v.path AS variant_path, v.sha256 AS variant_hash
+      FROM media_assets a LEFT JOIN media_variants v ON v.id=a.active_variant_id AND v.asset_id=a.id
+        AND v.source_sha256=a.source_sha256 AND a.kind='image'
+      WHERE a.deleted_at IS NOT NULL AND a.id<? ORDER BY a.id DESC LIMIT 51`).all(before) as
+      (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
+    const shown = rows.slice(0, 50)
+    return <>
+      <PageHeader title="보관한 미디어" description={`총 ${archivedCount}개. 목록에서 보관한 사진과 영상을 다시 확인하고 복원합니다.`} />
+      <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton>
+        {params.before ? <LinkButton href="/media?view=archived">처음으로</LinkButton> : null}</div>
+      <ArchivedMedia assets={shown.map((asset) => ({
+        id: asset.id, filename: asset.filename, kind: asset.kind, used: asset.status === 'used', when: timeAgo(asset.deleted_at),
+        previewUrl: mediaPreviewUrl(asset.variant_path ?? asset.path, asset.kind === 'image' ? 480 : undefined, asset.variant_hash ?? asset.source_sha256 ?? undefined),
+        fullUrl: mediaPreviewUrl(asset.variant_path ?? asset.path, undefined, asset.variant_hash ?? asset.source_sha256 ?? undefined),
+      }))} />
+      {rows.length > 50 ? <div className="mt-3"><LinkButton href={`/media?view=archived&before=${shown[shown.length - 1].id}`}>다음 50개</LinkButton></div> : null}
+    </>
+  }
+  const view: ViewKey = params.view && Object.hasOwn(VIEWS, params.view) ? (params.view as ViewKey) : 'all'
   const cat = params.cat && (isCategoryKey(params.cat) || params.cat === 'none') ? params.cat : null
-  const varFilter: VarKey | null = params.var && params.var in VARS ? (params.var as VarKey) : null
+  const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
 
   const assets = listAssets()
   const settings = getSettings()
   const azureReady = isAzureImageConfigured()
+  const variationDisabledReason = !settings.image_variation_enabled
+    ? '설정에서 사진 변형이 꺼져 있습니다.'
+    : !azureReady ? 'Azure OpenAI 설정을 확인해 주세요.' : null
 
-  const views: AssetView[] = await Promise.all(
-    assets.map(async (a) => {
-      // 파일이 실제로 있는지 확인한다 — 없으면 깨진 <img> 대신 안내를 보여 준다
-      const exists = await fs
-        .access(a.path)
-        .then(() => true)
-        .catch(() => false)
-      const gen = a.kind === 'image' ? await variationPath(a.path) : null
-      // 변형 실패는 note 에 '변형 실패: …' 로 남는다 (media-manager.countVariationFailure).
-      // 변형본이 생기면 note 가 지워지므로, 실패 표시는 변형본이 없을 때만 뜬다.
-      const failNote = !gen && a.note?.startsWith('변형 실패') ? a.note : null
-      return {
-        id: a.id,
-        filename: a.filename,
-        kind: a.kind,
-        status: exists ? a.status : 'missing',
-        size: a.bytes ? formatBytes(a.bytes) : '—',
-        when: timeAgo(a.used_at ?? a.created_at),
-        screen: a.screen_state,
-        screenReason: a.screen_reason,
-        screenFlags: screenFlagLabels(a.screen_flags),
-        subject: a.subject,
-        category: a.category,
-        categoryLabel: categoryLabel(a.category),
-        note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
-        previewUrl: exists ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined) : null,
-        fullUrl: exists ? mediaPreviewUrl(a.path) : null,
-        variationUrl: gen ? mediaPreviewUrl(gen, 900) : null,
-        variationThumbUrl: gen ? mediaPreviewUrl(gen, 480) : null,
-        variationError: failNote ? failNote.replace(/^변형 실패:\s*/, '') : null,
-        // 변형을 한도까지 실패한 사진 — 잡이 더 이상 집지 않으므로 원본으로 게시된다.
-        variationGaveUp:
-          a.kind === 'image' && !gen && a.variation_attempts >= MAX_VARIATION_ATTEMPTS,
-        usedByPostId: a.used_by_post_id,
-      }
-    }),
-  )
+  // 화면에서는 등록 정보만 조회한다. 파일·해시 검증은 생성·승인·게시 단계에서 수행한다.
+  const variants = getDb().prepare(`SELECT v.* FROM media_variants v
+    JOIN media_assets a ON a.active_variant_id=v.id AND a.id=v.asset_id
+      AND a.source_sha256=v.source_sha256
+    WHERE a.deleted_at IS NULL AND a.kind='image'`).all() as MediaVariantRow[]
+  const variantByAsset = new Map(variants.map((v) => [v.asset_id, v]))
+  const views: AssetView[] = assets.map((a) => {
+    const exists = a.status !== 'missing'
+    const gen = variantByAsset.get(a.id)
+    const failNote = !gen && a.variation_attempts > 0 ? a.note : null
+    return {
+      id: a.id,
+      filename: a.filename,
+      kind: a.kind,
+      status: a.status,
+      size: a.bytes ? formatBytes(a.bytes) : '—',
+      when: timeAgo(a.used_at ?? a.created_at),
+      screen: a.screen_state,
+      screenReason: a.screen_reason,
+      screenFlags: screenFlagLabels(a.screen_flags),
+      subject: a.subject,
+      category: a.category,
+      categoryLabel: categoryLabel(a.category),
+      note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
+      previewUrl: exists
+        ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined, a.source_sha256 ?? undefined) : null,
+      fullUrl: exists ? mediaPreviewUrl(a.path, undefined, a.source_sha256 ?? undefined) : null,
+      variationUrl: gen ? mediaPreviewUrl(gen.path, 900, gen.sha256) : null,
+      variationThumbUrl: gen ? mediaPreviewUrl(gen.path, 480, gen.sha256) : null,
+      variationError: failNote ? failNote.replace(/^변형 실패:\s*/, '') : null,
+      // 자동 재시도 한도에 도달해도 원본으로 대신 게시하지 않는다.
+      variationGaveUp:
+        a.kind === 'image' && !gen && a.variation_attempts >= MAX_VARIATION_ATTEMPTS,
+      usedByPostId: a.used_by_post_id,
+    }
+  })
 
   const inbox = views.filter((v) => v.status === 'inbox')
   const reserved = views.filter((v) => v.status === 'reserved')
@@ -110,8 +136,8 @@ export default async function MediaPage({
   const broken = views.filter((v) => v.status === 'rejected' || v.status === 'missing')
   const varied = views.filter((v) => v.variationUrl).length
 
-  // "사용 가능" 은 검사를 통과한 것만 센다 — 검사 대기 중인 사진은 배정되지 않습니다
-  const usable = inbox.filter((v) => v.screen === 'passed' || v.screen === 'skipped')
+  // 검사 상태만 집계한다. 사진의 최종 변형본 검증과는 별개다.
+  const screened = inbox.filter((v) => v.screen === 'passed' || v.screen === 'skipped')
   const awaiting = inbox.filter((v) => v.screen === 'pending')
   const quarantined = views.filter((v) => v.screen === 'blocked')
 
@@ -166,14 +192,15 @@ export default async function MediaPage({
     <>
       <PageHeader
         title="미디어"
-        description="인물 유무는 넣는 폴더가 정합니다 — media/inbox_person 은 인물, media/inbox 는 인물 없음(사물·풍경 등)으로 등록됩니다. AI 는 인물 유무를 판단하지 않고, 인물 없는 사진의 카테고리만 매깁니다. 게시된 사진은 media/used 로 아카이브됩니다."
+        description="media/inbox_person 은 인물, media/inbox 는 인물 없음으로 등록됩니다. 사진은 검증된 변형본만 게시합니다. 게시 후에도 파일 위치는 그대로이며, 목록에서 보관하면 라이브러리에서만 숨겨지고 파일과 게시 이력은 남습니다."
       />
+      <div className="mb-3 flex justify-end"><LinkButton href="/media?view=archived" icon={Archive}>보관함 {archivedCount}개</LinkButton></div>
 
       <div className="flex flex-col gap-3">
         <section className="grid grid-cols-2 gap-2 lg:grid-cols-5">
           <Stat
-            label="사용 가능"
-            value={usable.length}
+            label="검사 통과·생략"
+            value={screened.length}
             sub={reserved.length ? `게시 예정 ${reserved.length}개` : undefined}
           />
           <Stat
@@ -228,18 +255,17 @@ export default async function MediaPage({
 
         {!azureReady ? (
           <Alert tone="warn" title="이미지 변형이 비활성 상태입니다">
-            <code className="font-mono">AZURE_OPENAI_API_KEY</code> 가 없어 사진이 원본 그대로
-            게시됩니다.
+            <code className="font-mono">AZURE_OPENAI_API_KEY</code> 가 없어 새 변형을 만들 수 없습니다.
+            검증된 변형본이 없는 사진은 게시되지 않습니다.
           </Alert>
         ) : !settings.image_variation_enabled ? (
           <Alert tone="info" title="이미지 변형이 설정에서 꺼져 있습니다">
-            사진은 원본 그대로 게시됩니다. 설정 화면에서 다시 켤 수 있습니다.
+            새 변형을 만들지 않습니다. 검증된 변형본이 없는 사진은 게시되지 않으며, 설정에서 다시 켤 수 있습니다.
           </Alert>
         ) : (
-          <Alert tone="info" title="변형은 미리 만들어 둡니다 — 아래 썸네일은 전부 원본입니다">
-            gpt-image-2 편집은 1장에 약 2분, 약 $0.26 이 듭니다. 그래서 게시 시점에 만들지 않고 잡이
-            미리 준비하며, 준비되지 않은 사진은 원본으로 게시됩니다. 변형본은 카드의 &lsquo;원본과
-            비교&rsquo; 로 확인할 수 있습니다.
+          <Alert tone="info" title="사진은 검증된 변형본만 게시합니다">
+            변형은 미리 준비하며 1장에 약 2분, 약 $0.26 이 듭니다. 변형이 있으면 카드에 변형본을,
+            없으면 참고용 원본을 표시합니다. 카드를 눌러 원본과 비교하세요.
           </Alert>
         )}
 
@@ -269,7 +295,7 @@ export default async function MediaPage({
           </CardTitle>
 
           {/* 카테고리는 인물 없는 사진에만 매긴다 — 인물 화면에는 이 줄이 없다 */}
-          {view === 'scene' && sceneViews.length > 0 ? (
+          {view === 'scene' && (sceneViews.length > 0 || cat) ? (
             <nav aria-label="카테고리" className="mb-2 flex flex-wrap gap-1">
               <FilterPill
                 href={`/media?view=scene${varFilter ? `&var=${varFilter}` : ''}`}
@@ -279,7 +305,7 @@ export default async function MediaPage({
               />
               {Object.entries(CATEGORIES).map(([key, label]) => {
                 const n = catCounts.get(key) ?? 0
-                if (n === 0) return null
+                if (n === 0 && cat !== key) return null
                 return (
                   <FilterPill
                     key={key}
@@ -290,7 +316,7 @@ export default async function MediaPage({
                   />
                 )
               })}
-              {uncategorizedScene > 0 ? (
+              {uncategorizedScene > 0 || cat === 'none' ? (
                 <FilterPill
                   href={`/media?view=scene&cat=none${varFilter ? `&var=${varFilter}` : ''}`}
                   label="카테고리 없음"
@@ -303,7 +329,7 @@ export default async function MediaPage({
           ) : null}
 
           {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
-          {beforeVar > 0 && varCounts.done + varCounts.none + varCounts.failed > 0 ? (
+          {varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
             <nav aria-label="변형 상태" className="mb-2 flex flex-wrap items-center gap-1">
               <span className="mr-1 text-xs text-muted-foreground">변형</span>
               <FilterPill href={href({ var: null })} label="전체" count={beforeVar} active={!varFilter} />
@@ -334,9 +360,8 @@ export default async function MediaPage({
 
           {view === 'blocked' && shown.length > 0 ? (
             <Alert tone="danger" title="검사에서 걸러진 사진입니다">
-              파일은 <code className="font-mono">media/blocked</code> 에 있습니다. 사유를 확인하고 —
-              잘못 막힌 것은 &lsquo;통과로 되돌리기&rsquo;, 올리면 안 되는 것이 맞으면
-              &lsquo;삭제&rsquo; 를 누르세요.
+              사유를 확인하고 잘못 막힌 것은 &lsquo;통과로 되돌리기&rsquo;, 쓰지 않을 사진은
+              &lsquo;목록에서 보관&rsquo; 을 누르세요. 파일과 게시 이력은 그대로 남습니다.
             </Alert>
           ) : null}
 
@@ -351,18 +376,23 @@ export default async function MediaPage({
                     : `${VIEWS[view]} 사진이 없습니다`
               }
               description={
-                view === 'blocked'
+                varFilter || (view === 'scene' && cat)
+                  ? '선택한 필터에 맞는 미디어가 없습니다. 필터를 해제해 다른 미디어를 확인하세요.'
+                  : view === 'blocked'
                   ? '검사에서 걸러진 사진이 없습니다.'
                   : view === 'person'
                     ? "인물 사진은 media/inbox_person 에 넣고 'inbox 다시 스캔' 을 누르세요."
                     : "위에서 파일을 업로드하거나, Finder 로 media/inbox 폴더에 넣고 'inbox 다시 스캔' 을 누르세요."
               }
+              action={varFilter || (view === 'scene' && cat)
+                ? <LinkButton href={view === 'all' ? '/media' : `/media?view=${view}`}>필터 해제</LinkButton>
+                : undefined}
             />
           ) : (
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {shown.map((v, i) => (
                 // 첫 줄(최대 5장)만 priority — 그 아래는 lazy 로 둔다
-                <AssetCard key={v.id} asset={v} priority={i < 5} />
+                <AssetCard key={v.id} asset={v} priority={i < 5} variationDisabledReason={variationDisabledReason} />
               ))}
             </ul>
           )}

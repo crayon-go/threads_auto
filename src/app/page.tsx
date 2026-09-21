@@ -27,11 +27,11 @@ import { tokenStatus } from '@/lib/services/token-status'
 import { getSettings } from '@/lib/settings'
 import { getPersona } from '@/lib/services/persona'
 import { recentLogs } from '@/lib/activity-log'
-import { integrationReadiness } from '@/lib/env'
-import { formatSeoul, seoulDateKey, seoulToUtc, timeAgo, toIso } from '@/lib/time'
+import { integrationReadiness, isMockMode } from '@/lib/env'
+import { formatSeoul, parseDbTime, seoulDateKey, seoulToUtc, timeAgo, toIso } from '@/lib/time'
 import { getDb } from '@/lib/db'
 import { POST_TYPE_LABEL } from '@/lib/status'
-import { apiBlockedAt } from '@/lib/api-block'
+import { apiBlockedAt, apiPause } from '@/lib/api-block'
 import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
 export const dynamic = 'force-dynamic'
@@ -42,7 +42,8 @@ export default function HomePage() {
   const persona = getPersona()
   const counts = countByStatus()
   const ready = integrationReadiness()
-  const blockedAt = apiBlockedAt()
+  const blockedAt = isMockMode() ? null : apiBlockedAt()
+  const pause = isMockMode() ? null : apiPause()
 
   const dayKey = seoulDateKey()
   const dayStart = toIso(seoulToUtc(dayKey, 0, 0))
@@ -56,7 +57,10 @@ export default function HomePage() {
     .get() as { followers_count: number | null; taken_at: string } | undefined
 
   const logs = recentLogs(8)
-  const publishedToday = schedule.filter((p) => p.status === 'published').length
+  const publishedToday = schedule.filter((p) => {
+    const at = parseDbTime(p.published_at)?.getTime()
+    return p.status === 'published' && at !== undefined && at >= Date.parse(dayStart) && at < Date.parse(dayEnd)
+  }).length
 
   const setupNeeded = [
     !token.hasToken && 'Threads 액세스 토큰',
@@ -78,16 +82,12 @@ export default function HomePage() {
       />
 
       <div className="flex flex-col gap-3">
-        {/*
-          차단 배너를 토큰 경고보다 위에 둔다. 차단 중에는 토큰을 새로 발급받아도 소용이
-          없으므로(재발급 호출까지 같은 오류로 막힌다) 사용자가 토큰부터 손대면 시간을 버린다.
-        */}
         {blockedAt ? (
           <Alert tone="danger" icon={Ban} title="Meta 가 API 접근을 차단했습니다">
             <p>{ACCESS_BLOCKED_INFO.summary}</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              {timeAgo(blockedAt)}부터 관측됨 · 이 상태에서는 자동 게시·지표 수집·답글이 모두
-              실패합니다. 토큰을 다시 발급해도 풀리지 않습니다(재발급 호출까지 막혀 있습니다).
+              {timeAgo(blockedAt)}부터 관측됨 · 자동 요청을 중단했습니다. Meta 쪽 문제를 해결한 뒤
+              설정의 &lsquo;계정 정보 새로고침&rsquo;으로 연결과 권한을 다시 확인하세요.
             </p>
             <ol className="mt-1.5 flex list-decimal flex-col gap-1 pl-4 text-xs">
               {ACCESS_BLOCKED_INFO.actions.map((a) => (
@@ -95,6 +95,10 @@ export default function HomePage() {
               ))}
             </ol>
           </Alert>
+        ) : null}
+
+        {pause && (!blockedAt || pause.reason !== 'access') ? (
+          <Alert tone="warn" title="API 요청 중단 상태">{pause.message}</Alert>
         ) : null}
 
         {token.severity === 'critical' || token.severity === 'warn' ? (
@@ -123,7 +127,7 @@ export default function HomePage() {
         <section className="grid grid-cols-2 gap-2 lg:grid-cols-4">
           <Stat
             label="오늘 게시"
-            value={`${publishedToday} / ${schedule.length}`}
+            value={publishedToday}
             sub={`허용 시간대 ${settings.active_hours_start}시–${settings.active_hours_end}시`}
           />
           <Stat
@@ -247,7 +251,7 @@ export default function HomePage() {
             href="/replies"
             icon={MessageCircle}
             title="답글 관리"
-            description="받은 답글에 되질문으로 대화를 이어갑니다"
+            description="대화 맥락에 맞는 답글을 확인합니다"
           />
           <NavCard
             href="/analytics"

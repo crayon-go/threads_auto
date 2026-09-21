@@ -1,0 +1,124 @@
+import { logInfo, logWarn } from '@/lib/activity-log'
+import { getDb } from '@/lib/db'
+import { createDraft } from '@/lib/services/composer'
+import { getSettings, setSetting } from '@/lib/settings'
+import { parseDbTime, seoulDateKey, seoulToUtc, toIso } from '@/lib/time'
+
+export const PLAN_BUFFER_MINUTES = 30
+
+function randInt(min: number, max: number): number {
+  return min + Math.floor(Math.random() * (max - min + 1))
+}
+
+function pickSlotMinutes(opts: {
+  startMin: number
+  endMin: number
+  count: number
+  gapMin: number
+  taken: number[]
+}): number[] {
+  const { startMin, endMin, count, gapMin, taken } = opts
+  if (startMin > endMin || count <= 0) return []
+
+  const chosen: number[] = []
+  // Even a zero minimum gap must not produce duplicate slots.
+  const gap = Math.max(1, gapMin)
+  const fits = (minute: number) =>
+    taken.every((t) => Math.abs(t - minute) >= gap) &&
+    chosen.every((t) => Math.abs(t - minute) >= gap)
+
+  for (let i = 0; i < 300 && chosen.length < count; i++) {
+    const minute = randInt(startMin, endMin)
+    if (fits(minute)) chosen.push(minute)
+  }
+  for (let minute = startMin; minute <= endMin && chosen.length < count; minute++) {
+    if (fits(minute)) chosen.push(minute)
+  }
+  return chosen.sort((a, b) => a - b)
+}
+
+/** Commit one KST day's draw, slots and marker together, including zero-slot days. */
+export async function planToday(): Promise<void> {
+  const db = getDb()
+  // No awaits inside the transaction: another planner must see the committed marker.
+  db.transaction(() => {
+    const now = new Date()
+    const dayKey = seoulDateKey(now)
+    const settings = getSettings({ strict: true })
+    // Legacy markers are authoritative too, even when no slots remain.
+    if (settings.last_planned_date === dayKey) return
+
+    const min = settings.posts_per_day_min
+    const max = settings.posts_per_day_max
+    const startHour = settings.active_hours_start
+    const endHour = settings.active_hours_end
+    const gapMin = settings.min_gap_minutes
+    if (
+      ![min, max, startHour, endHour, gapMin].every(Number.isInteger) ||
+      min < 0 || min > max || max > 10 ||
+      startHour < 0 || startHour > 23 || endHour <= startHour || endHour > 24 ||
+      gapMin < 0 || gapMin > 720
+    ) {
+      throw new Error('하루 게시 계획 설정이 올바르지 않습니다.')
+    }
+
+    const target = randInt(min, max)
+    const dayStart = seoulToUtc(dayKey, 0, 0).getTime()
+    const dayEnd = seoulToUtc(dayKey, 24, 0).getTime()
+    const rows = db.prepare(
+      `SELECT scheduled_at, published_at FROM posts
+       WHERE type='post' AND status <> 'rejected'
+         AND ((julianday(scheduled_at) >= julianday(@start) AND julianday(scheduled_at) < julianday(@end))
+           OR (julianday(published_at) >= julianday(@lookback) AND julianday(published_at) < julianday(@end)))`,
+    ).all({
+      start: toIso(new Date(dayStart)),
+      end: toIso(new Date(dayEnd)),
+      lookback: toIso(new Date(dayStart - gapMin * 60_000)),
+    }) as { scheduled_at: string | null; published_at: string | null }[]
+
+    let count = 0
+    const taken: number[] = []
+    for (const row of rows) {
+      const scheduled = parseDbTime(row.scheduled_at)?.getTime()
+      const published = parseDbTime(row.published_at)?.getTime()
+      const isToday = (at: number | undefined) =>
+        at !== undefined && at >= dayStart && at < dayEnd
+      // Count a post once, even when both timestamps fall today. Failed scheduled
+      // posts still reserve capacity: they can be re-approved, unlike rejected slots.
+      if (isToday(scheduled) || isToday(published)) count++
+      const effective = published ?? scheduled
+      if (effective !== undefined) {
+        // Relative minutes retain previous-day offsets and sub-minute precision.
+        taken.push((effective - dayStart) / 60_000)
+      }
+    }
+
+    const need = Math.max(0, Math.min(target, max) - count)
+    const minutes = pickSlotMinutes({
+      startMin: Math.max(
+        startHour * 60,
+        Math.ceil((now.getTime() - dayStart) / 60_000) + PLAN_BUFFER_MINUTES,
+      ),
+      endMin: endHour * 60 - 1,
+      count: need,
+      gapMin,
+      taken,
+    })
+    const times: string[] = []
+    for (const minute of minutes) {
+      const scheduledAt = toIso(seoulToUtc(dayKey, 0, minute))
+      const result = createDraft(
+        { type: 'post', text: '', media_type: 'TEXT', scheduled_at: scheduledAt },
+        { forceStatus: 'draft', allowEmpty: true },
+      )
+      if (!result.ok) throw new Error(`예약 슬롯 생성 실패: ${result.error}`)
+      times.push(scheduledAt)
+    }
+
+    if (times.length < need) {
+      logWarn('scheduler', `오늘(${dayKey}) 예약 ${need}개 중 ${times.length}개만 배치했습니다. 남은 시간대에 최소 ${gapMin}분 간격을 확보할 수 없습니다.`)
+    }
+    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 ${target}개: 기존 ${count}개, 새 예약 ${times.length}개`, { times })
+    setSetting('last_planned_date', dayKey)
+  }).immediate()
+}

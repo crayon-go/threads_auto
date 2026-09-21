@@ -66,21 +66,20 @@ export function MediaStrip({
         </div>
       ) : null}
 
-      {/* 사진은 변형본만 올라간다. 변형본이 없는 사진이 하나라도 있으면 게시가 미뤄진다는
-          것을 승인 전에 알려야 한다 — "승인했는데 왜 안 올라가지" 를 막는다 */}
+      {/* 변형 경로만으로는 충분하지 않다. 첨부와 변형 등록 정보의 일치 여부를 보여 준다. */}
       {size === 'md' ? (
         (() => {
           const images = items.filter((m) => m.kind === 'image')
-          const missing = images.filter((m) => !m.isVariation).length
+          const missing = images.filter((m) => !m.isVerifiedVariant).length
           if (images.length === 0) return null
           return missing === 0 ? (
             <p className="mt-1 text-[13px] text-muted-foreground">
-              변형본이 올라갑니다 — 누르면 수정 전·후를 나란히 볼 수 있습니다.
+              검증된 변형본입니다. 누르면 참고용 원본과 비교할 수 있습니다.
             </p>
           ) : (
             <p className="mt-1 text-[13px] font-medium text-[var(--status-pending)]">
-              변형본이 없는 사진 {missing}장 — 원본은 올리지 않으므로 변형이 끝날 때까지 게시가
-              미뤄집니다. 변형은 자동으로 만들어지고, 끝나면 이 표시가 바뀝니다.
+              검증된 변형본이 없는 사진 {missing}장. 원본은 게시하지 않습니다.
+              변형을 준비한 뒤 첨부와 본문을 다시 확인하세요.
             </p>
           )
         })()
@@ -113,7 +112,9 @@ function Thumb({
 }) {
   // 파일이 사라졌거나 서명이 만료되면 깨진 이미지 대신 안내를 보여 준다
   const [broken, setBroken] = useState(false)
-  const label = `${item.filename} 크게 보기${total > 1 ? ` (${index + 1}/${total})` : ''}`
+  const previewLabel = item.kind === 'video' ? '영상' : item.isVerifiedVariant
+    ? '검증된 변형본' : item.isVariation ? '미검증 변형본, 게시 불가' : '참고용 원본, 게시 불가'
+  const label = `${item.filename} ${previewLabel} 크게 보기${total > 1 ? ` (${index + 1}/${total})` : ''}`
 
   if (!item.thumbUrl || broken) {
     return (
@@ -160,7 +161,7 @@ function Thumb({
 
       {item.isVariation && size !== 'sm' ? (
         <span
-          title="변형본이 게시됩니다"
+          title={item.isVerifiedVariant ? '검증된 변형본' : '미검증 변형본, 게시 불가'}
           className="absolute top-1 left-1 rounded-full bg-black/60 p-0.5 text-white"
         >
           <Sparkles size={11} aria-hidden />
@@ -248,12 +249,12 @@ function Lightbox({
           ) : item.originalUrl ? (
             // 겹쳐 놓는 슬라이더보다 나란히 두는 편이 "무엇이 바뀌었나" 판단이 빠르다
             <div className="grid gap-2 sm:grid-cols-2">
-              <Pane label="수정 전 (원본)" src={item.originalUrl} alt={`${item.filename} 원본`} />
+              <Pane label="원본 (참고용, 게시 안 함)" src={item.originalUrl} alt={`${item.filename} 원본`} />
               <Pane
-                label="수정 후 — 실제 올라가는 사진"
+                label={item.isVerifiedVariant ? '검증된 변형본' : '미검증 변형본 (게시 불가)'}
                 src={item.fullUrl}
                 alt={item.altText ?? item.filename}
-                emphasis
+                emphasis={item.isVerifiedVariant}
               />
             </div>
           ) : (
@@ -268,9 +269,11 @@ function Lightbox({
 
         <div className="flex flex-col gap-1 border-t border-border px-3 py-2 text-xs text-muted-foreground">
           <p>
-            {item.isVariation
-              ? '얼굴·체형·옷차림이 바뀌었다면 미디어 화면에서 변형을 취소해 원본으로 게시하세요.'
-              : '변형 없이 원본이 그대로 올라갑니다.'}
+            {item.kind === 'video'
+              ? '영상은 원본으로 게시할 수 있습니다.'
+              : item.isVariation
+                ? `${item.isVerifiedVariant ? '검증된 변형본입니다.' : '미검증 변형본은 게시할 수 없습니다.'} 얼굴·체형·옷차림이 바뀌었다면 변형 선택을 해제하고 다시 만드세요. 파일과 게시 이력은 남으며, 미게시 글은 다시 확인해야 합니다.`
+                : '참고용 원본입니다. 원본 사진은 게시하지 않습니다. 검증된 변형본을 준비한 뒤 첨부와 본문을 다시 확인하세요.'}
           </p>
           <p>대체 텍스트 · {item.altText || '없음'}</p>
         </div>
@@ -289,7 +292,7 @@ function Pane({
   label: string
   src: string
   alt: string
-  /** 실제 게시되는 쪽 — 두 장이 비슷할 때 어느 쪽이 올라가는지 헷갈리지 않게 */
+  /** 등록 정보가 확인된 변형본을 강조한다. */
   emphasis?: boolean
 }) {
   return (

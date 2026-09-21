@@ -7,30 +7,19 @@
  *   이걸 잡지 못하고, 그 사진이 승인 큐까지 올라왔다. 규격은 "올릴 수 있는가" 만 보고
  *   "올려도 되는가" 는 아무도 보지 않았던 것이다.
  *
- * 그래서 배정 앞에 한 단계를 둔다.
- *   media/inbox   사람이 넣는 곳 (검사 대기)
- *   media/ready   통과한 사진만 모이는 게시 풀 — reserveAssets 는 여기 것만 집는다
- *   media/blocked 격리소. **지우지 않는다** — 사람이 보고 되돌릴 수 있어야 한다
+ * 배정 앞에서 DB 검사 상태를 확인한다. 파일은 옮기지 않는다.
  *
  * 검사가 불가능할 때(키 없음·설정 off)는 `skipped` 로 두고 게시 풀에 넣는다.
  * 검사 때문에 게시가 멈추는 쪽이 더 나쁘기 때문이다 — 막고 싶으면 설정을 켜 두면 된다.
  */
-import fs from 'node:fs/promises'
-import path from 'node:path'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { CATEGORY_KEYS, isCategoryKey, type CategoryKey } from '@/lib/media/categories'
-import {
-  BLOCKED_DIR,
-  READY_DIR,
-  ensureMediaDirs,
-  isInsideMedia,
-  relativeToProject,
-  uniquePath,
-} from '@/lib/media/paths'
+import { fileDigest } from '@/lib/media/file-hash'
+import { assetLifecycleError, invalidateAssetPosts, recheck } from '@/lib/services/media-manager'
 // personaPrompt 는 쓰지 않는다 — 관심사·말투·추가 지침까지 다 붙어서, 모델이 글쓰기 규칙
 // ("먼저 브랜드/제품명 언급 금지") 을 사진 판정 기준으로 읽고 로고 있는 사진을 전부 막았다
 import { getPersona } from '@/lib/services/persona'
@@ -192,13 +181,11 @@ function screenPrompt(extraRules: string): string {
 
 /* ── 검사 1장 ─────────────────────────────────────────────── */
 
-/**
- * 자산 1개를 검사하고, 결과에 따라 파일을 ready/blocked 로 옮긴다.
- *
- * 이미 배정된(reserved) 자산이나 게시된(used) 자산은 파일을 옮기지 않는다 —
- * post_media 가 그 경로를 들고 있어서, 옮기면 미리보기와 게시가 깨진다.
- */
+/** Bind the verdict to the source bytes and human state observed before the AI call. */
 export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> {
+  const checked = await recheck(asset.id)
+  if (!checked.ok) throw new Error(checked.message)
+  asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(asset.id) as MediaAssetRow
   const settings = getSettings()
 
   if (asset.kind !== 'image') {
@@ -209,12 +196,6 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
   }
   if (!isClaudeConfigured()) {
     return finish(asset, 'skipped', 'Claude 키가 없어 검사를 건너뛰었습니다.', [])
-  }
-
-  const exists = await fs.stat(asset.path).catch(() => null)
-  if (!exists) {
-    getDb().prepare("UPDATE media_assets SET status='missing' WHERE id=?").run(asset.id)
-    return { assetId: asset.id, filename: asset.filename, state: 'blocked', reason: '파일이 없습니다.', flags: [] }
   }
 
   const image = await toVisionInput(asset.path)
@@ -243,7 +224,7 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
 }
 
 /**
- * 판정을 DB 에 쓰고 파일을 옮긴다.
+ * 판정을 조건부로 기록한다. 파일과 게시 기록은 변경하지 않는다.
  * @param note skipped 사유처럼 화면 메모로 남길 문구 (reason 과 별개)
  * @param category 이번 판정에서 같이 받은 카테고리. 없으면 기존 값을 유지한다 —
  *   skipped 나 사람 승인/격리가 이미 매겨진 카테고리를 지우지 않게 하기 위해서다.
@@ -257,40 +238,25 @@ async function finish(
   category?: CategoryKey,
 ): Promise<ScreenOutcome> {
   const db = getDb()
-  let newPath = asset.path
-
-  // inbox 상태(아직 아무 글에도 안 붙은 것)만 옮긴다
-  if (asset.status === 'inbox') {
-    const dir = state === 'blocked' ? BLOCKED_DIR : READY_DIR
-    if (path.dirname(asset.path) !== dir) {
-      try {
-        if (!isInsideMedia(asset.path)) throw new Error('media/ 밖의 경로입니다.')
-        await ensureMediaDirs()
-        const dest = await uniquePath(dir, path.basename(asset.path))
-        await fs.rename(asset.path, dest)
-        newPath = dest
-      } catch (e) {
-        // 옮기지 못해도 판정은 남긴다 — 게이트는 경로가 아니라 screen_state 로 걸린다
-        logWarn('media', `${asset.filename} 을 ${path.basename(dir)} 로 옮기지 못했습니다`, { error: e })
-      }
-    }
+  if (!asset.source_sha256 || await fileDigest(asset.path).catch(() => null) !== asset.source_sha256) {
+    await recheck(asset.id)
+    throw new Error('검사 중 원본 파일이 변경됐습니다. 다시 검사하세요.')
   }
-
-  db.prepare(
-    `UPDATE media_assets
-        SET screen_state=?, screen_reason=?, screen_flags=?, screened_at=${SQL_NOW}, path=?,
-            filename=?, note=COALESCE(?, note), category=COALESCE(?, category)
-      WHERE id=?`,
-  ).run(
-    state,
-    reason,
-    flags.length ? JSON.stringify(flags) : null,
-    newPath,
-    path.basename(newPath),
-    note ?? null,
-    category ?? null,
-    asset.id,
-  )
+  db.transaction(() => {
+    const blocked = assetLifecycleError(asset.id)
+    if (blocked) throw new Error(blocked)
+    const changed = db.prepare(`UPDATE media_assets SET screen_state=?, screen_reason=?, screen_flags=?,
+      screened_at=${SQL_NOW}, note=COALESCE(?, note), category=COALESCE(category, ?)
+      WHERE id=? AND deleted_at IS NULL AND variation_token IS NULL AND source_sha256=? AND path=?
+      AND status=? AND used_by_post_id IS ? AND screen_state=? AND screened_at IS ?
+      AND screen_reason IS ? AND screen_flags IS ? AND subject IS ? AND category IS ? AND note IS ?
+      AND active_variant_id IS ?`)
+      .run(state, reason, flags.length ? JSON.stringify(flags) : null, note ?? null, category ?? null,
+        asset.id, asset.source_sha256, asset.path, asset.status, asset.used_by_post_id, asset.screen_state,
+        asset.screened_at, asset.screen_reason, asset.screen_flags, asset.subject, asset.category, asset.note, asset.active_variant_id)
+    if (!changed.changes) throw new Error('검사 중 자산 상태가 변경돼 이전 판정을 반영하지 않았습니다.')
+    if (state === 'blocked') invalidateAssetPosts(asset.id, '첨부 사진이 격리됐습니다. 사진과 본문을 다시 확인하세요.')
+  })()
 
   return { assetId: asset.id, filename: asset.filename, state, reason, flags }
 }
@@ -312,14 +278,14 @@ export type ScreenRunResult = {
 
 export function countPendingScreen(): number {
   const row = getDb()
-    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE status='inbox' AND screen_state='pending'`)
+    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND screen_state='pending'`)
     .get() as { c: number }
   return row.c
 }
 
 export function countScreenStates(): Record<ScreenState, number> {
   const rows = getDb()
-    .prepare(`SELECT screen_state, COUNT(*) AS c FROM media_assets WHERE status='inbox' GROUP BY screen_state`)
+    .prepare(`SELECT screen_state, COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND status='inbox' GROUP BY screen_state`)
     .all() as { screen_state: ScreenState; c: number }[]
   const out: Record<ScreenState, number> = { pending: 0, passed: 0, blocked: 0, skipped: 0 }
   for (const r of rows) out[r.screen_state] = r.c
@@ -336,7 +302,7 @@ export async function screenPending(limit = 60): Promise<ScreenRunResult> {
   const queue = getDb()
     .prepare(
       `SELECT * FROM media_assets
-        WHERE status='inbox' AND screen_state='pending'
+        WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND screen_state='pending'
         ORDER BY id LIMIT ?`,
     )
     .all(limit) as MediaAssetRow[]
@@ -453,7 +419,7 @@ const CLASSIFY_SCHEMA = {
  * 카테고리를 매길 대상. 인물 사진은 제외한다 — 카테고리(동물·풍경·음식…)는 인물 없는
  * 사진을 갈라 보기 위한 분류라서 셀카에 매겨도 쓸 데가 없고 비전 호출만 낭비된다.
  */
-const UNCATEGORIZED_SQL = `status='inbox' AND kind='image' AND category IS NULL
+const UNCATEGORIZED_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND kind='image' AND category IS NULL
     AND (subject IS NULL OR subject='scene')
     AND screen_state IN ('passed','skipped')`
 
@@ -466,6 +432,13 @@ export function countUncategorized(): number {
 }
 
 async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
+  const blocked = assetLifecycleError(asset.id)
+  if (blocked) throw new Error(blocked)
+  const hash = await fileDigest(asset.path)
+  if (!asset.source_sha256 || asset.source_sha256 !== hash) {
+    await recheck(asset.id)
+    return
+  }
   const image = await toVisionInput(asset.path, 768)
   if (!image) throw new Error('이미지를 열 수 없습니다.')
   const out = await withRetry(
@@ -486,10 +459,12 @@ async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
     2,
   )
   const key: CategoryKey = isCategoryKey(out.category) ? out.category : 'etc'
-  // COALESCE — 사람이 이미 정한 카테고리를 AI 가 덮지 않는다
+  if (await fileDigest(asset.path).catch(() => null) !== hash || assetLifecycleError(asset.id)) return
+  // Human classifications and source changes win over a late AI response.
   getDb()
-    .prepare('UPDATE media_assets SET category=COALESCE(category, ?) WHERE id=?')
-    .run(key, asset.id)
+    .prepare(`UPDATE media_assets SET category=? WHERE id=? AND ${UNCATEGORIZED_SQL}
+      AND source_sha256=? AND path=? AND screened_at IS ? AND screen_state=? AND subject IS ?`)
+    .run(key, asset.id, hash, asset.path, asset.screened_at, asset.screen_state, asset.subject)
 }
 
 /**
@@ -588,8 +563,8 @@ export function blockedAttachmentReason(postId: number): string | null {
   const row = getDb()
     .prepare(
       `SELECT a.filename, a.screen_reason FROM post_media m
-         JOIN media_assets a ON a.path = m.local_path
-        WHERE m.post_id=? AND a.screen_state='blocked'
+         JOIN media_assets a ON a.id=m.asset_id OR (m.asset_id IS NULL AND a.path=m.local_path)
+        WHERE m.post_id=? AND (a.screen_state='blocked' OR a.deleted_at IS NOT NULL)
         LIMIT 1`,
     )
     .get(postId) as { filename: string; screen_reason: string | null } | undefined
@@ -604,7 +579,7 @@ export async function rescreenAsset(assetId: number): Promise<ScreenOutcome | { 
   const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
     | MediaAssetRow
     | undefined
-  if (!asset) return { error: '자산을 찾을 수 없습니다.' }
+  if (!asset || asset.deleted_at) return { error: '자산을 찾을 수 없습니다.' }
   try {
     return await screenAsset(asset)
   } catch (e) {
@@ -618,27 +593,39 @@ export async function rescreenAsset(assetId: number): Promise<ScreenOutcome | { 
  */
 export async function approveBlocked(assetId: number): Promise<{ ok: boolean; message: string }> {
   const db = getDb()
+  const checked = await recheck(assetId)
+  if (!checked.ok) return checked
   const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
     | MediaAssetRow
     | undefined
   if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
 
-  const outcome = await finish(asset, 'passed', '사람이 직접 통과시켰습니다.', [])
-  return { ok: true, message: `${outcome.filename} 을 게시 풀(media/ready)로 옮겼습니다.` }
+  try {
+    const outcome = await finish(asset, 'passed', '사람이 직접 통과시켰습니다.', [])
+    return { ok: true, message: `${outcome.filename} 을 통과 처리했습니다. 파일 위치는 그대로 유지합니다.` }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
 }
 
 /** 통과한 사진을 사람이 다시 격리한다. */
 export async function blockAsset(assetId: number, reason: string): Promise<{ ok: boolean; message: string }> {
+  const checked = await recheck(assetId)
+  if (!checked.ok) return checked
   const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
     | MediaAssetRow
     | undefined
   if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
 
-  const outcome = await finish(asset, 'blocked', reason.trim() || '사람이 직접 격리했습니다.', [])
-  return { ok: true, message: `${outcome.filename} 을 격리소(media/blocked)로 옮겼습니다.` }
+  try {
+    const outcome = await finish(asset, 'blocked', reason.trim() || '사람이 직접 격리했습니다.', [])
+    return { ok: true, message: `${outcome.filename} 을 격리 처리했습니다. 파일 위치는 그대로 유지합니다.` }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
 }
 
 /** 격리 파일의 표시용 경로 — 화면에서 "어디 있는지" 를 알려 주기 위해. */
 export function blockedDirLabel(): string {
-  return relativeToProject(BLOCKED_DIR)
+  return '원래 파일 위치 (파일 이동 없이 격리)'
 }

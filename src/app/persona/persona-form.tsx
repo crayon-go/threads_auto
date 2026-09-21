@@ -1,6 +1,6 @@
 'use client'
 
-import { useActionState, useEffect, useRef, useState } from 'react'
+import { startTransition, useActionState, useEffect, useRef, useState } from 'react'
 import { Save, UserRound } from 'lucide-react'
 import { Card, CardTitle, Alert } from '@/components/ui'
 import { Field, Input, Textarea } from '@/components/form'
@@ -64,16 +64,25 @@ function GrowTextarea({
 }
 
 export function PersonaForm({ persona }: { persona: Persona }) {
-  const [state, action] = useActionState<ActionResult | null, FormData>(savePersona, null)
+  const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
+    try { return await savePersona(prev, data) }
+    catch { return { ok: false, message: '저장 응답을 확인하지 못했습니다. 입력은 유지했습니다. 저장 상태를 확인하세요.' } }
+  }, null)
 
   return (
     <Card as="section">
       <CardTitle icon={UserRound}>작성자 페르소나</CardTitle>
       <p className="mb-3 text-xs text-muted-foreground">
-        구체적인 경험과 말투를 적을수록 일관된 글이 나옵니다. 저장하면 다음 생성부터 반영됩니다.
+        배경에는 확인된 사실을, 말투에는 표현 방식을 적어 주세요. 말투 예시는 실제 경험으로 취급하지 않습니다. 저장하면 다음 생성부터 반영됩니다.
       </p>
 
-      <form action={action} className="flex flex-col gap-3">
+      <form onSubmit={(event) => {
+        event.preventDefault()
+        // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
+        const data = new FormData(event.currentTarget)
+        startTransition(() => action(data))
+      }}>
+        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
         <div className="grid gap-3 md:grid-cols-3">
           <Field label="이름" htmlFor="name">
             <Input id="name" name="name" defaultValue={persona.name} required maxLength={40} />
@@ -137,8 +146,9 @@ export function PersonaForm({ persona }: { persona: Persona }) {
         ) : null}
 
         <div>
-          <SubmitButton icon={Save}>페르소나 저장</SubmitButton>
+          <SubmitButton icon={Save} disabled={saving}>{saving ? '저장 중...' : '페르소나 저장'}</SubmitButton>
         </div>
+        </fieldset>
       </form>
     </Card>
   )

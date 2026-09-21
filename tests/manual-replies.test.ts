@@ -1,0 +1,243 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { draftNow, writeReplyAction } from '../src/app/replies/actions'
+import { draftPendingReplies, draftReplyFor, getReply, listRepliesForView } from '../src/lib/services/reply-monitor'
+import { createDraft } from '@/lib/services/composer'
+import { generateReplyText } from '@/lib/services/content-generator'
+import { getPost, listPosts } from '@/lib/services/queue'
+import { setSetting } from '@/lib/settings'
+import { db } from './setup'
+
+vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
+vi.mock('@/lib/services/content-generator', () => ({ generateReplyText: vi.fn() }))
+// The action uses the blocked alias; forward only its draft call to the real service.
+vi.mock('@/lib/services/reply-monitor', async () => {
+  const { draftReplyFor, saveManualReply } = await import('../src/lib/services/reply-monitor')
+  return { draftReplyFor: vi.fn(draftReplyFor), saveManualReply }
+})
+vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }))
+
+const generated = { ok: true, text: 'Synthetic reply text', mocked: false } as const
+const generate = vi.mocked(generateReplyText)
+
+beforeEach(() => {
+  generate.mockReset().mockResolvedValue(generated)
+})
+
+function incoming() {
+  const root = createDraft({ text: 'Synthetic root' }, { forceStatus: 'approved' })
+  if (!root.ok) throw new Error(root.error)
+  db.prepare("UPDATE posts SET status='published', threads_media_id='synthetic-root' WHERE id=?")
+    .run(root.id)
+  const row = db.prepare(`INSERT INTO incoming_replies
+    (threads_reply_id, root_post_id, text, author_username, hide_status, spam_score)
+    VALUES ('synthetic-reply', ?, 'Synthetic question', 'synthetic-user', 'NOT_HUSHED', 0)`)
+    .run(root.id)
+  return Number(row.lastInsertRowid)
+}
+
+function replies() {
+  return listPosts().filter((post) => post.type === 'reply')
+}
+
+function deferredGeneration() {
+  let resolve!: (value: typeof generated) => void
+  const promise = new Promise<typeof generated>((done) => { resolve = done })
+  generate.mockImplementationOnce(() => promise)
+  return () => resolve(generated)
+}
+
+describe('manual reply approval protection', () => {
+  function form(id: number, text = 'Human reply') {
+    const reply = getReply(id)!
+    const draft = reply.replied_post_id ? getPost(reply.replied_post_id) : null
+    const data = new FormData()
+    for (const [key, value] of Object.entries({ reply_id: String(id), text, reply_text: reply.text ?? '',
+      draft_id: draft ? String(draft.id) : '', revision: draft ? String(draft.content_revision) : '' })) data.set(key, value)
+    return data
+  }
+
+  it('stores human replies pending without AI and rejects replay of an outdated new-draft form', async () => {
+    setSetting('auto_publish', true)
+    const id = incoming()
+    const data = form(id)
+    const saved = await writeReplyAction(null, data)
+    expect(saved).toMatchObject({ ok: true, postId: expect.any(Number) })
+    expect(getPost(saved.postId!)).toMatchObject({ status: 'pending', text: 'Human reply', generated_by: null })
+    expect(await writeReplyAction(null, data)).toMatchObject({ ok: false })
+    expect(replies()).toHaveLength(1)
+    expect(generate).not.toHaveBeenCalled()
+    expect(listRepliesForView(1, id)[0]).toMatchObject({ id, draft_revision: 0 })
+  })
+
+  it('edits an approved human draft back to pending, without accepting stale revisions', async () => {
+    const id = incoming()
+    const saved = await writeReplyAction(null, form(id))
+    const edit = form(id, 'Edited human reply')
+    db.prepare("UPDATE posts SET status='approved' WHERE id=?").run(saved.postId)
+    expect(await writeReplyAction(null, edit)).toMatchObject({ ok: true, postId: saved.postId })
+    expect(getPost(saved.postId!)).toMatchObject({ text: 'Edited human reply', status: 'pending', content_revision: 1 })
+    expect(await writeReplyAction(null, edit)).toMatchObject({ ok: false })
+    expect(replies()).toHaveLength(1)
+  })
+
+  it.each(["status='ignored'", 'is_spam=1', "hide_status='HIDDEN'", "text='Edited comment'"])(
+    'rejects human input after the comment changes: %s', async (change) => {
+      const id = incoming()
+      const data = form(id)
+      db.prepare(`UPDATE incoming_replies SET ${change} WHERE id=?`).run(id)
+      expect(await writeReplyAction(null, data)).toMatchObject({ ok: false })
+      expect(replies()).toHaveLength(0)
+    })
+
+  it('does not bypass uncertain-publication protection even when human text is unchanged', async () => {
+    const id = incoming()
+    const saved = await writeReplyAction(null, form(id))
+    db.prepare('UPDATE posts SET publication_uncertain=1 WHERE id=?').run(saved.postId)
+    expect(await writeReplyAction(null, form(id))).toMatchObject({ ok: false })
+    expect(getPost(saved.postId!)?.publication_uncertain).toBe(1)
+  })
+  it('skips remotely hidden replies before applying the draft limit', async () => {
+    const visible = incoming()
+    const root = getReply(visible)!.root_post_id
+    for (let i = 0; i < 5; i++) {
+      db.prepare(`INSERT INTO incoming_replies
+        (threads_reply_id, root_post_id, text, hide_status, timestamp)
+        VALUES (?, ?, 'Hidden reply', 'HIDDEN', '2000-01-01T00:00:00Z')`).run(`hidden-${i}`, root)
+    }
+    expect(await draftPendingReplies(5)).toEqual([expect.objectContaining({ ok: true })])
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(getReply(visible)?.status).toBe('drafted')
+  })
+  it.each([true, false])('manual action stays pending with auto_publish=%s', async (auto) => {
+    setSetting('auto_publish', auto)
+    const id = incoming()
+    expect(await draftNow(id)).toMatchObject({ ok: true })
+    const alias = await import('@/lib/services/reply-monitor')
+    expect(alias.draftReplyFor).toHaveBeenCalledExactlyOnceWith(id, { forceStatus: 'pending' })
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0]).toMatchObject({
+      status: 'pending', generated_by: 'ai', reply_to_threads_id: 'synthetic-reply',
+    })
+    expect(getReply(id)).toMatchObject({ status: 'drafted', replied_post_id: replies()[0].id })
+  })
+
+  it.each([true, false])('automatic path respects auto_publish=%s', async (auto) => {
+    setSetting('auto_publish', auto)
+    incoming()
+    expect(await draftPendingReplies()).toEqual([expect.objectContaining({ ok: true })])
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0]).toMatchObject({ status: auto ? 'approved' : 'pending', generated_by: 'ai' })
+  })
+
+  it('inserts mock provenance and pending status together, without a post-hoc update', async () => {
+    setSetting('auto_publish', true)
+    const id = incoming()
+    generate.mockResolvedValueOnce({ ...generated, mocked: true })
+    db.exec(`CREATE TRIGGER require_mock_pending BEFORE INSERT ON posts
+      WHEN NEW.type='reply' AND (NEW.status <> 'pending' OR NEW.generated_by IS NOT 'mock')
+      BEGIN SELECT RAISE(ABORT, 'unsafe mock insertion'); END;
+      CREATE TRIGGER forbid_reply_update BEFORE UPDATE ON posts
+      WHEN OLD.type='reply'
+      BEGIN SELECT RAISE(ABORT, 'post-hoc reply update'); END;`)
+    expect(await draftReplyFor(id)).toMatchObject({ ok: true, mocked: true })
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0]).toMatchObject({ status: 'pending', generated_by: 'mock' })
+  })
+
+  it.each(['manual', 'automatic'])('overlapping generation creates one draft when %s finishes first', async (first) => {
+    setSetting('auto_publish', true)
+    const id = incoming()
+    const finishManual = deferredGeneration()
+    const manual = draftReplyFor(id, { forceStatus: 'pending' })
+    const finishAutomatic = deferredGeneration()
+    const automatic = draftPendingReplies()
+    expect(generate).toHaveBeenCalledTimes(2)
+
+    if (first === 'manual') {
+      finishManual()
+      expect(await manual).toMatchObject({ ok: true })
+      finishAutomatic()
+      expect(await automatic).toEqual([expect.objectContaining({ ok: false })])
+    } else {
+      finishAutomatic()
+      expect(await automatic).toEqual([expect.objectContaining({ ok: true })])
+      finishManual()
+      expect(await manual).toMatchObject({ ok: false })
+    }
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0].status).toBe(first === 'manual' ? 'pending' : 'approved')
+    expect(getReply(id)?.replied_post_id).toBe(replies()[0].id)
+  })
+
+  it('never upgrades a preexisting manual draft, even after incoming status resets', async () => {
+    setSetting('auto_publish', true)
+    const id = incoming()
+    expect(await draftReplyFor(id, { forceStatus: 'pending' })).toMatchObject({ ok: true })
+    db.prepare("UPDATE incoming_replies SET status='new' WHERE id=?").run(id)
+    expect(await draftPendingReplies()).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0].status).toBe('pending')
+  })
+
+  it.each([
+    "status='ignored'", "status='responded'", 'is_spam=1',
+    "hidden_at='2026-01-15T12:00:00Z'", "hide_status='HIDDEN'",
+    "hide_status='COVERED'", "hide_status='BLOCKED'", "hide_status='RESTRICTED'",
+    'is_reply_owned_by_me=1', "text='Changed question'", 'root_post_id=NULL',
+    "threads_reply_id='changed-target'", "parent_reply_id='changed-parent'",
+    "author_username='changed-author'",
+  ])('refuses changed incoming state during generation: %s', async (change) => {
+    const id = incoming()
+    const finish = deferredGeneration()
+    const pending = draftReplyFor(id, { forceStatus: 'pending' })
+    db.prepare(`UPDATE incoming_replies SET ${change} WHERE id=?`).run(id)
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(replies()).toEqual([])
+    expect(getReply(id)?.replied_post_id).toBeNull()
+  })
+
+  it('refuses a reply deleted during generation', async () => {
+    const id = incoming()
+    const finish = deferredGeneration()
+    const pending = draftReplyFor(id)
+    db.prepare('DELETE FROM incoming_replies WHERE id=?').run(id)
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(replies()).toEqual([])
+  })
+
+  it('refuses changed root context during generation', async () => {
+    const id = incoming()
+    const finish = deferredGeneration()
+    const pending = draftReplyFor(id)
+    db.prepare("UPDATE posts SET text='Changed root' WHERE id=?").run(getReply(id)!.root_post_id)
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(replies()).toEqual([])
+  })
+
+  it('rechecks an existing rejected draft that was approved during generation', async () => {
+    const id = incoming()
+    const previous = await draftReplyFor(id, { forceStatus: 'pending' })
+    if (!previous.ok) throw new Error(previous.error)
+    db.prepare("UPDATE posts SET status='rejected' WHERE id=?").run(previous.postId)
+    const finish = deferredGeneration()
+    const pending = draftReplyFor(id)
+    db.prepare("UPDATE posts SET status='approved' WHERE id=?").run(previous.postId)
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(replies()).toHaveLength(1)
+    expect(getPost(previous.postId)?.status).toBe('approved')
+  })
+
+  it('rolls back draft creation when incoming linkage fails', async () => {
+    const id = incoming()
+    db.exec(`CREATE TRIGGER fail_link BEFORE UPDATE OF replied_post_id ON incoming_replies
+      BEGIN SELECT RAISE(ABORT, 'synthetic linkage failure'); END;`)
+    await expect(draftReplyFor(id)).rejects.toThrow('synthetic linkage failure')
+    expect(replies()).toEqual([])
+    expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null })
+  })
+})

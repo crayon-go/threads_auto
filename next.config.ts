@@ -1,9 +1,14 @@
 import type { NextConfig } from 'next'
+import { SERVER_ACTION_BODY_SIZE } from './src/lib/media/upload-rules'
 
 const nextConfig: NextConfig = {
   // better-sqlite3 / sharp는 네이티브 바이너리라 번들링하면 안 된다.
   // (better-sqlite3는 Next 기본 external 목록에도 있지만 의도를 명시해 둔다)
   serverExternalPackages: ['better-sqlite3', 'sharp'],
+
+  experimental: {
+    serverActions: { bodySizeLimit: SERVER_ACTION_BODY_SIZE },
+  },
 
   images: {
     // 미디어 미리보기는 /api/media/serve?p=...&e=...&s=... 형태의 서명 URL 이다.

@@ -1,0 +1,131 @@
+import path from 'node:path'
+import sharp from 'sharp'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { checkImage, prepareForImageEdit, prepareImage, readImageInfo } from '../src/lib/media/image-prep'
+
+const disk = vi.hoisted(() => ({
+  files: new Map<string, Buffer>(),
+  readFile: vi.fn(), mkdir: vi.fn(), writeFile: vi.fn(), unlink: vi.fn(),
+}))
+vi.mock('node:fs/promises', () => ({ default: disk }))
+
+beforeEach(() => {
+  disk.files.clear()
+  disk.readFile.mockReset().mockImplementation(async (file: string) => {
+    const bytes = disk.files.get(file)
+    if (!bytes) throw new Error(`No synthetic file: ${file}`)
+    return Buffer.from(bytes)
+  })
+  disk.mkdir.mockReset().mockResolvedValue(undefined)
+  disk.writeFile.mockReset().mockImplementation(async (file: string, bytes: Buffer, options: { flag: string }) => {
+    expect(options.flag).toBe('wx')
+    if (disk.files.has(file)) throw Object.assign(new Error('Exists'), { code: 'EEXIST' })
+    disk.files.set(file, Buffer.from(bytes))
+  })
+  disk.unlink.mockReset().mockImplementation(async (file: string) => { disk.files.delete(file) })
+})
+
+async function image(width: number, height: number, format: 'png' | 'jpeg' = 'jpeg', orientation?: number) {
+  let pipeline = sharp({ create: { width, height, channels: 3, background: '#6a93c1' } })
+  if (orientation) pipeline = pipeline.withMetadata({ orientation })
+  return pipeline[format]().toBuffer()
+}
+
+describe('image preparation with synthetic buffers and a mocked filesystem', () => {
+  it.each(['jpeg', 'png'] as const)('preserves a valid %s original without writing', async (format) => {
+    const file = `/synthetic/original.${format === 'jpeg' ? 'jpg' : 'png'}`
+    const bytes = await image(640, 480, format)
+    disk.files.set(file, bytes)
+    expect(await prepareImage(file, '/synthetic/output')).toEqual({
+      path: file, created: false, info: { width: 640, height: 480, format, bytes: bytes.length },
+    })
+    expect(disk.writeFile).not.toHaveBeenCalled()
+    expect(disk.files.get(file)).toEqual(bytes)
+  })
+
+  it('checks oriented width, not the longer side', async () => {
+    disk.files.set('/synthetic/portrait.jpg', await image(1000, 200, 'jpeg', 6))
+    expect(await readImageInfo('/synthetic/portrait.jpg')).toMatchObject({ width: 200, height: 1000 })
+    await expect(prepareImage('/synthetic/portrait.jpg', '/synthetic/output')).rejects.toThrow('320')
+    expect(checkImage({ width: 200, height: 1000, format: 'jpeg', bytes: 100 })).not.toBeNull()
+    expect(checkImage({ width: 320, height: 1000, format: 'jpeg', bytes: 100 })).toBeNull()
+  })
+
+  it('normalizes EXIF even when size and byte limits already fit', async () => {
+    const original = await image(800, 400, 'jpeg', 6)
+    disk.files.set('/synthetic/exif.jpg', original)
+    const prepared = await prepareImage('/synthetic/exif.jpg', '/synthetic/output')
+    expect(prepared).toMatchObject({ created: true, info: { width: 400, height: 800, format: 'jpeg' } })
+    const meta = await sharp(disk.files.get(prepared.path)!).metadata()
+    expect(meta.orientation).toBeUndefined()
+    expect(meta.width).toBe(400)
+    expect(disk.files.get('/synthetic/exif.jpg')).toEqual(original)
+  })
+
+  it('fully decodes images instead of trusting valid metadata in a truncated JPEG', async () => {
+    const bytes = await image(640, 480)
+    const corrupt = bytes.subarray(0, bytes.length - 80)
+    expect((await sharp(corrupt).metadata()).width).toBe(640)
+    disk.files.set('/synthetic/truncated.jpg', corrupt)
+    await expect(readImageInfo('/synthetic/truncated.jpg')).rejects.toThrow()
+    await expect(prepareImage('/synthetic/truncated.jpg', '/synthetic/output')).rejects.toThrow()
+    expect(disk.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('fits oriented dimensions, writes real JPEGs to unique paths, and never overwrites', async () => {
+    const bytes = await image(800, 2000, 'jpeg', 6)
+    disk.files.set('/synthetic/large.png', bytes)
+    const [first, second] = await Promise.all([
+      prepareImage('/synthetic/large.png', '/synthetic/output'),
+      prepareForImageEdit('/synthetic/large.png', '/synthetic/output'),
+    ])
+    for (const result of [first, second]) {
+      expect(result.info.width).toBe(1440)
+      expect(result.info.bytes).toBeLessThanOrEqual(8 * 1024 * 1024)
+      expect(path.extname(result.path)).toBe('.jpg')
+      expect((await sharp(disk.files.get(result.path)!).metadata()).format).toBe('jpeg')
+    }
+    expect(first.path).not.toBe(second.path)
+    expect(disk.files.get('/synthetic/large.png')).toEqual(bytes)
+  })
+
+  it('corrects a mismatched extension even without resizing', async () => {
+    disk.files.set('/synthetic/wrong.png', await image(640, 480))
+    const result = await prepareImage('/synthetic/wrong.png', '/synthetic/output')
+    expect(result.created).toBe(true)
+    expect(result.path).toMatch(/\.jpg$/)
+  })
+
+  it('rejects unachievable byte caps without leaving an oversized output', async () => {
+    disk.files.set('/synthetic/image.jpg', await image(640, 480))
+    await expect(prepareImage('/synthetic/image.jpg', '/synthetic/output', { maxBytes: 1 })).rejects.toThrow('1B')
+    expect(disk.writeFile).not.toHaveBeenCalled()
+    expect(disk.files.size).toBe(1)
+  })
+
+  it.each([{ maxWidth: 319 }, { maxWidth: NaN }, { maxBytes: 0 }])('rejects invalid limits %o', async (limits) => {
+    await expect(prepareImage('/synthetic/image.jpg', '/synthetic/output', limits)).rejects.toThrow('제한이 올바르지 않습니다')
+  })
+
+  it('rejects extreme aspect ratios and invalid dimensions', () => {
+    expect(checkImage({ width: 3200, height: 100, format: 'png', bytes: 10 })).not.toBeNull()
+    expect(checkImage({ width: 0, height: 100, format: 'png', bytes: 10 })).not.toBeNull()
+  })
+
+  it('removes only its partial output when an exclusive write fails', async () => {
+    disk.files.set('/synthetic/source.jpg', await image(1600, 800))
+    disk.writeFile.mockImplementationOnce(async (file: string) => {
+      disk.files.set(file, Buffer.from('partial'))
+      throw new Error('Synthetic disk full')
+    })
+    await expect(prepareImage('/synthetic/source.jpg', '/synthetic/output')).rejects.toThrow('disk full')
+    expect([...disk.files.keys()]).toEqual(['/synthetic/source.jpg'])
+  })
+
+  it('does not delete a pre-existing file if exclusive creation fails', async () => {
+    disk.files.set('/synthetic/source.jpg', await image(1600, 800))
+    disk.writeFile.mockRejectedValueOnce(Object.assign(new Error('Exists'), { code: 'EEXIST' }))
+    await expect(prepareImage('/synthetic/source.jpg', '/synthetic/output')).rejects.toThrow('Exists')
+    expect(disk.unlink).not.toHaveBeenCalled()
+  })
+})

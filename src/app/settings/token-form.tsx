@@ -1,6 +1,6 @@
 'use client'
 
-import { useActionState, useState, useTransition } from 'react'
+import { useRef, useState, useTransition } from 'react'
 import { KeyRound, LogIn, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { Alert } from '@/components/ui'
 import { Button, SubmitButton } from '@/components/button'
@@ -16,6 +16,8 @@ import {
 export function TokenForm({
   hasToken,
   refreshable,
+  refreshDisabledReason,
+  mock,
   metaAppReady,
   redirectUri,
   /** 콜백 라우트가 쿼리로 넘긴 결과 */
@@ -23,28 +25,42 @@ export function TokenForm({
 }: {
   hasToken: boolean
   refreshable: boolean
+  refreshDisabledReason: string | null
+  mock: boolean
   metaAppReady: boolean
   redirectUri: string | null
   initialMessage: ActionResult | null
 }) {
-  const [state, action] = useActionState<ActionResult | null, FormData>(saveTokenAction, null)
   const [pending, startTransition] = useTransition()
-  const [manual, setManual] = useState<ActionResult | null>(null)
+  const [shown, setShown] = useState<ActionResult | null>(initialMessage)
   const [confirmClear, setConfirmClear] = useState(false)
+  const intent = useRef(0)
+  let validRedirectUri = false
+  try {
+    validRedirectUri = Boolean(redirectUri?.startsWith('https://') && new URL(redirectUri).hostname)
+  } catch { /* An invalid redirect URI must not enable OAuth. */ }
+  const oauthReady = !mock && metaAppReady && validRedirectUri
 
-  // 사용자가 마지막으로 만든 결과를 우선 보여 준다
-  const shown = manual ?? state ?? initialMessage
+  async function execute(fn: () => Promise<ActionResult>) {
+    if (mock) return
+    const current = ++intent.current
+    setShown(null)
+    const result = await fn()
+    if (current !== intent.current) return
+    setShown(result)
+    setConfirmClear(false)
+  }
 
   function run(fn: () => Promise<ActionResult>) {
     startTransition(async () => {
-      setManual(await fn())
-      setConfirmClear(false)
+      await execute(fn)
     })
   }
 
   return (
     <div className="flex flex-col gap-3">
-      <form action={action} className="flex flex-col gap-2">
+      {mock ? <Alert tone="info">모의 모드에서는 실제 토큰 설정을 변경하지 않습니다.</Alert> : null}
+      <form action={(data) => execute(() => saveTokenAction(null, data))} className="flex flex-col gap-2">
         <Field
           label={hasToken ? '토큰 교체' : '액세스 토큰 붙여넣기'}
           htmlFor="token"
@@ -54,6 +70,7 @@ export function TokenForm({
             id="token"
             name="token"
             type="password"
+            disabled={mock}
             autoComplete="off"
             spellCheck={false}
             placeholder="TH..."
@@ -61,7 +78,7 @@ export function TokenForm({
           />
         </Field>
         <div className="flex flex-wrap gap-2">
-          <SubmitButton icon={Save}>토큰 저장</SubmitButton>
+          <SubmitButton icon={Save} disabled={mock}>토큰 저장</SubmitButton>
 
           {hasToken ? (
             <>
@@ -70,11 +87,11 @@ export function TokenForm({
                 icon={RefreshCw}
                 loading={pending}
                 onClick={() => run(refreshTokenAction)}
-                disabled={!refreshable}
+                disabled={mock || !refreshable}
                 title={
-                  refreshable
+                  mock ? '모의 모드에서는 실제 토큰 설정을 변경하지 않습니다.' : refreshable
                     ? '만료일을 60일 뒤로 연장합니다'
-                    : '발급 후 24시간이 지나야 갱신할 수 있습니다'
+                    : refreshDisabledReason ?? undefined
                 }
               >
                 지금 갱신
@@ -84,6 +101,7 @@ export function TokenForm({
                 icon={RotateCcw}
                 loading={pending}
                 onClick={() => run(refreshProfileAction)}
+                disabled={mock}
               >
                 계정 정보 새로고침
               </Button>
@@ -94,6 +112,7 @@ export function TokenForm({
                   icon={Trash2}
                   loading={pending}
                   onClick={() => run(clearTokenAction)}
+                  disabled={mock}
                 >
                   정말 삭제
                 </Button>
@@ -103,6 +122,7 @@ export function TokenForm({
                   variant="ghost"
                   icon={Trash2}
                   onClick={() => setConfirmClear(true)}
+                  disabled={mock}
                 >
                   토큰 삭제
                 </Button>
@@ -111,6 +131,9 @@ export function TokenForm({
           ) : null}
         </div>
       </form>
+      {!mock && refreshDisabledReason ? (
+        <p className="text-xs text-muted-foreground">{refreshDisabledReason}</p>
+      ) : null}
 
       {shown ? <Alert tone={shown.ok ? 'success' : 'danger'}>{shown.message}</Alert> : null}
 
@@ -120,7 +143,7 @@ export function TokenForm({
           OAuth로 연결 (선택)
         </p>
         <p className="mt-1 text-xs text-muted-foreground">
-          {metaAppReady ? (
+          {metaAppReady && validRedirectUri ? (
             <>
               Meta 대시보드에 등록한 Redirect URI 와{' '}
               <code className="font-mono">{redirectUri}</code> 가 한 글자도 다르지 않아야 합니다.
@@ -131,7 +154,8 @@ export function TokenForm({
             <>
               <code className="font-mono">.env.local</code> 의{' '}
               <code className="font-mono">META_APP_ID</code> /{' '}
-              <code className="font-mono">META_APP_SECRET</code> 를 채우면 사용할 수 있습니다.
+              <code className="font-mono">META_APP_SECRET</code> 와 유효한 HTTPS{' '}
+              <code className="font-mono">THREADS_REDIRECT_URI</code> 를 채우면 사용할 수 있습니다.
               토큰 붙여넣기만으로도 모든 기능이 동작하므로 필수는 아닙니다.
             </>
           )}
@@ -139,11 +163,11 @@ export function TokenForm({
         <div className="mt-2">
           {/* 라우트 핸들러가 state 쿠키를 심고 리다이렉트한다 */}
           <a
-            href="/api/token/start"
+            href={oauthReady ? '/api/token/start' : undefined}
             className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-card px-3.5 text-[15px] font-semibold transition-colors duration-[180ms] hover:bg-muted md:min-h-[36px] ${
-              metaAppReady ? 'cursor-pointer' : 'pointer-events-none opacity-50'
+              oauthReady ? 'cursor-pointer' : 'pointer-events-none opacity-50'
             }`}
-            aria-disabled={!metaAppReady}
+            aria-disabled={!oauthReady}
           >
             <LogIn size={14} aria-hidden />
             Threads 계정으로 연결

@@ -1,240 +1,249 @@
-/**
- * 토큰 저장·검증·갱신.
- *
- * 토큰은 DB(settings)에 저장한다. 자동 갱신이 .env 파일을 고칠 필요가 없게 하려는 것이다.
- * 저장 전에 항상 /me 를 호출해 실제로 쓸 수 있는 토큰인지 확인한다 —
- * 붙여넣다가 잘린 문자열을 저장해 두고 나중에 게시가 실패하는 상황을 막는다.
- */
+/** Validate real token metadata; never keep a SQLite transaction open during API calls. */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
-import {
-  ThreadsApiError,
-  exchangeForLongLivedToken,
-  getProfile,
-  refreshToken as apiRefreshToken,
-} from '@/lib/clients/threads'
-import { optionalEnv } from '@/lib/env'
-import { getSettings, setSettings } from '@/lib/settings'
+import { debugToken, getProfile, REQUIRED_SCOPES, refreshToken as apiRefreshToken } from '@/lib/clients/threads'
+import { getDb } from '@/lib/db'
+import { isMockMode } from '@/lib/env'
+import { sanitizeText } from '@/lib/redact'
+import { getSettings, setSettings, type Settings } from '@/lib/settings'
 import { tokenStatus } from '@/lib/services/token-status'
-import { nowIso, toIso } from '@/lib/time'
-
-const SIXTY_DAYS_SEC = 5_184_000
+import { preserveRateLimitPause } from '@/lib/api-block'
 
 export type SaveTokenResult =
   | { ok: true; username: string; userId: string; expiresAt: string; exchanged: boolean }
   | { ok: false; error: string }
 
-/**
- * 붙여넣은 토큰을 검증하고 저장한다.
- *
- * User Token Generator 로 받은 토큰은 이미 long-lived(60일)라 교환이 필요 없다.
- * 다만 short-lived 토큰을 붙여넣는 경우도 있어서, APP_SECRET 이 있으면 교환을 한 번 시도한다.
- * 교환은 실패해도 치명적이지 않다 (이미 long-lived 면 실패한다) → 원본 토큰을 그대로 쓴다.
- */
-export async function saveToken(rawToken: string): Promise<SaveTokenResult> {
-  const token = rawToken.trim()
-  if (!token) return { ok: false, error: '토큰을 입력하세요.' }
-  if (token.length < 40) {
-    return {
-      ok: false,
-      error: '토큰이 너무 짧습니다. 복사할 때 문자열이 잘리지 않았는지 확인하세요.',
-    }
+export type RefreshResult = { ok: true; expiresAt: string } | { ok: false; error: string }
+
+const staleError = '새로운 토큰 작업이 시작되어 이전 결과를 저장하지 않았습니다. 현재 상태를 확인하세요.'
+const mockError = '모의 모드에서는 실제 토큰 설정을 변경하지 않습니다.'
+
+// Reserve even a rejected save intent so an older response cannot undo the user's latest action.
+function reserveIntent(): Settings {
+  return getDb().transaction(() => {
+    const current = getSettings()
+    const token_revision = current.token_revision + 1
+    setSettings({ token_revision })
+    return { ...current, token_revision }
+  }).immediate()
+}
+
+function isCurrent(current: Settings, expected: Settings, allowCandidateChange = false): boolean {
+  return current.token_revision === expected.token_revision &&
+    current.token_credential_revision === expected.token_credential_revision &&
+    current.threads_access_token === expected.threads_access_token &&
+    current.threads_user_id === expected.threads_user_id &&
+    (allowCandidateChange || current.token_refresh_candidate === expected.token_refresh_candidate)
+}
+
+function storeIfCurrent(expected: Settings, patch: Partial<Settings>, allowCandidateChange = false): boolean {
+  return getDb().transaction(() => {
+    const current = getSettings()
+    if (!isCurrent(current, expected, allowCandidateChange)) return false
+    setSettings({ ...patch,
+      ...(patch.api_pause_state === '' ? { api_pause_state: preserveRateLimitPause(current.api_pause_state) } : {}),
+      token_revision: current.token_revision + 1,
+      token_credential_revision: current.token_credential_revision + 1,
+      token_refresh_candidate: '' })
+    return true
+  }).immediate()
+}
+
+async function validateToken(token: string, expectedUserId?: string) {
+  const profile = await getProfile(token)
+  const metadata = await debugToken(token)
+  const expiry = metadata.expiresAt ? Date.parse(metadata.expiresAt) : NaN
+  const issued = metadata.issuedAt ? Date.parse(metadata.issuedAt) : NaN
+  if (!metadata.isValid || !profile.id || metadata.userId !== profile.id ||
+      (expectedUserId && profile.id !== expectedUserId)) {
+    throw new Error('토큰이 유효하지 않거나 계정 정보가 일치하지 않습니다.')
   }
-  if (/\s/.test(token)) {
-    return { ok: false, error: '토큰에 공백이나 줄바꿈이 섞여 있습니다. 전체를 다시 복사하세요.' }
+  if (!Number.isFinite(expiry) || expiry <= Date.now()) {
+    throw new Error('토큰의 실제 만료 시각을 확인할 수 없거나 이미 만료됐습니다. 새 토큰을 발급하세요.')
   }
-
-  // 1) 이 토큰이 실제로 동작하는지 확인 + 계정 정보 확보
-  let profile
-  try {
-    profile = await getProfile(token)
-  } catch (e) {
-    const msg =
-      e instanceof ThreadsApiError
-        ? e.isAuthError
-          ? '토큰이 유효하지 않거나 이미 만료됐습니다. 새로 발급받아 다시 시도하세요.'
-          : `Threads API 오류: ${e.message}`
-        : '토큰 검증 중 알 수 없는 오류가 발생했습니다.'
-    logWarn('token', '토큰 검증 실패', { error: msg })
-    return { ok: false, error: msg }
+  if (metadata.issuedAt !== null && (!Number.isFinite(issued) || issued > Date.now() || issued >= expiry)) {
+    throw new Error('토큰의 발급 시각이 유효하지 않습니다.')
   }
-
-  // 2) 가능하면 long-lived 로 교환한다 (이미 long-lived 면 실패하므로 무시)
-  let finalToken = token
-  let expiresIn = SIXTY_DAYS_SEC
-  let obtainedAt = nowIso()
-  let exchanged = false
-
-  const appSecret = optionalEnv('META_APP_SECRET')
-  if (appSecret) {
-    try {
-      const long = await exchangeForLongLivedToken(token, appSecret)
-      finalToken = long.accessToken
-      expiresIn = long.expiresIn
-      obtainedAt = long.obtainedAt
-      exchanged = true
-      logInfo('token', 'short-lived 토큰을 60일 토큰으로 교환했습니다')
-    } catch {
-      // 이미 long-lived 인 경우가 대부분이다. 원본을 그대로 쓴다.
-      logInfo('token', '장기 토큰 교환은 건너뜁니다 (이미 장기 토큰으로 판단)')
-    }
+  if (!REQUIRED_SCOPES.every((scope) => metadata.scopes.includes(scope))) {
+    throw new Error('토큰에 필수 권한이 없습니다. 필요한 권한을 모두 승인한 뒤 다시 등록하세요.')
   }
-
-  const expiresAt = toIso(new Date(new Date(obtainedAt).getTime() + expiresIn * 1000))
-
-  setSettings({
-    threads_access_token: finalToken,
+  return {
+    threads_access_token: token,
     threads_user_id: profile.id,
     threads_username: profile.username ?? '',
-    token_obtained_at: obtainedAt,
-    token_expires_at: expiresAt,
-  })
-
-  logInfo('token', `토큰 저장 완료 (@${profile.username ?? profile.id})`, {
-    expiresAt,
-    exchanged,
-  })
-
-  return {
-    ok: true,
-    username: profile.username ?? '',
-    userId: profile.id,
-    expiresAt,
-    exchanged,
+    token_obtained_at: metadata.issuedAt ?? '',
+    token_expires_at: metadata.expiresAt!,
   }
 }
 
-/** OAuth 콜백에서 이미 교환이 끝난 토큰을 저장할 때 쓴다. */
+async function saveValidatedToken(rawToken: string, exchanged: boolean): Promise<SaveTokenResult> {
+  if (isMockMode()) return { ok: false, error: mockError }
+  const expected = reserveIntent()
+  const token = rawToken.trim()
+  if (!token) return { ok: false, error: '토큰을 입력하세요.' }
+  if (token.length < 40 || /\s/.test(token)) {
+    return { ok: false, error: '토큰이 너무 짧거나 공백이 있습니다. 전체 문자열을 다시 복사하세요.' }
+  }
+  try {
+    const patch = await validateToken(token)
+    if (!storeIfCurrent(expected, { ...patch, api_pause_state: '', api_blocked_at: '' }, true)) {
+      return { ok: false, error: staleError }
+    }
+    logInfo('token', '검증된 토큰을 저장했습니다', { expiresAt: patch.token_expires_at, exchanged })
+    return {
+      ok: true, username: patch.threads_username, userId: patch.threads_user_id,
+      expiresAt: patch.token_expires_at, exchanged,
+    }
+  } catch (e) {
+    const error = sanitizeText(e instanceof Error ? e.message : '토큰 검증 중 오류가 발생했습니다.', [rawToken, token])
+    logWarn('token', '토큰 검증 실패', { error })
+    return { ok: false, error }
+  }
+}
+
+/** Pasted tokens keep their actual lifetime, without speculative long-lived exchange. */
+export async function saveToken(rawToken: string): Promise<SaveTokenResult> {
+  return saveValidatedToken(rawToken, false)
+}
+
+/** OAuth already exchanged the token; verify it instead of trusting callback timestamps. */
 export async function saveExchangedToken(result: {
   accessToken: string
   obtainedAt: string
   expiresAt: string
 }): Promise<SaveTokenResult> {
-  let profile
-  try {
-    profile = await getProfile(result.accessToken)
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '알 수 없는 오류'
-    return { ok: false, error: `토큰은 받았지만 계정 정보를 읽지 못했습니다: ${msg}` }
-  }
-
-  setSettings({
-    threads_access_token: result.accessToken,
-    threads_user_id: profile.id,
-    threads_username: profile.username ?? '',
-    token_obtained_at: result.obtainedAt,
-    token_expires_at: result.expiresAt,
-  })
-  logInfo('token', `OAuth 토큰 저장 완료 (@${profile.username ?? profile.id})`)
-  return {
-    ok: true,
-    username: profile.username ?? '',
-    userId: profile.id,
-    expiresAt: result.expiresAt,
-    exchanged: true,
-  }
+  return saveValidatedToken(result.accessToken, true)
 }
 
-export type RefreshResult = { ok: true; expiresAt: string } | { ok: false; error: string }
+type RefreshCandidate = { token: string; account: string; credentialRevision: number }
 
-/**
- * 토큰 갱신. 매일 09:00 잡과 설정 화면 버튼이 같은 함수를 쓴다.
- * force=false 면 아직 여유가 많을 때 호출을 아낀다 (갱신은 만료 7일 이내부터 의미가 있다).
- */
+function readCandidate(settings: Settings): RefreshCandidate | null {
+  if (!settings.token_refresh_candidate) return null
+  try {
+    if (settings.token_refresh_candidate.length > 16_384) throw new Error()
+    const candidate = JSON.parse(settings.token_refresh_candidate) as RefreshCandidate
+    if (candidate && typeof candidate.token === 'string' && candidate.token.length > 0 &&
+        candidate.token.length <= 8192 && !/\s/.test(candidate.token) &&
+        typeof candidate.account === 'string' && candidate.account.length > 0 && candidate.account.length <= 256 &&
+        candidate.account === settings.threads_user_id &&
+        Number.isSafeInteger(candidate.credentialRevision) && candidate.credentialRevision >= 0 &&
+        candidate.credentialRevision === settings.token_credential_revision) return candidate
+  } catch { /* Never expose persisted candidate contents in an error. */ }
+  throw new Error('보관된 갱신 토큰의 계정 또는 버전이 유효하지 않습니다. 새 토큰을 등록하세요.')
+}
+
+function storeCandidate(expected: Settings, candidate: string): boolean {
+  return getDb().transaction(() => {
+    const current = getSettings()
+    // Preserve an inactive result even if an invalid newer intent superseded activation.
+    if (current.token_credential_revision !== expected.token_credential_revision ||
+        current.threads_access_token !== expected.threads_access_token ||
+        current.threads_user_id !== expected.threads_user_id ||
+        current.token_refresh_candidate !== expected.token_refresh_candidate) return false
+    setSettings({ token_refresh_candidate: candidate })
+    return true
+  }).immediate()
+}
+
+// Key by credential, not intent: a rejected save may supersede an in-flight validation.
+const refreshes = new Map<number, { token: string; userId: string; intent: number; promise: Promise<SaveTokenResult> }>()
+
 export async function refreshTokenNow(force = true): Promise<RefreshResult> {
-  const settings = getSettings()
+  if (isMockMode()) return { ok: false, error: mockError }
+  return refreshCurrent(getSettings(), force)
+}
+
+async function refreshCurrent(settings: Settings, force: boolean): Promise<SaveTokenResult> {
+  let candidate: RefreshCandidate | null
+  try {
+    candidate = readCandidate(settings)
+  } catch (e) {
+    return { ok: false, error: sanitizeText((e as Error).message) }
+  }
   const status = tokenStatus(settings)
-
   if (!status.hasToken) return { ok: false, error: '저장된 토큰이 없습니다.' }
-
-  if (status.daysLeft !== null && status.daysLeft <= 0) {
-    const msg = '토큰이 이미 만료됐습니다. 만료된 토큰은 갱신할 수 없어 새로 발급받아야 합니다.'
-    logError('token', msg)
-    return { ok: false, error: msg }
+  if (!candidate && status.expired) return { ok: false, error: '토큰이 이미 만료됐습니다. 새로 발급받아야 합니다.' }
+  if (!candidate && !status.refreshable) {
+    return { ok: false, error: '실제 만료일과 발급 후 24시간 경과가 확인되어야 갱신할 수 있습니다. 토큰 정보를 확인하세요.' }
   }
-
-  if (!status.refreshable) {
-    return {
-      ok: false,
-      error: '발급 후 24시간이 지나야 갱신할 수 있습니다. 아직은 갱신이 필요하지 않습니다.',
-    }
-  }
-
-  if (!force && status.daysLeft !== null && status.daysLeft > 7) {
+  if (!candidate && !force && status.daysLeft !== null && status.daysLeft > 7) {
     return { ok: false, error: `만료까지 ${status.daysLeft}일 남아 갱신을 건너뜁니다.` }
   }
+  if (!settings.threads_user_id) return { ok: false, error: '계정 정보를 먼저 새로고침하세요.' }
 
+  const existing = refreshes.get(settings.token_credential_revision)
+  if (existing?.token === settings.threads_access_token && existing.userId === settings.threads_user_id) {
+    if (existing.intent === settings.token_revision) return existing.promise
+    // Let the older owner settle before resuming the candidate under the fresh intent.
+    await existing.promise
+    if (!isCurrent(getSettings(), settings, true)) return { ok: false, error: staleError }
+    return refreshCurrent(getSettings(), force)
+  }
+  const promise = (async (): Promise<SaveTokenResult> => {
+    let refreshedToken = candidate?.token ?? ''
+    let expected = settings
+    try {
+      if (!candidate) {
+        const result = await apiRefreshToken(settings.threads_access_token)
+        refreshedToken = result.accessToken
+        const raw = JSON.stringify({ token: refreshedToken, account: settings.threads_user_id,
+          credentialRevision: settings.token_credential_revision } satisfies RefreshCandidate)
+        expected = { ...settings, token_refresh_candidate: raw }
+        readCandidate(expected)
+        if (!storeCandidate(settings, raw)) return { ok: false, error: staleError }
+      }
+      if (!isCurrent(getSettings(), expected)) return { ok: false, error: staleError }
+      const patch = await validateToken(refreshedToken, settings.threads_user_id)
+      if (!storeIfCurrent(expected, { ...patch, api_pause_state: '', api_blocked_at: '' })) {
+        return { ok: false, error: staleError }
+      }
+      return { ok: true, expiresAt: patch.token_expires_at, username: patch.threads_username,
+        userId: patch.threads_user_id, exchanged: false }
+    } catch (e) {
+      const error = sanitizeText(e instanceof Error ? e.message : '토큰 갱신 중 오류가 발생했습니다.', [settings.threads_access_token, refreshedToken])
+      logError('token', '토큰 갱신 실패', { error })
+      return { ok: false, error }
+    }
+  })()
+  refreshes.set(settings.token_credential_revision, { token: settings.threads_access_token,
+    userId: settings.threads_user_id, intent: settings.token_revision, promise })
   try {
-    const result = await apiRefreshToken(settings.threads_access_token)
-    setSettings({
-      threads_access_token: result.accessToken,
-      token_obtained_at: result.obtainedAt,
-      token_expires_at: result.expiresAt,
-    })
-    return { ok: true, expiresAt: result.expiresAt }
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '알 수 없는 오류'
-    // 60일 미갱신 시 영구 만료라 갱신 실패는 error 레벨로 남긴다
-    logError('token', `토큰 갱신 실패 — 만료되면 복구할 수 없습니다: ${msg}`, { error: e })
-    return { ok: false, error: msg }
+    return await promise
+  } finally {
+    if (refreshes.get(settings.token_credential_revision)?.promise === promise) refreshes.delete(settings.token_credential_revision)
   }
 }
 
-/**
- * 저장된 토큰으로 계정 정보를 다시 읽어 온다.
- *
- * 만료 시각은 건드리지 않는다. Threads 에는 토큰의 실제 만료일을 조회하는 API 가 없어서
- * 여기서 다시 계산하면 "발급 시점을 지금"으로 가정하게 되고, 그러면 곧 죽을 토큰이
- * 60일 남은 것처럼 보인다. 만료일을 모르는 경우에만 60일 뒤로 추정해 채운다.
- */
+/** Explicit recovery still goes through the client's active rate-cooldown checks. */
 export async function refreshProfileInfo(): Promise<SaveTokenResult> {
+  if (isMockMode()) return { ok: false, error: mockError }
   const settings = getSettings()
-  if (!settings.threads_access_token) return { ok: false, error: '저장된 토큰이 없습니다.' }
-
-  let profile
+  if (settings.token_refresh_candidate) return refreshCurrent(settings, true)
+  const expected = reserveIntent()
+  if (!expected.threads_access_token) return { ok: false, error: '저장된 토큰이 없습니다.' }
   try {
-    profile = await getProfile(settings.threads_access_token)
+    const patch = await validateToken(expected.threads_access_token, expected.threads_user_id)
+    if (!storeIfCurrent(expected, { ...patch, api_pause_state: '', api_blocked_at: '' })) {
+      return { ok: false, error: staleError }
+    }
+    return {
+      ok: true, username: patch.threads_username, userId: patch.threads_user_id,
+      expiresAt: patch.token_expires_at, exchanged: false,
+    }
   } catch (e) {
-    const msg =
-      e instanceof ThreadsApiError && e.isAuthError
-        ? '저장된 토큰이 더 이상 유효하지 않습니다. 새로 발급받아 등록하세요.'
-        : e instanceof Error
-          ? e.message
-          : '알 수 없는 오류'
-    return { ok: false, error: msg }
-  }
-
-  const patch: Parameters<typeof setSettings>[0] = {
-    threads_user_id: profile.id,
-    threads_username: profile.username ?? '',
-  }
-  // 만료일을 아예 모르는 상태만 보정한다 (추정치임을 로그에 남긴다)
-  if (!settings.token_expires_at) {
-    const obtainedAt = settings.token_obtained_at || nowIso()
-    patch.token_obtained_at = obtainedAt
-    patch.token_expires_at = toIso(
-      new Date(new Date(obtainedAt).getTime() + SIXTY_DAYS_SEC * 1000),
-    )
-    logWarn('token', '만료일을 몰라 발급 시각 + 60일로 추정했습니다. 실제 만료일과 다를 수 있습니다.')
-  }
-  setSettings(patch)
-
-  return {
-    ok: true,
-    username: profile.username ?? '',
-    userId: profile.id,
-    expiresAt: getSettings().token_expires_at,
-    exchanged: false,
+    return { ok: false, error: sanitizeText(e instanceof Error ? e.message : '계정 정보를 읽지 못했습니다.', [expected.threads_access_token]) }
   }
 }
 
-/** 토큰과 계정 정보를 지운다. */
 export function clearToken(): void {
-  setSettings({
-    threads_access_token: '',
-    threads_user_id: '',
-    threads_username: '',
-    token_obtained_at: '',
-    token_expires_at: '',
-  })
+  if (isMockMode()) return
+  getDb().transaction(() => {
+    const current = getSettings()
+    setSettings({
+      threads_access_token: '', threads_user_id: '', threads_username: '',
+      token_obtained_at: '', token_expires_at: '', token_revision: current.token_revision + 1,
+      token_credential_revision: current.token_credential_revision + 1, token_refresh_candidate: '',
+      api_blocked_at: '', api_pause_state: preserveRateLimitPause(current.api_pause_state),
+    })
+  }).immediate()
   logWarn('token', '토큰을 삭제했습니다. 게시가 중단됩니다.')
 }

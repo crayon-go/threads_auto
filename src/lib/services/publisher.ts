@@ -7,8 +7,8 @@
  * 중요한 불변조건
  * - **중복 게시 방지**: `approved → publishing` 전이를 `UPDATE ... WHERE status='approved'` 의
  *   changes===1 로 확인해 원자적 잠금을 얻는다. 잡이 겹쳐 실행돼도 두 번 게시되지 않는다.
- * - **컨테이너 재사용**: 컨테이너는 24시간 유효하다. 생성은 성공했는데 publish 가 실패하면
- *   threads_container_id 를 보존해 다음 시도에서 재사용한다 (중복 게시 방지 + 쿼터 절약).
+ * - 컨테이너는 내용이 같고 이전 게시가 명확히 거절된 경우에만 재사용한다.
+ * - 게시 응답 유실·5xx·성공 ID 누락은 확인 필요 상태로 보존하고 자동 재게시하지 않는다.
  * - 재시도는 최대 3회. 초과하면 failed 로 두고 사람이 보게 한다.
  */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
@@ -25,11 +25,18 @@ import { hostMediaRows } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
 import fs from 'node:fs/promises'
-import { markUsed, releaseAssets } from '@/lib/services/media-manager'
+import { markUsed } from '@/lib/services/media-manager'
+import { releasePostAssets } from '@/lib/services/media-bindings'
 import { blockedAttachmentReason } from '@/lib/services/media-screener'
 import { getPost, getPostMedia, type PostMediaRow, type PostRow } from '@/lib/services/queue'
 import { TEXT_LIMIT, validateTopicTag } from '@/lib/status'
-import { SQL_NOW } from '@/lib/time'
+import { SQL_NOW, nowIso } from '@/lib/time'
+import { contentFingerprint, mutationBlocked, UNCERTAIN_PUBLICATION } from '@/lib/services/post-safety'
+import { apiPause } from '@/lib/api-block'
+import { getSettings } from '@/lib/settings'
+import { publicationGate, type PublicationGate } from '@/lib/services/publication-policy'
+import { MediaIntegrityError, verifyPostMedia } from '@/lib/services/media-integrity'
+import { cancelReplyDrafts, replyPublishBlockReason } from '@/lib/services/reply-safety'
 
 export const MAX_ATTEMPTS = 3
 
@@ -40,7 +47,7 @@ const POLL_INTERVAL_MS = 60_000
 const POLL_MAX_ATTEMPTS = 5
 
 export type PublishOutcome =
-  | { ok: true; mediaId: string; permalink: string | null }
+  | { ok: true; mediaId: string; permalink: string | null; warning?: string }
   | { ok: false; error: string; retryable: boolean }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, isMockMode() ? Math.min(ms, 10) : ms))
@@ -51,31 +58,68 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, isMockMode() ? Ma
  * approved → publishing 전이를 원자적으로 시도한다.
  * true 를 받은 호출자만 게시를 진행한다.
  */
-function claimForPublishing(postId: number): boolean {
-  const res = getDb()
-    .prepare(
-      `UPDATE posts
+function claimForPublishing(postId: number, revision: number, fingerprint: string): boolean | PublicationGate {
+  return getDb().transaction(() => {
+    const current = getPost(postId)
+    if (!current || current.status !== 'approved' || current.content_revision !== revision ||
+        current.generation_token || current.publication_uncertain) return false
+    if (contentFingerprint(current, getPostMedia(postId)) !== fingerprint) {
+      getDb().prepare(`UPDATE posts SET status='pending', content_revision=content_revision+1,
+        threads_container_id=NULL, container_fingerprint=NULL, error=?, updated_at=${SQL_NOW}
+        WHERE id=? AND status='approved' AND content_revision=? AND generation_token IS NULL AND publication_uncertain=0`)
+        .run('게시 준비 중 내용이 변경됐습니다. 새 내용을 확인하고 다시 승인하세요.', postId, revision)
+      return false
+    }
+    const gate = publicationGate(current)
+    if (gate) return gate
+    const res = getDb()
+      .prepare(
+        `UPDATE posts
           SET status = 'publishing',
               attempt_count = attempt_count + 1,
               updated_at = ${SQL_NOW}
-        WHERE id = ? AND status = 'approved'`,
-    )
-    .run(postId)
-  return res.changes === 1
+        WHERE id = ? AND content_revision=? AND status = 'approved'
+          AND generation_token IS NULL AND publication_uncertain=0`,
+      )
+      .run(postId, revision)
+    return res.changes === 1
+  }).immediate()
+}
+
+function deferPublication(post: PostRow, gate: PublicationGate, claimed = false): PublishOutcome {
+  const changed = getDb().prepare(`UPDATE posts SET error=@message,
+    status=CASE WHEN @review THEN 'pending' ELSE 'approved' END,
+    content_revision=content_revision+@review,
+    attempt_count=MAX(0,attempt_count-@claimed), updated_at=@now
+    WHERE id=@id AND content_revision=@revision AND status=@status
+      AND generation_token IS NULL AND publication_uncertain=0`)
+    .run({ id: post.id, revision: post.content_revision, message: gate.message,
+      review: gate.kind === 'review' ? 1 : 0, claimed: claimed ? 1 : 0,
+      status: claimed ? 'publishing' : 'approved', now: nowIso() })
+  if (changed.changes !== 1) {
+    const current = getPost(post.id)
+    return { ok: false, retryable: false,
+      error: current ? mutationBlocked(current) ?? '글 상태가 변경됐습니다. 현재 내용을 다시 확인하세요.' : '게시물을 찾을 수 없습니다.' }
+  }
+  return { ok: false, error: gate.message, retryable: gate.kind === 'wait' }
 }
 
 /** 실패 처리. 재시도 여력이 있으면 approved 로 되돌려 다음 주기에 다시 잡히게 한다. */
-function releaseWithError(postId: number, error: string, retryable: boolean): void {
+function releaseWithError(postId: number, error: string, retryable: boolean): boolean {
+  return getDb().transaction(() => {
   const row = getDb().prepare('SELECT attempt_count FROM posts WHERE id = ?').get(postId) as
     | { attempt_count: number }
     | undefined
   const attempts = row?.attempt_count ?? MAX_ATTEMPTS
   const canRetry = retryable && attempts < MAX_ATTEMPTS
-  getDb()
+  const changed = getDb()
     .prepare(
-      `UPDATE posts SET status = ?, error = ?, updated_at = ${SQL_NOW} WHERE id = ?`,
+      `UPDATE posts SET status = ?, error = ?, updated_at = ${SQL_NOW}
+        WHERE id = ? AND status='publishing' AND publication_uncertain=0`,
     )
     .run(canRetry ? 'approved' : 'failed', error, postId)
+  if (changed.changes !== 1) return false
+  if (!canRetry) releasePostAssets(postId)
 
   if (canRetry) {
     logWarn('publisher', `게시 실패 — ${attempts}/${MAX_ATTEMPTS}회, 다음 주기에 재시도합니다`, {
@@ -85,12 +129,15 @@ function releaseWithError(postId: number, error: string, retryable: boolean): vo
   } else {
     logError('publisher', `게시 실패 — 재시도를 중단합니다: ${error}`, { postId, attempts })
   }
+  return canRetry
+  }).immediate()
 }
 
 /* ── 검증 ─────────────────────────────────────────────────── */
 
 /** 게시 전 검증. API 호출을 낭비하지 않도록 여기서 먼저 걸러낸다. */
 export function validateForPublish(post: PostRow, mediaCount: number): string | null {
+  if (post.generated_by === 'mock') return '목업 문장은 게시할 수 없습니다. 직접 수정하거나 실제 문장을 생성하세요.'
   const len = [...post.text].length
   if (post.media_type === 'TEXT' && len === 0) return '본문이 비어 있습니다.'
   if (len > TEXT_LIMIT) return `본문이 ${len}자로 ${TEXT_LIMIT}자 제한을 넘습니다.`
@@ -182,9 +229,8 @@ async function quotaBlocked(isReply: boolean): Promise<string | null> {
     }
     return null
   } catch (e) {
-    // 쿼터 조회 실패로 게시를 막지는 않는다 — 게시 자체가 실패하면 그때 처리된다
-    logWarn('publisher', '쿼터 조회에 실패해 확인 없이 진행합니다', { error: e })
-    return null
+    logWarn('publisher', '할당량을 확인하지 못해 게시를 보류합니다', { error: e })
+    return e instanceof Error ? e.message : '할당량을 확인하지 못해 게시를 보류합니다.'
   }
 }
 
@@ -299,7 +345,7 @@ async function waitForContainer(containerId: string): Promise<'ready' | 'expired
   for (let i = 0; i < POLL_MAX_ATTEMPTS; i++) {
     const { status, error_message } = await getContainerStatus(containerId)
     if (status === 'FINISHED') return 'ready'
-    if (status === 'PUBLISHED') return 'ready' // 이미 게시됨 — publish 가 멱등 처리한다
+    if (status === 'PUBLISHED') throw new UncertainPublicationError(UNCERTAIN_PUBLICATION)
     if (status === 'EXPIRED') return 'expired'
     if (status === 'ERROR') {
       // error_message 를 그대로 넘긴다 (INVALID_ASPEC_RATIO 등 원인 파악용)
@@ -316,21 +362,49 @@ async function waitForContainer(containerId: string): Promise<'ready' | 'expired
 /**
  * 게시물 하나를 게시한다. 이미 다른 실행이 잠금을 가져갔으면 즉시 skip 한다.
  */
-export async function publishPost(postId: number): Promise<PublishOutcome> {
+export async function publishPost(postId: number, expectedRevision?: number): Promise<PublishOutcome> {
   const before = getPost(postId)
   if (!before) return { ok: false, error: '게시물을 찾을 수 없습니다.', retryable: false }
+  if (before.status === 'approved' && before.threads_container_id && !before.container_fingerprint && !before.generation_token) {
+    getDb().prepare(`UPDATE posts SET status='failed', publication_uncertain=1, error=?, updated_at=${SQL_NOW}
+      WHERE id=? AND status='approved' AND content_revision=?`).run(UNCERTAIN_PUBLICATION, postId, before.content_revision)
+    return { ok: false, error: UNCERTAIN_PUBLICATION, retryable: false }
+  }
+  const locked = mutationBlocked(before)
+  if (locked) return { ok: false, error: locked, retryable: false }
+  if (before.status !== 'approved') return { ok: false, error: '승인된 글만 게시할 수 있습니다.', retryable: false }
+  if (expectedRevision !== undefined && before.content_revision !== expectedRevision) {
+    return { ok: false, error: '글이 변경됐습니다. 새 내용을 확인하고 다시 승인하세요.', retryable: false }
+  }
+  const pause = apiPause('publish')
+  if (pause) return { ok: false, error: pause.message, retryable: true }
+  const credentials = getSettings()
+  const credentialChanged = () => {
+    const current = getSettings()
+    return current.token_revision !== credentials.token_revision ||
+      current.threads_access_token !== credentials.threads_access_token || current.threads_user_id !== credentials.threads_user_id
+  }
 
   const media = getPostMedia(postId)
+  const fingerprint = contentFingerprint(before, media)
   // 규격(validateForPublish)과 별개로 내용 검사도 마지막에 한 번 더 본다.
   // 사진은 배정된 뒤에 격리될 수 있다 — 승인 큐에서 사람이 격리했거나, 다시 판정해 뒤집혔거나.
   const invalid = blockedAttachmentReason(postId) ?? validateForPublish(before, media.length)
   if (invalid) {
     getDb()
-      .prepare(`UPDATE posts SET status='failed', error=?, updated_at=${SQL_NOW} WHERE id=?`)
-      .run(invalid, postId)
+      .prepare(`UPDATE posts SET status='failed', error=?, updated_at=${SQL_NOW}
+        WHERE id=? AND status='approved' AND content_revision=? AND generation_token IS NULL AND publication_uncertain=0`)
+      .run(invalid, postId, before.content_revision)
     logError('publisher', `게시 전 검증 실패: ${invalid}`, { postId })
     return { ok: false, error: invalid, retryable: false }
   }
+  const replyBlocked = replyPublishBlockReason(before)
+  if (replyBlocked) {
+    cancelReplyDrafts(before.reply_to_threads_id!, replyBlocked, before.id)
+    return { ok: false, error: replyBlocked, retryable: false }
+  }
+  const gate = publicationGate(before)
+  if (gate) return deferPublication(before, gate)
 
   // 사진은 변형본만 올린다. 원본은 어떤 경우에도 올라가지 않는다 — 운영 규칙이다.
   // 변형본이 없으면 실패로 확정하지 않고(attempt 를 쓰지 않고) 변형을 대기열에 넣은 뒤
@@ -340,6 +414,11 @@ export async function publishPost(postId: number): Promise<PublishOutcome> {
     const msg = await holdForVariation(postId, unvaried)
     return { ok: false, error: msg, retryable: true }
   }
+  try {
+    await verifyPostMedia(postId)
+  } catch (error) {
+    return deferPublication(before, { kind: 'review', message: error instanceof Error ? error.message : '첨부 파일의 재확인이 필요합니다.' })
+  }
 
   // self_thread 도 reply_to_id 로 만들어지므로 Meta 는 답글 쿼터(1,000)로 센다.
   // 게시 쿼터(250)로 세면 하루 상한을 잘못 계산해 멀쩡한 이어쓰기를 미루게 된다.
@@ -348,25 +427,47 @@ export async function publishPost(postId: number): Promise<PublishOutcome> {
     logWarn('publisher', blocked, { postId })
     return { ok: false, error: blocked, retryable: true }
   }
+  if (credentialChanged()) {
+    getDb().prepare(`UPDATE posts SET status='pending', content_revision=content_revision+1,
+      error='게시 준비 중 계정 연결이 변경됐습니다. 다시 확인하고 승인하세요.'
+      WHERE id=? AND status='approved' AND content_revision=?`).run(postId, before.content_revision)
+    return { ok: false, error: '계정 연결이 변경됐습니다. 다시 확인하고 승인하세요.', retryable: false }
+  }
 
-  if (!claimForPublishing(postId)) {
+  let claim: boolean | PublicationGate
+  try {
+    claim = claimForPublishing(postId, before.content_revision, fingerprint)
+  } catch (error) {
+    if (databaseBusy(error)) return { ok: false, error: '다른 작업이 데이터를 처리 중입니다. 잠시 후 다시 확인합니다.', retryable: true }
+    throw error
+  }
+  if (typeof claim === 'object') return deferPublication(before, claim)
+  if (!claim) {
     // 다른 실행이 이미 가져갔거나 상태가 approved 가 아니다 — 정상 동작이다
-    return { ok: false, error: '이미 다른 실행이 처리 중입니다.', retryable: false }
+    return { ok: false, error: '글이 변경됐거나 다른 작업이 처리 중입니다. 내용을 다시 확인하세요.', retryable: false }
   }
 
   const post = getPost(postId)!
   let cleanup: () => Promise<void> = async () => {}
+  let publishRequested = false
+  let mediaId: string
 
   try {
     // 1) 컨테이너 — 24시간 유효하므로 살아있는 것이 있으면 재사용한다
     let containerId = post.threads_container_id
     if (containerId) {
       const { status } = await getContainerStatus(containerId)
-      if (status === 'EXPIRED' || status === 'ERROR') {
+      if (status === 'PUBLISHED') throw new UncertainPublicationError(UNCERTAIN_PUBLICATION)
+      if (status === 'EXPIRED' || status === 'ERROR' || post.container_fingerprint !== fingerprint) {
         logInfo('publisher', `기존 컨테이너를 폐기하고 새로 만듭니다 (${status})`, { postId })
         containerId = null
+        getDb().prepare('UPDATE posts SET threads_container_id=NULL, container_fingerprint=NULL WHERE id=? AND publication_uncertain=0').run(postId)
       } else {
         logInfo('publisher', '기존 컨테이너를 재사용합니다', { postId, containerId })
+        if (status !== 'FINISHED') {
+          const ready = await waitForContainer(containerId)
+          if (ready !== 'ready') throw new RetryableError(ready)
+        }
       }
     }
 
@@ -376,81 +477,150 @@ export async function publishPost(postId: number): Promise<PublishOutcome> {
       containerId = await createContainer(built.input)
       getDb()
         .prepare(
-          `UPDATE posts SET threads_container_id=?, updated_at=${SQL_NOW} WHERE id=?`,
+          `UPDATE posts SET threads_container_id=?, container_fingerprint=?, updated_at=${SQL_NOW}
+            WHERE id=? AND status='publishing' AND content_revision=? AND publication_uncertain=0`,
         )
-        .run(containerId, postId)
+        .run(containerId, fingerprint, postId, post.content_revision)
 
       // 2) 처리 대기
       const ready = await waitForContainer(containerId)
       if (ready === 'expired') {
         getDb()
-          .prepare(`UPDATE posts SET threads_container_id=NULL WHERE id=?`)
+          .prepare(`UPDATE posts SET threads_container_id=NULL, container_fingerprint=NULL WHERE id=? AND publication_uncertain=0`)
           .run(postId)
         throw new RetryableError('컨테이너가 만료됐습니다. 다음 주기에 새로 만듭니다.')
       }
       if (ready !== 'ready') throw new RetryableError(ready)
     }
 
-    // 3) 게시
-    const mediaId = await publishContainer(containerId)
+    // Re-read bytes after remote preparation; changed files must not use an old container.
+    await verifyPostMedia(postId)
+    // Persist uncertainty BEFORE sending; a crash or lost response must never auto-republish.
+    const claimed = getDb().transaction(() => {
+      const current = getPost(postId)
+      if (current?.publication_uncertain) throw new UncertainPublicationError(UNCERTAIN_PUBLICATION)
+      if (current?.status !== 'publishing' || current.content_revision !== post.content_revision || current.generation_token) throw new ContentChangedError()
+      if (!current || credentialChanged() || contentFingerprint(current, getPostMedia(postId)) !== fingerprint) throw new ContentChangedError()
+      const replyBlocked = replyPublishBlockReason(current)
+      if (replyBlocked) throw new ReplyCancelledError(replyBlocked)
+      const gate = publicationGate(current)
+      if (gate) throw new PublicationDeferred(gate)
+      return getDb().prepare(`UPDATE posts SET publication_uncertain=1, updated_at=@now, publish_checked_at=@now
+        WHERE id=@id AND status='publishing' AND content_revision=@revision AND generation_token IS NULL
+          AND publication_uncertain=0 AND threads_container_id=@container AND container_fingerprint=@fingerprint`)
+        .run({ id: postId, revision: post.content_revision, container: containerId, fingerprint, now: nowIso() }).changes === 1
+    }).immediate()
+    if (!claimed) throw new ContentChangedError()
+    publishRequested = true
+    mediaId = await publishContainer(containerId)
+    if (typeof mediaId !== 'string' || !mediaId.trim()) throw new UncertainPublicationError(UNCERTAIN_PUBLICATION)
 
-    // 4) 퍼머링크 확보 — 실패해도 게시는 이미 성공이므로 삼킨다
-    let permalink: string | null = null
+    // Save the known success ID before enrichment, logging or media housekeeping.
+    const saveSuccess = () => {
+      const saved = getDb().prepare(`UPDATE posts
+            SET status='published', threads_media_id=?, publication_uncertain=0, error=NULL,
+                  published_at=?, updated_at=?
+          WHERE id=? AND threads_container_id=? AND container_fingerprint=? AND publication_uncertain=1`)
+        .run(mediaId, nowIso(), nowIso(), postId, containerId, fingerprint)
+      if (saved.changes !== 1) throw new Error('Confirmed publication could not be saved')
+    }
     try {
-      permalink = (await fetchPost(mediaId)).permalink ?? null
+      saveSuccess()
     } catch {
-      logWarn('publisher', '퍼머링크 조회에 실패했습니다 (게시는 성공)', { postId, mediaId })
+      // Retry only the local write, NEVER the already successful remote publication.
+      try {
+        saveSuccess()
+      } catch {
+        console.error('[publisher] Remote publication confirmed; local persistence failed', { postId, mediaId, containerId })
+        return { ok: true, mediaId, permalink: null,
+          warning: `Threads 게시에는 성공했지만 기록 저장에 실패했습니다 (게시 ID: ${mediaId}). 재게시하지 말고 기록을 복구해야 합니다.` }
+      }
     }
-
-    getDb()
-      .prepare(
-        `UPDATE posts
-            SET status='published', threads_media_id=?, permalink=?, error=NULL,
-                published_at=${SQL_NOW}, updated_at=${SQL_NOW}
-          WHERE id=?`,
-      )
-      .run(mediaId, permalink, postId)
-
-    logInfo('publisher', `게시 성공 (#${postId})`, { mediaId, permalink })
-
-    // 답글이 나갔으면 원본 답글을 'responded' 로 넘긴다. 이게 없으면 reply-monitor 가
-    // 같은 답글에 초안을 계속 다시 만든다. (reply-monitor 를 import 하면 content-generator →
-    // sharp 까지 게시 경로에 끌려오므로 여기서는 SQL 한 줄로 끝낸다.)
-    if (post.type === 'reply') {
-      getDb()
-        .prepare("UPDATE incoming_replies SET status='responded' WHERE replied_post_id=?")
-        .run(postId)
-    }
-
-    // 5) 원본을 media/used 로 아카이브 ("1회 사용" 정책). 실패해도 게시는 끝났으므로 삼킨다.
-    await markUsed(postId).catch((e) =>
-      logWarn('publisher', '미디어 아카이브 실패', { postId, error: e }),
-    )
-
-    // 6) 호스팅 정리 — Meta 가 다시 가져갈 여유를 두고 지연 삭제한다
-    scheduleCleanup(cleanup, postId)
-
-    return { ok: true, mediaId, permalink }
   } catch (e) {
+    if (e instanceof ReplyCancelledError && !publishRequested) {
+      cancelReplyDrafts(post.reply_to_threads_id!, e.message, post.id)
+      return { ok: false, error: e.message, retryable: false }
+    }
+    if (e instanceof MediaIntegrityError && !publishRequested) {
+      return deferPublication(post, { kind: 'review', message: e.message }, true)
+    }
+    if (e instanceof PublicationDeferred) return deferPublication(post, e.gate, true)
+    // Only a definite API rejection proves that a publish request did not succeed.
+    const rejected = publishRequested && e instanceof ThreadsApiError &&
+      (e.requestSent === false || (e.status >= 400 && e.status < 500))
+    if (e instanceof UncertainPublicationError || (publishRequested && !rejected)) {
+      getDb().prepare(`UPDATE posts SET status='failed', publication_uncertain=1, error=?, updated_at=${SQL_NOW}
+        WHERE id=? AND status <> 'published'`).run(UNCERTAIN_PUBLICATION, postId)
+      logError('publisher', UNCERTAIN_PUBLICATION, { postId })
+      return { ok: false, error: UNCERTAIN_PUBLICATION, retryable: false }
+    }
+    if (rejected) getDb().prepare("UPDATE posts SET publication_uncertain=0 WHERE id=? AND status='publishing'").run(postId)
+    if (rejected && post.type === 'reply') {
+      const reason = replyPublishBlockReason(post)
+      if (reason) {
+        cancelReplyDrafts(post.reply_to_threads_id!, reason, postId)
+        return { ok: false, error: reason, retryable: false }
+      }
+    }
+    if (e instanceof ThreadsApiError && (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError)) {
+      // Account availability is not a failed content attempt. Keep the draft and its media.
+      getDb().prepare(`UPDATE posts SET status='approved', attempt_count=MAX(0,attempt_count-1), error=?, updated_at=${SQL_NOW}
+        WHERE id=? AND status='publishing' AND publication_uncertain=0`).run(e.message, postId)
+      return { ok: false, error: e.message, retryable: true }
+    }
+    if (e instanceof ContentChangedError) {
+      const message = '게시 준비 중 글이나 첨부가 변경됐습니다. 새 내용을 확인하고 다시 승인하세요.'
+      getDb().prepare(`UPDATE posts SET status='pending', content_revision=content_revision+1, error=?,
+        threads_container_id=NULL, container_fingerprint=NULL, updated_at=${SQL_NOW}
+        WHERE id=? AND status='publishing' AND publication_uncertain=0`).run(message, postId)
+      return { ok: false, error: message, retryable: false }
+    }
     const retryable =
-      e instanceof RetryableError ||
+      e instanceof RetryableError || databaseBusy(e) ||
       (e instanceof ThreadsApiError &&
         // 계정 차단은 우리 글에 문제가 있어서가 아니다 → failed 로 확정하면 차단이 풀린 뒤에
         // 사람이 글을 하나씩 다시 승인해야 한다. 재시도 대상으로 둔다.
         (e.isRateLimited || e.isAccessBlocked || e.status === 0 || e.status >= 500))
     const message = e instanceof Error ? e.message : String(e)
-    releaseWithError(postId, message, retryable)
+    const scheduledRetry = releaseWithError(postId, message, retryable)
     // 실패 시에는 즉시 정리한다 (컨테이너를 재사용할 수 없는 경우에도 안전하다)
-    if (!retryable) {
+    if (!scheduledRetry && getPost(postId)?.status === 'failed' && !getPost(postId)?.publication_uncertain) {
       await cleanup().catch(() => {})
-      // 영구 실패면 사진을 풀어 준다 — 안 그러면 reserved 로 묶인 채 다시 못 쓴다
-      releaseAssets(postId)
+      // Asset release already committed with the failed state, before asynchronous cleanup.
     }
-    return { ok: false, error: message, retryable }
+    return { ok: false, error: message, retryable: scheduledRetry }
   }
+
+  let permalink: string | null = null
+  try {
+    permalink = (await fetchPost(mediaId)).permalink ?? null
+    getDb().prepare("UPDATE posts SET permalink=? WHERE id=? AND status='published'").run(permalink, postId)
+  } catch {
+    logWarn('publisher', '퍼머링크 조회에 실패했습니다 (게시는 성공)', { postId, mediaId })
+  }
+  try {
+    if (post.type === 'reply') getDb().prepare("UPDATE incoming_replies SET status='responded' WHERE replied_post_id=?").run(postId)
+    await markUsed(postId)
+    scheduleCleanup(cleanup, postId)
+    logInfo('publisher', `게시 성공 (#${postId})`, { mediaId, permalink })
+  } catch {
+    logWarn('publisher', '게시는 성공했지만 후속 정리를 완료하지 못했습니다', { postId, mediaId })
+  }
+  return { ok: true, mediaId, permalink }
 }
 
 class RetryableError extends Error {}
+class UncertainPublicationError extends Error {}
+class ContentChangedError extends Error {}
+class ReplyCancelledError extends Error {}
+class PublicationDeferred extends Error {
+  constructor(readonly gate: PublicationGate) { super(gate.message) }
+}
+
+function databaseBusy(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    typeof error.code === 'string' && /^SQLITE_(BUSY|LOCKED)/.test(error.code)
+}
 
 /** publish 성공 후 10분 뒤 R2 객체를 지운다. 프로세스가 죽으면 다음 정리 잡이 처리한다. */
 function scheduleCleanup(cleanup: () => Promise<void>, postId: number) {
@@ -460,15 +630,16 @@ function scheduleCleanup(cleanup: () => Promise<void>, postId: number) {
   }, delay).unref?.()
 }
 
-/** 게시 대기 중인 approved 글 목록 (오래 예약된 것부터). */
+/** 미확인 글을 먼저, 확인한 글은 오래 확인한 순서로 순환한다. 미래 예약은 제외한다. */
 export function dueForPublish(nowIso: string, limit = 5): PostRow[] {
   return getDb()
     .prepare(
       `SELECT * FROM posts
         WHERE status = 'approved'
+          AND generation_token IS NULL AND publication_uncertain=0
           AND (scheduled_at IS NULL OR scheduled_at <= ?)
           AND attempt_count < ?
-        ORDER BY COALESCE(scheduled_at, created_at)
+        ORDER BY publish_checked_at IS NOT NULL, publish_checked_at, COALESCE(scheduled_at, created_at), id
         LIMIT ?`,
     )
     .all(nowIso, MAX_ATTEMPTS, limit) as PostRow[]

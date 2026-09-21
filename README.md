@@ -1,297 +1,119 @@
 # threads_auto
 
-Threads 계정을 페르소나 기반으로 자동 운영하는 대시보드. 글을 만들고, 승인받고, 올리고, 달린 답글에 되질문형으로 답하고, 성과를 기록한다. 공식 Threads API만 쓴다 (브라우저 자동화 없음).
+페르소나 기반 Threads 운영 대시보드. 글과 사진을 준비하고, 검토 후 게시하고, 필요한 댓글에 답하며 성과를 기록한다. 공식 Threads API만 사용한다.
 
-- 로컬 단일 앱: Next.js 15 + SQLite + node-cron
+- 로컬 단일 프로세스: Next.js 15 + SQLite(WAL) + node-cron
 - 접속: <http://localhost:4830>
-- 텍스트 생성: Claude Opus 5 (AWS Bedrock 경유)
-- 사진 변형: Azure OpenAI gpt-image-2
-- 미디어 공개 URL: Cloudflare R2 presigned URL (6시간 만료)
+- 텍스트: Claude (AWS Bedrock 또는 Anthropic), 이미지 생성: Azure OpenAI
+- 미디어 호스팅: 비공개 Cloudflare R2 + 6시간 presigned URL
 
----
+## 빠른 시작
 
-## 1. 빠른 시작
+**Node 22.23.1**을 사용한다. 아래는 새 작업 폴더 기준이다. 기존 운영 폴더에서는 설치·빌드·재시작 전에 [중지 및 백업 절차](docs/LOCAL_OPERATIONS.md)를 따른다. 기존 `.env.local`을 덮어쓰지 않는다.
 
 ```bash
-npm install
-cp .env.example .env.local     # 값을 채운다 (아래 3절)
-npm run dev                    # UI 개발용 — 스케줄러 꺼짐
+npm ci
+cp .env.example .env.local
+# 필요한 값을 채우되 ENABLE_SCHEDULER=0 유지
+ENABLE_SCHEDULER=0 npm run dev
 ```
 
-토큰과 R2가 아직 없어도 화면은 다 돌아간다. `.env.local` 에 `THREADS_MOCK=1` 을 두면 Threads API를 호출하지 않고 가짜 응답으로 전체 흐름을 볼 수 있다.
+`dev` 자체가 스케줄러를 끄는 것은 아니다. 개발·운영 모두 `ENABLE_SCHEDULER=1`이면 잡이 등록된다. 시작 시에는 스케줄러가 꺼져 있어도 DB 초기화·마이그레이션·기본값 저장이 일어난다.
 
-상시 운영은 `npm run dev` 가 아니라 **`npm run build && npm start`** 로 띄운다 (4절).
-
-### npm 스크립트
+`THREADS_MOCK=1`은 Threads API의 모의 응답 스위치이지 **오프라인/읽기 전용 샌드박스가 아니다**. DB·파일 변경이나 AI/R2 호출 전체를 차단하지 않는다. 실제 데이터로 모의 게시를 시험하지 않는다. 실제 홈 화면도 토큰이 있으면 쿼터 API를 호출할 수 있다.
 
 | 명령 | 용도 |
 |---|---|
-| `npm run dev` | 개발 서버 (HMR). 스케줄러는 `ENABLE_SCHEDULER=1` 이어도 재시작마다 다시 등록돼 운영엔 부적합 |
-| `npm run dev:https` | `https://localhost:4830` 으로 개발 서버. **Threads OAuth 콜백을 쓸 때만** 필요 |
-| `npm run build` | 프로덕션 빌드 |
-| `npm start` | 프로덕션 서버 — **상시 운영은 이것** |
+| `npm ci` | lockfile 기준 설치. 기존 `node_modules`를 교체하므로 운영 중 실행하지 않는다 |
+| `npm run dev` | HMR 개발 서버 |
+| `npm run dev:https` | 로컬 HTTPS OAuth 콜백 개발용 |
+| `npm run build` | 프로덕션 빌드. 실행 중인 서버의 `.next`를 덮어쓰지 않는다 |
+| `npm start` | 프로덕션 서버 |
+| `npm test` | 격리된 회귀 테스트. 범위와 한계는 [tests/README.md](tests/README.md) |
 | `npm run lint` | ESLint |
+| `npm run typecheck` | Next 생성 파일 없이도 설치된 도구로 타입 검사 |
 
-타입 체크는 `npx tsc --noEmit`.
+2026-09-21의 12단계 준비 작업에서 서버 중지·백업 후 실제 `npm ci`와 빌드를 완료했다. Next.js 15.5.25·sharp 0.35.4 환경에서 전체 테스트 1,238개가 통과했고, 스케줄러 OFF로 프로덕션 서버를 `http://127.0.0.1:4830`에 실행했다. 실제 게시·AI 호출은 검증하지 않았다. 현재 프로세스는 자동 재시작 서비스로 등록하지 않았으며, 이 기록은 이후의 실시간 상태를 보장하지 않는다.
 
----
+`.github/workflows/verify.yml`은 `main` push와 PR에서 설치·린트·타입·격리 테스트·의존성 감사를 수행하도록 준비한 CI다. 비밀값을 주입하거나 앱을 시작하지 않는다. 커밋·푸시 전에는 GitHub에 등록·실행되지 않으며, 로컬 테스트 통과를 원격 CI 통과로 간주하지 않는다.
 
-## 2. 처음 한 번만 하는 셋업
+## 연동과 설정
 
-순서대로 해야 한다. 1번이 없으면 아무것도 못 올린다.
+1. [Meta 앱과 Threads 토큰](docs/SETUP_META.md): Tester 초대 수락 후 설정 화면에서 토큰을 저장한다. 토큰·실제 만료 정보는 DB에 저장된다.
+2. [Cloudflare R2](docs/SETUP_R2.md): 미디어 게시에 사용한다. 텍스트만 게시하면 필요 없다. 공개 버킷은 사용하지 않는다.
+3. [Claude](docs/SETUP_CLAUDE.md): 글·답글·사진 검사에 사용한다. Azure 이미지 설정은 `.env.example`을 참고한다.
+4. 페르소나 화면에서 인물 정보를, 설정 화면에서 시간대·빈도·승인 정책을 확인한다. 자동화 활성화는 별도 승인 후 진행한다.
 
-1. **Meta 앱 + Threads 토큰** → [docs/SETUP_META.md](docs/SETUP_META.md)
-   본인 계정을 Threads Tester로 초대하고 threads.net에서 **수락**까지 해야 한다. 수락을 안 하면 URI가 맞아도 `Invalid redirect_uri` 가 난다.
-   발급한 토큰은 `.env` 가 아니라 **설정 화면에 붙여넣는다** (DB에 저장 → 자동 갱신 시 파일 수정 불필요).
-2. **Cloudflare R2** → [docs/SETUP_R2.md](docs/SETUP_R2.md)
-   사진·비디오를 올릴 때만 필요하다. 텍스트 글만 올릴 거면 건너뛰어도 된다.
-   r2.dev 공개 액세스는 **켜지 않는다** (presigned URL을 쓴다).
-3. **Claude (Bedrock)** → [docs/SETUP_CLAUDE.md](docs/SETUP_CLAUDE.md)
-4. **페르소나·스케줄** — 설정 화면에서 나이·직업·톤·관심사를 채운다. 이게 모든 글의 어투를 결정한다.
-5. **사진 넣기** — `media/inbox/` 에 파일을 넣으면 10분마다 도는 스캐너가 대장에 등록한다. 미디어 화면의 "지금 스캔" 을 누르면 즉시 반영된다.
+환경변수 목록은 [.env.example](.env.example)에 있다. 앱은 `process.env`를 사용하며 Next.js가 환경 파일을 로드한다. 이미 설정된 셸/프로세스 관리자 환경이 파일보다 우선할 수 있다. 값을 바꾸면 재시작이 필요하다.
 
----
+- `ENABLE_SCHEDULER=0`: cron 미등록. 수동 액션·페이지의 부작용까지 막는 설정은 아니다.
+- `AWS_BEARER_TOKEN_BEDROCK`이 있으면 `ANTHROPIC_API_KEY`보다 우선한다. 백엔드 변경 시 모델 ID도 맞춘다.
+- Azure가 없거나 변형을 만들 수 없으면 사진을 원본으로 대체 게시하지 않는다. 이미 확보한 유효한 최종 변형본과 새 생성 가능 여부는 별개다.
+- `META_APP_ID`/`META_APP_SECRET`은 OAuth/토큰 교환용이다. 기존 장기 토큰 갱신 요청 자체에는 앱 시크릿을 사용하지 않는다.
+- `.env.local`과 DB는 모두 비밀 자료다. Git 제외는 백업이나 암호화를 대신하지 않는다.
 
-## 3. 환경변수
+## 화면
 
-전체 목록과 설명은 `.env.example` 에 있다. 값을 바꾼 뒤에는 **서버를 재시작**해야 반영된다.
+| 화면 | 역할 |
+|---|---|
+| 홈 | 오늘 게시·예약, 승인 대기, 토큰 상태, API 쿼터 |
+| 승인 큐 | 본문·첨부 검토, 수정·승인·거절 |
+| 게시물 | 상태 필터, 게시 이력, 수정·승인 철회, 이어쓰기, 증거 기반 게시 기록 복구 |
+| 답글 관리 | 댓글 맥락, 직접 답글·AI 초안, 무시·스팸·수동 숨기기 |
+| 미디어 | 업로드·스캔, 검사·분류, 최종 변형 비교, 보관함·복원 |
+| Studio | 이미지 생성 이력, 원본/결과 비교, 다운로드, 완료 결과의 미디어 전송 |
+| 페르소나 | 인물 정보·말투·관심사 |
+| 분석 | 계정·게시물 지표와 추이 |
+| 활동 로그 | 경고·오류·처리 기록. 민감값은 표시 시 마스킹 |
+| 설정 | 게시 시간·상한·간격, 자동 승인 정책, 토큰·연동·스케줄러 상태 |
 
-| 키 | 필요 시점 | 비고 |
+기본은 승인 모드다. 자동 승인을 켜도 수동 초안과 검토가 필요한 결과는 승인 대기로 남는다. 수정하면 재승인이 필요하다. 답글은 되질문을 강제하지 않으며 불필요하면 생략한다. **자동 승인 OFF라도 이미 승인된 글은 게시 대상**이므로 운영 중지 스위치로 사용하지 않는다.
+
+## 미디어
+
+| 위치 | 내용 |
+|---|---|
+| `media/inbox/` | Finder 등록: 인물 없음 |
+| `media/inbox_person/` | Finder 등록: 인물 있음 |
+| `media/uploads/` | 브라우저 업로드 및 Studio 전송 원본 사본 |
+| `media/generated/` | ID·해시로 연결된 최종 변형본 |
+| `media/studio/` | 생성 결과와 `_source/` 원본 |
+| `media/ready/`, `blocked/`, `used/`, `trash/` | 예전 파일이 남을 수 있는 경로. 백업에서 제외하지 않는다 |
+
+- 사진은 **검증된 최종 변형본만** 게시한다. 원본 변경·변형 누락·검증 실패 시 보류하며 원본 폴백은 없다. 검사 통과만으로 게시 준비가 완료되지는 않는다.
+- 영상은 변형 없이 원본을 사용한다. MOV/MP4, 1GB·5분 이하, 23~60FPS 규격을 사전에 확인한다. 앱이 모든 길이·코덱 조건을 검증하는 것은 아니다.
+- 이미지 게시 규격은 JPEG/PNG, 8MB 이하, 폭 320~1440px, 종횡비 10:1 이하다. 업로드 원본도 검증하므로 모든 파일이 자동 보정되는 것은 아니다.
+- 브라우저 업로드는 최대 20개, 파일당 20MB, 합계 40MB이며 개별 미디어 규격도 적용된다. 큰 영상은 Finder 등록을 사용한다.
+- 사용 완료·검사·보관은 DB 상태로 관리하며 원본과 선택 변형을 자동 이동하지 않는다. 미디어 보관은 파일 삭제가 아니다. **Studio 작업 삭제는 원본/결과 파일을 삭제할 수 있으므로 구분한다.**
+- 변형본은 재생성 가능한 캐시가 아니라 승인·게시 기록에 연결된 자료다. DB와 전체 `media/`를 함께 백업한다.
+
+## 자동 작업
+
+`ENABLE_SCHEDULER=1`로 시작한 단일 서버에서만 등록된다. 시각은 Asia/Seoul 기준이다. 같은 잡의 중복 실행을 프로세스 안에서 막지만 여러 서버를 안전하게 운영하는 장치는 아니다.
+
+| 잡 | 주기 | 동작 |
 |---|---|---|
-| `AWS_BEARER_TOKEN_BEDROCK` | 글·답글 생성 | Bedrock 경로. Claude Code를 Bedrock으로 쓰고 있으면 같은 값 |
-| `BEDROCK_REGION` | 위와 함께 | 기본 `ap-northeast-2` |
-| `CLAUDE_MODEL` | 선택 | Bedrock은 `global.` 접두사가 붙는다 |
-| `CLAUDE_FAST_MODEL` | 선택 | 스팸 판별처럼 값싼 판단용 |
-| `ANTHROPIC_API_KEY` | Bedrock 대신 쓸 때 | 이때 `CLAUDE_MODEL=claude-opus-5` |
-| `AZURE_OPENAI_API_KEY` | 사진 변형 | 없으면 변형을 건너뛰고 원본을 그대로 올린다 |
-| `META_APP_ID` / `META_APP_SECRET` | 토큰 교환·자동 갱신 | 토큰을 붙여넣기만 해도 게시는 되지만, **자동 갱신에는 필요** |
-| `THREADS_REDIRECT_URI` | OAuth를 쓸 때 | HTTPS 필수. Meta 대시보드 값과 **문자열이 완전히 같아야** 한다 |
-| `MEDIA_HOST` | 미디어 게시 | `r2` (권장) 또는 `tunnel` |
-| `R2_*` | `MEDIA_HOST=r2` | 계정 ID·키·버킷 |
-| `PUBLIC_BASE_URL` | `MEDIA_HOST=tunnel` | cloudflared가 출력한 https 주소 |
-| `ENABLE_SCHEDULER` | 상시 운영 | `1` 이어야 cron 잡이 돈다 |
-| `THREADS_MOCK` | 개발 | `1` 이면 Threads API를 호출하지 않는다 |
+| 하루 계획 | 매일 00:05 | 설정된 개수·활동 시간·최소 간격으로 당일 슬롯 저장 |
+| 본문 생성 | 5분마다 | 예약 30분 전부터 빈 슬롯 생성, 오래된 슬롯은 사유를 남기고 종료 |
+| 게시 | 2분마다 | 승인된 글의 시각·신선도·상한·간격·첨부·불명 결과를 재확인 |
+| 미디어 스캔 | 10분마다 | 두 inbox의 새 파일 등록 및 기존 파일 상태 확인 |
+| 사진 검사 | 매일 03:40 | 활성화된 경우 최대 60개 검사 |
+| 사진 변형 | 30분마다 | 설정·연동이 준비되면 한 장을 변형 대기열에 추가 |
+| 토큰 갱신 | 매일 09:00 | 실제 만료·발급 정보와 API 대기 상태에 따라 갱신 판단 |
+| 답글 확인 | 10분마다 확인 | 설정 간격(기본 60분)이 지나면 수집하고 필요한 초안 생성 |
+| 지표 수집 | 00:10, 06:10, 12:10, 18:10 | 계정·게시물 성과 기록 |
 
-Threads 액세스 토큰은 여기 없다. **DB `settings` 테이블에 있다** — 자동 갱신이 파일을 못 고치기 때문이다.
+부팅 직후에는 중단된 게시·생성의 로컬 복구와 당일 계획을 확인한다. Mac이 잠들면 실행이 멈춘다. 모든 누락 작업을 몰아서 재실행하지 않으며 오래된 내용은 재검토가 필요할 수 있다. Studio 중단 작업은 명시적 재시도가 필요하고 과거 유료 요청을 자동 재실행하지 않는다.
 
-`.env.local` 은 git에서 제외돼 있다. 커밋하지 말 것.
+## 운영과 문제 해결
 
----
+**설치·중지·백업·복원·재시작은 [로컬 운영 절차](docs/LOCAL_OPERATIONS.md)를 따른다.** 실데이터 복원, 스케줄러 활성화, 토큰 변경, 유료 생성, 실제 게시, 커밋·푸시는 각각 별도 승인 대상이다.
 
-## 4. 상시 실행 (Mac)
+- 게시 결과가 불명확하면 재게시하지 않는다. 실제 Threads 게시물과 대조해 게시물 화면의 기록 복구를 사용하며, 증거가 부족하면 보호를 유지한다.
+- 게시가 보류되면 승인 상태뿐 아니라 지난 예약·활동 시간·최소 간격·상한·API 대기·최종 첨부를 확인한다. 이유를 지우거나 반복 승인으로 우회하지 않는다.
+- 토큰은 저장된 실제 만료를 기준으로 확인한다. 만료된 토큰은 갱신할 수 없다. 갱신은 발급 후 24시간이 지나야 가능하다.
+- 지표 결측은 0이나 건강 상태의 증거가 아니다. 수집을 중단한 기간의 추이를 되살릴 수 없으며 확인을 위해 수집 버튼을 반복하지 않는다.
+- 로그 오류가 0이어도 잡 등록·실행·게시 성공을 보장하지 않는다. 로그에는 모든 원격 응답이 원문 그대로 남는 것이 아니다.
+- 키워드로 모르는 사람의 글을 찾아 먼저 답하는 기능은 제거됐으며 권한 승인으로 자동 활성화되지 않는다.
 
-자동화는 서버가 떠 있는 동안만 돈다. 터미널에서 `npm start` 로 띄우면 터미널을 닫는 순간 죽으므로, 아래 둘 중 하나로 등록한다.
-
-`.env.local` 에 **`ENABLE_SCHEDULER=1`** 이 있어야 잡이 등록된다. 실제로 등록됐는지는 설정 화면의 "스케줄러 잡" 카드에서 확인한다 (각 잡의 "다음 실행" 시각이 보이면 정상).
-
-### 방법 A — pm2 (간단, 권장)
-
-```bash
-npm install -g pm2
-cd ~/workspace/threads_auto        # 저장소를 clone 한 경로
-npm run build
-
-pm2 start npm --name threads-auto -- start
-pm2 save                       # 현재 프로세스 목록을 저장
-pm2 startup                    # 출력되는 sudo 명령을 그대로 복사해 실행 → 로그인 시 자동 시작
-```
-
-| 작업 | 명령 |
-|---|---|
-| 상태 | `pm2 status` |
-| 로그 | `pm2 logs threads-auto` |
-| 재시작 (코드·env 변경 후) | `npm run build && pm2 restart threads-auto` |
-| 중지 | `pm2 stop threads-auto` |
-| 등록 해제 | `pm2 delete threads-auto && pm2 save` |
-
-**코드나 `.env.local` 을 바꿨으면 `npm run build` 를 먼저 하고 restart 해야 한다.** `pm2 restart` 만 하면 이전 빌드가 그대로 뜬다.
-
-### 방법 B — launchd (pm2 없이, macOS 기본)
-
-`~/Library/LaunchAgents/com.threadsauto.app.plist` 를 만든다.
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.threadsauto.app</string>
-
-  <key>ProgramArguments</key>
-  <array>
-    <string>/opt/homebrew/bin/npm</string>
-    <string>start</string>
-  </array>
-
-  <!-- plist 는 ~ 를 확장하지 않는다. 아래 3개 경로는 반드시 절대 경로로 바꿔 쓸 것.
-       현재 경로는 `pwd` 로 확인한다. -->
-  <key>WorkingDirectory</key>
-  <string>/Users/<사용자명>/workspace/threads_auto</string>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <!-- launchd 는 로그인 셸을 거치지 않아 PATH 가 비어 있다. node 를 못 찾는 가장 흔한 원인. -->
-    <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>NODE_ENV</key>
-    <string>production</string>
-  </dict>
-
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-
-  <key>StandardOutPath</key>
-  <string>/Users/<사용자명>/workspace/threads_auto/data/launchd.out.log</string>
-  <key>StandardErrorPath</key>
-  <string>/Users/<사용자명>/workspace/threads_auto/data/launchd.err.log</string>
-</dict>
-</plist>
-```
-
-```bash
-npm run build
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.threadsauto.app.plist
-launchctl print gui/$(id -u)/com.threadsauto.app | head -20      # 상태 확인
-```
-
-| 작업 | 명령 |
-|---|---|
-| 재시작 (빌드 후) | `launchctl kickstart -k gui/$(id -u)/com.threadsauto.app` |
-| 중지·해제 | `launchctl bootout gui/$(id -u)/com.threadsauto.app` |
-| 로그 | `tail -f data/launchd.err.log` |
-
-`npm` 경로는 `which npm` 으로 확인해서 넣는다 (Intel Mac이면 `/usr/local/bin/npm`).
-
-### ⚠️ 잠자기 주의
-
-Mac이 잠들면 cron 잡이 **돌지 않고, 지나간 시각은 건너뛴다** (밀린 만큼 몰아서 실행하지 않는다). 하루 종일 켜 둘 수 없으면:
-
-- 시스템 설정 → 배터리/전원 → "디스플레이가 꺼져 있을 때 자동으로 잠자기 방지" 켜기, 또는
-- `caffeinate -s` 를 함께 띄워 두기
-
-잠자기로 게시 시각을 놓치면 그 슬롯은 조용히 사라진다. 활동 로그에도 남지 않는다 (실행 자체가 안 됐으므로). 며칠 뒤 "왜 안 올라갔지" 싶으면 여기를 먼저 의심할 것.
-
-### 잘 돌고 있는지 보는 법
-
-1. <http://localhost:4830> 접속 — 홈에 오늘 예약/완료가 보인다
-2. 설정 → 스케줄러 잡 — 잡마다 "다음 HH:MM" 배지가 있으면 등록된 상태
-3. 활동 로그 → **오류만** — 최근 7일 오류가 0이면 정상
-4. 설정 → Threads 토큰 — D-day와 "마지막 발급·갱신" 시각 확인
-
----
-
-## 5. 자동으로 도는 잡 9개
-
-시각은 모두 **한국 시간(Asia/Seoul)** 기준. 잡이 겹치면 이전 실행이 끝날 때까지 건너뛴다.
-
-| 잡 | 주기 | 하는 일 |
-|---|---|---|
-| 하루 계획 | 매일 00:05 | 그날 올릴 개수(0~3, 설정 범위)와 시각을 추첨해 예약 슬롯을 만든다. 최소 90분 간격 |
-| 본문 생성 | 5분마다 | 예약 시각이 된 슬롯에 페르소나 기반 글을 쓴다 → 승인 큐로 |
-| 게시 | 2분마다 | 승인된 글을 올린다. 컨테이너 생성 → 30초 대기 → 상태 확인 → 게시 |
-| 미디어 스캔 | 10분마다 | `media/inbox` 의 새 파일을 대장에 등록 |
-| 사진 변형 | 30분마다 | gpt-image-2로 변형본을 **한 번에 1장씩** 미리 만든다 |
-| 토큰 갱신 | 매일 09:00 | 만료 7일 이내면 액세스 토큰을 갱신 |
-| 답글 확인 | 설정 주기 (기본 60분) | 내 글에 달린 답글을 수집 → 스팸 표시 → 되질문형 답글 초안 |
-| 지표 수집 | 6시간마다 (00:10, 06:10, 12:10, 18:10) | 팔로워·조회수 스냅샷과 최근 게시물 성과 기록 |
-
-**사진 변형이 30분에 1장인 이유**: 실측 결과 gpt-image-2 편집 1장에 **약 114초, 약 $0.26** 이 든다. 게시 직전에 만들면 게시가 2분 늦어지고, 여러 장을 한꺼번에 만들면 Azure 쿼터(5장/분)에 걸린다. 그래서 미리 쌓아 둔다.
-
-**지표 수집이 정시가 아니라 10분인 이유**: 다른 정시 잡과 API 호출이 겹치지 않게 밀어 둔 것이다.
-
----
-
-## 6. 화면 9개
-
-| 화면 | 무엇을 하는 곳 |
-|---|---|
-| 홈 | 오늘 예약·완료, 승인 대기 수, 팔로워 미니차트, API 쿼터, 토큰 D-day |
-| 승인 큐 | 생성된 글·답글을 승인 / 수정 / 거절. 500자 카운터, 토픽 태그 편집 |
-| 게시물 | 발행 이력과 성과. 스레드 이어쓰기 버튼, 퍼머링크 |
-| 답글 관리 | 받은 답글. 스팸 배지와 근거 표시 — **숨기기는 수동 버튼** |
-| 미디어 | inbox/used 갤러리, 브라우저 업로드, 변형 결과 원본 대조 |
-| 분석 | 팔로워·조회수·좋아요 추이, 글의 결별 성과, 상위 게시물, 시간대별 반응, 링크 클릭 |
-| 활동 로그 | 자동화가 무엇을 했고 어디서 실패했는지. 레벨 필터 |
-| 설정 | 페르소나, 게시 빈도·시간대, 자동/승인 모드, 토큰, 변형 프롬프트 |
-
-기본은 **승인 모드**다. 생성된 글이 바로 올라가지 않고 승인 큐에서 기다린다. 설정에서 완전 자동으로 바꿀 수 있다.
-
----
-
-## 7. 사진·비디오 넣는 법
-
-```
-media/inbox/       ← 여기에 넣는다
-media/generated/   ← gpt-image-2 변형 결과
-media/used/        ← 게시에 쓴 원본 (자동 이동)
-```
-
-- Finder로 `media/inbox` 에 복사하거나, 미디어 화면에서 업로드
-- 사진은 **1회 사용 후 `used` 로 이동**한다. 같은 사진이 두 번 올라가지 않는다
-- 이미지: JPEG·PNG, 8MB 이하. 폭이 320~1440px 밖이면 sharp가 맞춰 준다 (WEBP는 gpt-image-2가 안 받는다)
-- 비디오: MOV·MP4, 1GB·5분 이하, 23~60FPS. **변형 없이 원본 그대로** 올라간다
-- 변형이 콘텐츠 필터에 걸리면 원본을 그대로 올린다 (사진을 낭비하지 않는다). 활동 로그에 경고로 남는다
-
----
-
-## 8. 데이터베이스
-
-`data/app.db` (SQLite, WAL 모드). 이 파일 하나에 글·답글·지표·로그가 다 들어 있다.
-
-```bash
-# 백업 — 서버를 끄지 않아도 안전하다
-sqlite3 data/app.db ".backup 'data/backup-$(date +%Y%m%d).db'"
-```
-
-WAL 모드라 `app.db-wal` / `app.db-shm` 이 함께 생긴다. 파일을 직접 복사할 거라면 셋 다 같이 복사하거나 위의 `.backup` 을 쓴다.
-
-**⚠️ 스키마를 바꿨으면 개발 서버를 완전히 재시작해야 한다.** DB 커넥션이 `globalThis` 에 캐시돼 있어서, 돌고 있는 서버는 새 마이그레이션을 다시 실행하지 않는다. HMR로는 반영되지 않는다.
-
----
-
-## 9. Threads API 제약 (알고 있어야 하는 것)
-
-- **게시 250개 / 답글 1,000개 / 삭제 100개** (24시간 이동 윈도우). 홈 화면에서 사용량을 볼 수 있다
-  - 스레드 이어쓰기는 답글로 취급돼 **답글 쿼터**에서 차감된다 (게시 쿼터가 아니다)
-- **토큰은 60일**이다. 60일간 한 번도 갱신하지 않으면 **영구 만료되고 되살릴 수 없다.** 자동 갱신 잡이 매일 09:00에 확인하지만, 서버가 며칠 꺼져 있었다면 설정 화면의 D-day를 직접 볼 것
-- 토큰 갱신은 **발급 후 24시간이 지나야** 가능하다 (API 제약)
-- **모르는 사람 게시물에 먼저 답글을 다는 기능(키워드 소통)은 없다.** `threads_keyword_search` 는 앱 심사와 비즈니스 인증이 필요해 개인 계정으로는 받을 수 없어 2026-09 에 기능을 제거했다. 성장은 ① 좋은 글 + 토픽 태그 ② 받은 답글에 되질문 ③ 스레드 이어쓰기 세 축으로 간다
-- 인사이트는 **누적값만** 준다. "이번 주에 얼마나 늘었나" 는 6시간마다 쌓는 스냅샷의 차이로 계산한다 → **수집을 오래 안 돌리면 추이 차트가 비어 보인다**
-- 리포스트(`REPOST_FACADE`) 게시물은 지표가 빈 배열로 온다. 0이 아니라 "값 없음" 으로 저장한다
-- 미디어 URL은 Meta가 직접 가져간다. 그래서 공개 URL이 필요하고, R2 presigned URL(6시간)을 쓴다
-
----
-
-## 10. 문제가 생겼을 때
-
-| 증상 | 확인할 것 |
-|---|---|
-| 글이 자동으로 안 올라간다 | ① `ENABLE_SCHEDULER=1` ② 설정 → 스케줄러 잡에 "다음 실행" 배지가 있나 ③ Mac이 잠들었나 ④ 승인 모드라 큐에서 기다리는 중인가 |
-| 설정 → 스케줄러가 "설정됨 — 서버 재시작 후 실행" | env는 맞지만 이 프로세스에 등록이 안 된 상태. 재시작 |
-| `Invalid redirect_uri` | Threads Tester **수락**을 했나 / 콜백 필드 3개를 다 채웠나 / 저장된 문자열과 `THREADS_REDIRECT_URI` 가 완전히 같나 (trailing slash 포함) |
-| 토큰이 만료됐다고 나온다 | 만료된 토큰은 갱신 불가. User Token Generator로 새로 발급해 설정 화면에 붙여넣는다 |
-| 게시가 `failed` | 게시물 화면의 오류 메시지를 본다. `INVALID_ASPEC_RATIO` 등은 미디어 스펙 문제, `FAILED_DOWNLOADING_VIDEO` 는 공개 URL 접근 실패 (R2 설정) |
-| 사진 변형이 계속 실패 | 활동 로그에서 `contentFilter` 인지 확인. 정치인·공인·미성년자 포토리얼리스틱은 차단된다. 변형 프롬프트를 설정에서 조정 |
-| 분석 차트가 비어 있다 | 스냅샷이 4개 미만이면 차트 대신 숫자로 보여 준다. 분석 화면의 "지금 수집" 을 몇 번 누르거나 며칠 기다린다 |
-| 링크 클릭이 "알 수 없음" | 링크를 붙인 글이 아직 없다는 뜻. 쿠팡파트너스 링크를 올리기 전까진 정상 |
-| launchd로 안 뜬다 | `data/launchd.err.log` 확인. 대개 PATH에 node가 없는 문제 |
-| 스키마를 바꿨는데 반영이 안 된다 | 서버 완전 재시작 (8절) |
-
-원인을 모르겠으면 **활동 로그 → 오류만** 을 먼저 본다. 자동화 실패는 전부 여기 남는다. API 응답 원문은 "상세 보기" 를 펼치면 그대로 나온다.
-
----
-
-## 11. 디자인 시스템
-
-`design-system/threads-auto/MASTER.md` 가 기준이다. 화면을 추가할 때 지킬 것:
-
-- 색은 semantic 토큰만 (`globals.css`). raw hex 금지
-- 아이콘은 Lucide만. 이모지 금지
-- 상태는 색만으로 구분하지 않는다 — **아이콘 + 한국어 라벨**을 항상 붙인다
-- 숫자는 `tnum` (tabular-nums)
-- 터치 타깃 44×44px (`min-h-[44px] md:min-h-[32px]`)
-- 트랜지션 150~300ms, `prefers-reduced-motion` 준수
-- 차트: 시계열은 Line, 비교는 Bar. 시리즈는 **색 + 선 스타일**로 함께 구분. 데이터 4개 미만이면 차트 대신 숫자. 결측은 0이 아니라 **끊긴 선**으로
+검증 범위는 [테스트 안내](tests/README.md), 과거 단계별 결과는 [개선 기록](docs/IMPROVEMENT_PLAN.md), UI 기준은 [디자인 시스템](design-system/threads-auto/MASTER.md)을 참고한다. 과거 점검 결과는 현재 운영 상태나 플랫폼 제재 가능성의 부재를 보장하지 않는다.

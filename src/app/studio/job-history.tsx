@@ -1,290 +1,216 @@
 'use client'
 
-import { useCallback, useEffect, useState, useTransition } from 'react'
-import { Download, History, Inbox, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { History, Trash2, Wand2 } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
-import { SourceTile } from './source-preview'
-import {
-  deleteJobAction,
-  pollJob,
-  sendSelectedToInbox,
-  type ActionResult,
-  type JobSnapshot,
-} from './actions'
+import { JobPanel, POLL_MS, QUALITY_LABEL, isActive } from './job-panel'
+import { StudioForm, type ModelOption } from './studio-form'
+import { deleteJobAction, pollJobs, type ActionResult, type JobSnapshot } from './actions'
 
 export type JobHistoryView = {
   id: number
-  status: 'queued' | 'running' | 'done' | 'failed'
+  status: JobSnapshot['status']
   count: number
+  imageCount: number
   model: string
   quality: string
   prompt: string
   sourceName: string
   error: string | null
   outputTokens: number | null
-  /** 서버에서 포맷한 '3분 전' */
   when: string
 }
 
-const QUALITY_LABEL: Record<string, string> = {
-  low: '저품질',
-  medium: '중간',
-  high: '고품질',
+/** Keep current/history identity in one place, so each job has at most one expanded panel. */
+export function StudioWorkspace({ models, disabled, jobs }: { models: ModelOption[]; disabled: boolean; jobs: JobHistoryView[] }) {
+  const router = useRouter()
+  const [currentId, setCurrentId] = useState<number | null>(null)
+  const [snapshots, setSnapshots] = useState<Record<number, JobSnapshot>>({})
+  const watched = useRef(new Set(jobs.filter((job) => isActive(job.status)).map((job) => job.id)))
+  const refreshed = useRef(new Set<number>())
+  useEffect(() => {
+    for (const job of jobs) if (isActive(job.status) && !refreshed.current.has(job.id)) watched.current.add(job.id)
+  }, [jobs])
+
+  const onSnapshots = useCallback((next: JobSnapshot[]) => {
+    setSnapshots((previous) => {
+      const updated = { ...previous }
+      for (const snapshot of next) updated[snapshot.id] = snapshot
+      return updated
+    })
+    let refresh = false
+    for (const snapshot of next) {
+      if (isActive(snapshot.status)) watched.current.add(snapshot.id)
+      else if (watched.current.delete(snapshot.id) && !refreshed.current.has(snapshot.id)) {
+        refreshed.current.add(snapshot.id)
+        refresh = true
+      }
+    }
+    if (refresh) router.refresh()
+  }, [router])
+
+  const onCreated = useCallback((id: number) => {
+    watched.current.add(id)
+    setCurrentId(id)
+    router.refresh()
+  }, [router])
+
+  return <>
+    <Card as="section">
+      <CardTitle icon={Wand2}>새로 생성</CardTitle>
+      <StudioForm models={models} disabled={disabled} onCreated={onCreated} />
+      {currentId !== null ? <div className="mt-3">
+        <JobPanel key={currentId} jobId={currentId} initialSnapshot={snapshots[currentId]} onSnapshots={onSnapshots} onCreated={onCreated} />
+      </div> : null}
+    </Card>
+    <JobHistory jobs={jobs} snapshots={snapshots} currentId={currentId} onSnapshots={onSnapshots} onCreated={onCreated} onDeleted={(id) => {
+      if (id === currentId) setCurrentId(null)
+      router.refresh()
+    }} />
+  </>
 }
 
-/**
- * 지난 생성 목록. 페이지를 새로 열면 방금 만든 결과가 화면에서 사라지므로,
- * 여기서 잡을 펼쳐 다시 고르고 내려받을 수 있게 한다.
- */
-export function JobHistory({ jobs }: { jobs: JobHistoryView[] }) {
+export function JobHistory({ jobs, snapshots, currentId, onSnapshots, onCreated, onDeleted }: {
+  jobs: JobHistoryView[]
+  snapshots: Record<number, JobSnapshot>
+  currentId: number | null
+  onSnapshots: (snapshots: JobSnapshot[]) => void
+  onCreated: (id: number) => void
+  onDeleted: (id: number) => void
+}) {
+  const router = useRouter()
   const [openId, setOpenId] = useState<number | null>(null)
+  const [lookupError, setLookupError] = useState<string | null>(null)
+  const [revision, setRevision] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
+  // Keep confirmed absences across refreshes: late server props are not proof of existence.
+  const [missingIds, setMissingIds] = useState<Set<number>>(new Set())
+  const visibleJobs = jobs.filter((job) => !missingIds.has(job.id))
+  // Expanded panels own their polling. Collapsed active jobs share one bounded batch request.
+  const activeIds = visibleJobs.filter((job) => job.id !== currentId && job.id !== openId && isActive(snapshots[job.id]?.status ?? job.status)).slice(0, 20).map((job) => job.id).join(',')
+
+  useEffect(() => {
+    if (!activeIds) { setLookupError(null); setRefreshing(false); return }
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let errors = 0
+    const ids = activeIds.split(',').map(Number)
+    const tick = async () => {
+      setRefreshing(true)
+      try {
+        const next = await pollJobs(ids)
+        if (cancelled) return
+        onSnapshots(next)
+        setRefreshing(false)
+        const missing = ids.filter((id) => !next.some((snapshot) => snapshot.id === id))
+        if (missing.length) {
+          setMissingIds((previous) => new Set([...previous, ...missing]))
+          router.refresh()
+        }
+        setLookupError(null)
+        errors = 0
+        if (!next.some((snapshot) => isActive(snapshot.status))) return
+      } catch {
+        if (cancelled) return
+        errors++
+        setRefreshing(false)
+        setLookupError(errors >= 3 ? '조회 실패 · 자동 조회를 멈췄습니다. 다시 조회해 주세요.' : `조회 실패 · 잠시 후 다시 확인합니다 (${errors}/3).`)
+        if (errors >= 3) return
+      }
+      timer = setTimeout(tick, POLL_MS * Math.max(1, errors))
+    }
+    setLookupError(null)
+    // Wait one interval on return; opening a job meanwhile cancels its batch membership.
+    timer = setTimeout(tick, revision ? 0 : POLL_MS)
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [activeIds, revision, onSnapshots, router])
 
   return (
     <Card as="section">
       <CardTitle icon={History}>지난 생성</CardTitle>
+      <p className="mb-2 text-xs text-muted-foreground">최근 20개 작업. 진행 중인 작업만 3초마다 확인합니다.</p>
+      {lookupError ? <div className="mb-2 flex items-center gap-2">
+        <Alert tone="warn">{lookupError} 작업 상태는 마지막 조회 기준입니다.</Alert>
+        <Button type="button" size="sm" disabled={refreshing} onClick={() => setRevision((value) => value + 1)} className="!transition-none">{refreshing ? '조회 중' : '다시 조회'}</Button>
+      </div> : null}
+      {visibleJobs.length === 0 ? <p className="text-xs text-muted-foreground">표시할 생성 작업이 없습니다.</p> : null}
       <ul className="flex flex-col gap-2">
-        {jobs.map((job) => (
-          <JobItem
-            key={job.id}
-            job={job}
-            open={openId === job.id}
-            onOpen={() => setOpenId(job.id)}
-            onClose={() => setOpenId(null)}
-          />
-        ))}
+        {visibleJobs.map((job) => <JobItem
+          key={job.id} job={job} snapshot={snapshots[job.id]} open={openId === job.id && currentId !== job.id}
+          current={currentId === job.id} lookupFailed={Boolean(lookupError) && activeIds.split(',').includes(String(job.id))}
+          onToggle={() => setOpenId((previous) => previous === job.id ? null : job.id)}
+          onSnapshots={onSnapshots} onCreated={onCreated} onDeleted={onDeleted}
+        />)}
       </ul>
     </Card>
   )
 }
 
-function JobItem({
-  job,
-  open,
-  onOpen,
-  onClose,
-}: {
+function JobItem({ job, snapshot, open, current, lookupFailed, onToggle, onSnapshots, onCreated, onDeleted }: {
   job: JobHistoryView
+  snapshot?: JobSnapshot
   open: boolean
-  onOpen: () => void
-  onClose: () => void
+  current: boolean
+  lookupFailed: boolean
+  onToggle: () => void
+  onSnapshots: (snapshots: JobSnapshot[]) => void
+  onCreated: (id: number) => void
+  onDeleted: (id: number) => void
 }) {
-  // 되돌릴 수 없는 동작이라 두 번 눌러야 실행된다 (게시물·토큰 삭제와 같은 방식)
   const [confirming, setConfirming] = useState(false)
-  const [deleting, startDelete] = useTransition()
+  const [deleting, setDeleting] = useState(false)
+  const [deleted, setDeleted] = useState(false)
   const [result, setResult] = useState<ActionResult | null>(null)
+  const busy = useRef(false)
+  const alive = useRef(false)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const status = snapshot?.status ?? job.status
+  const outputTokens = snapshot?.outputTokens ?? job.outputTokens
+  const deletable = !isActive(status)
 
-  // 실패한 잡도 지울 수 있어야 한다 — 오히려 그쪽이 목록에 남아 있을 이유가 없다
-  const deletable = job.status === 'done' || job.status === 'failed'
+  async function remove() {
+    if (busy.current) return
+    busy.current = true
+    setDeleting(true)
+    setResult(null)
+    try {
+      const next = await deleteJobAction(job.id)
+      if (!alive.current) return
+      if (next.ok) { setDeleted(true); onDeleted(job.id) }
+      else setResult(next)
+    } catch {
+      if (alive.current) setResult({ ok: false, message: '삭제 응답을 확인하지 못했습니다. 목록을 유지합니다. 다시 확인해 주세요.' })
+    } finally {
+      busy.current = false
+      if (alive.current) { setDeleting(false); setConfirming(false) }
+    }
+  }
 
+  if (deleted) return null
   return (
     <li className="rounded-[var(--radius-md)] border border-border p-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-xs text-muted-foreground">#{job.id}</span>
-        {job.status === 'done' ? (
-          <Badge tone="success">완료 {job.count}장</Badge>
-        ) : job.status === 'failed' ? (
-          <Badge tone="danger">실패</Badge>
-        ) : (
-          <Badge tone="warn">생성 중</Badge>
-        )}
-        <span className="text-xs text-muted-foreground">
-          {job.model} · {QUALITY_LABEL[job.quality] ?? job.quality}
-        </span>
-        {job.outputTokens ? (
-          <span className="tnum font-mono text-xs text-muted-foreground">
-            ${(job.outputTokens * (30 / 1_000_000)).toFixed(3)}
-          </span>
-        ) : null}
+        {lookupFailed ? <Badge tone="warn">조회 실패 · 상태 미확인</Badge> : status === 'done' ? <Badge tone="success">완료 {snapshot?.images.length ?? job.imageCount}장</Badge> : status === 'failed' ? <Badge tone="danger">생성 실패</Badge> : <Badge tone="warn">{status === 'queued' ? '대기 중' : '생성 중'}</Badge>}
+        <span className="text-xs text-muted-foreground">{job.model} · {QUALITY_LABEL[job.quality] ?? job.quality}</span>
+        {outputTokens !== null ? <span className="tnum font-mono text-xs text-muted-foreground">출력 토큰 기준 추정 ${(outputTokens * 30 / 1_000_000).toFixed(3)}</span> : null}
         <span className="ml-auto text-xs text-muted-foreground">{job.when}</span>
       </div>
-
       <p className="mt-1 line-clamp-2 text-[15px]">{job.prompt}</p>
-      <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{job.sourceName}</p>
-
-      {job.status === 'failed' && job.error ? (
-        <p className="mt-1 text-xs text-destructive">{job.error}</p>
-      ) : null}
-
-      {open && job.status === 'done' ? <JobResults jobId={job.id} onClose={onClose} /> : null}
-
+      <p className="mt-0.5 text-xs text-muted-foreground" title={job.sourceName}>원본 이미지 · 요청 {job.count}장</p>
+      {status === 'failed' && (snapshot?.error ?? job.error) ? <p className="mt-1 text-xs text-destructive">{snapshot?.error ?? job.error}</p> : null}
+      {open ? <div className="mt-2"><JobPanel key={job.id} jobId={job.id} initialSnapshot={snapshot} onSnapshots={onSnapshots} onCreated={onCreated} /></div> : null}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {job.status === 'done' && !open ? (
-          <Button size="sm" onClick={onOpen}>
-            결과 보기
-          </Button>
-        ) : null}
-
-        {deletable ? (
-          confirming ? (
-            <>
-              <Button
-                size="sm"
-                variant="destructive"
-                icon={Trash2}
-                loading={deleting}
-                onClick={() =>
-                  startDelete(async () => {
-                    const r = await deleteJobAction(job.id)
-                    // 성공하면 이 행 자체가 사라지므로 메시지는 실패했을 때만 의미가 있다
-                    if (!r.ok) setResult(r)
-                    setConfirming(false)
-                  })
-                }
-              >
-                정말 삭제
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-                취소
-              </Button>
-              <span className="text-xs text-muted-foreground">
-                이미지 파일과 업로드 원본까지 지웁니다. 되돌릴 수 없습니다.
-              </span>
-            </>
-          ) : (
-            <Button size="sm" variant="ghost" icon={Trash2} onClick={() => setConfirming(true)}>
-              삭제
-            </Button>
-          )
-        ) : null}
+        {current ? <span className="text-xs text-muted-foreground">위에서 이 작업을 보고 있습니다.</span> : <Button type="button" size="sm" onClick={onToggle} disabled={deleting} aria-expanded={open} className="!transition-none">{open ? '접기' : status === 'done' ? '결과 보기' : '상세 보기'}</Button>}
+        {deletable ? confirming ? <>
+          <Button type="button" size="sm" variant="destructive" icon={Trash2} disabled={deleting} onClick={remove} className="!transition-none">{deleting ? '삭제 중' : '정말 삭제'}</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={deleting} onClick={() => setConfirming(false)} className="!transition-none">취소</Button>
+          <span className="text-xs text-muted-foreground">이미지 파일과 업로드 원본까지 지웁니다. 되돌릴 수 없습니다.</span>
+        </> : <Button type="button" size="sm" variant="ghost" icon={Trash2} onClick={() => setConfirming(true)} className="!transition-none">삭제</Button> : null}
       </div>
-
-      {result ? <Alert tone="danger">{result.message}</Alert> : null}
+      <div aria-live="polite">{result ? <Alert tone="danger">{result.message}</Alert> : null}</div>
     </li>
-  )
-}
-
-/** 지난 잡의 결과를 열어 다시 고르고 내려받는다. 폴링은 하지 않는다 (이미 끝난 잡). */
-function JobResults({ jobId, onClose }: { jobId: number; onClose: () => void }) {
-  const [snapshot, setSnapshot] = useState<JobSnapshot | null>(null)
-  const [selected, setSelected] = useState<Set<number>>(new Set())
-  const [sendResult, setSendResult] = useState<ActionResult | null>(null)
-  const [sending, setSending] = useState(false)
-  const [loading, setLoading] = useState(true)
-
-  const load = useCallback(async () => {
-    const snap = await pollJob(jobId).catch(() => null)
-    setSnapshot(snap)
-    if (snap) setSelected(new Set(snap.images.map((i) => i.id)))
-    setLoading(false)
-  }, [jobId])
-
-  // 펼칠 때 한 번만 불러온다 (끝난 잡이므로 폴링하지 않는다)
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const ids = [...selected]
-
-  if (loading) {
-    return <p className="mt-2 text-xs text-muted-foreground">결과를 불러오는 중입니다…</p>
-  }
-  if (!snapshot || snapshot.images.length === 0) {
-    return (
-      <div className="mt-2 flex flex-col gap-2">
-        <p className="text-xs text-muted-foreground">결과 파일을 찾을 수 없습니다.</p>
-        <div>
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            접기
-          </Button>
-        </div>
-      </div>
-    )
-  }
-
-  const href = `/api/studio/download?job=${snapshot.id}&e=${snapshot.download.expires}&s=${snapshot.download.token}&ids=${ids.join(',')}`
-
-  return (
-    <div className="mt-2 flex flex-col gap-2">
-      <p className="text-xs text-muted-foreground">
-        저장 위치 <span className="font-mono">{snapshot.outDir}</span> — 첫 칸이 원본입니다.
-      </p>
-      <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-        <SourceTile source={snapshot.source} compact />
-        {snapshot.images.map((img) => {
-          const on = selected.has(img.id)
-          return (
-            <li key={img.id}>
-              <label
-                className={`flex cursor-pointer flex-col overflow-hidden rounded-[var(--radius-md)] border-2 ${
-                  on ? 'border-[var(--c-accent)]' : 'border-border'
-                }`}
-              >
-                <span className="relative block aspect-square bg-muted">
-                  {img.previewUrl ? (
-                    /* eslint-disable-next-line @next/next/no-img-element -- 서명 URL, 크기 가변 */
-                    <img
-                      src={img.previewUrl}
-                      alt={img.filename}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : null}
-                  {img.sent ? (
-                    <span className="absolute top-1 left-1">
-                      <Badge tone="success" icon={Inbox}>
-                        보냄
-                      </Badge>
-                    </span>
-                  ) : null}
-                </span>
-                <span className="flex items-center gap-1.5 p-1.5">
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    onChange={() =>
-                      setSelected((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(img.id)) next.delete(img.id)
-                        else next.add(img.id)
-                        return next
-                      })
-                    }
-                    aria-label={`${img.filename} 선택`}
-                    className="h-4 w-4 cursor-pointer accent-[var(--c-primary)]"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[13px]" title={img.filename}>
-                    {img.filename}
-                  </span>
-                </span>
-              </label>
-            </li>
-          )
-        })}
-      </ul>
-
-      <div className="flex flex-wrap gap-2">
-        <a
-          href={ids.length ? href : undefined}
-          aria-disabled={ids.length === 0}
-          className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-card px-2 text-xs font-semibold md:min-h-[32px] ${
-            ids.length === 0 ? 'pointer-events-none opacity-50' : 'cursor-pointer hover:bg-muted'
-          }`}
-        >
-          <Download size={14} aria-hidden />
-          {ids.length > 1 ? `${ids.length}장 내려받기 (ZIP)` : '내려받기'}
-        </a>
-        <Button
-          size="sm"
-          icon={Inbox}
-          loading={sending}
-          disabled={ids.length === 0}
-          onClick={async () => {
-            setSending(true)
-            setSendResult(await sendSelectedToInbox(ids))
-            setSending(false)
-            await load()
-          }}
-        >
-          미디어로 보내기
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          접기
-        </Button>
-      </div>
-
-      {sendResult ? (
-        <Alert tone={sendResult.ok ? 'success' : 'danger'}>{sendResult.message}</Alert>
-      ) : null}
-    </div>
   )
 }

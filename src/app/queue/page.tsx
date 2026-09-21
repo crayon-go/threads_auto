@@ -1,7 +1,7 @@
 import { Inbox } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui'
 import { postMediaViews } from '@/lib/media/post-preview'
-import { listPosts } from '@/lib/services/queue'
+import { getPost, listPosts } from '@/lib/services/queue'
 import { listUsableAssets } from '@/lib/services/media-manager'
 import { formatSeoul } from '@/lib/time'
 import { hasToken, getSettings } from '@/lib/settings'
@@ -12,8 +12,13 @@ import { GeneratePanel } from './generate-panel'
 
 export const dynamic = 'force-dynamic'
 
-export default function QueuePage() {
-  const posts = listPosts({ status: ['pending', 'draft'], limit: 50 })
+export default async function QueuePage({ searchParams }: { searchParams: Promise<{ post?: string | string[] }> }) {
+  const query = await searchParams
+  const postId = typeof query.post === 'string' && /^\d+$/.test(query.post) && Number.isSafeInteger(Number(query.post)) && Number(query.post) > 0 ? Number(query.post) : undefined
+  const selected = postId ? getPost(postId) : undefined
+  const posts = query.post !== undefined
+    ? selected && ['pending', 'draft'].includes(selected.status) ? [selected] : []
+    : listPosts({ status: ['pending', 'draft'], limit: 50 })
   const media = postMediaViews(posts.map((p) => p.id))
   const settings = getSettings()
   const canPublish = hasToken() || isMockMode()
@@ -33,6 +38,15 @@ export default function QueuePage() {
       />
 
       <div className="flex flex-col gap-3">
+        {query.post !== undefined ? (
+          <Alert tone="info" title={postId ? `게시물 #${postId}` : '올바른 게시물 ID가 아닙니다.'}>
+            {selected && !['pending', 'draft'].includes(selected.status) ? '이 글은 더 이상 승인 큐에 없습니다. 게시물 기록에서 현재 상태를 확인하세요.' : !selected ? '게시물을 찾을 수 없습니다.' : '선택한 게시물을 확인하고 있습니다.'}
+            <div className="mt-2 flex gap-2">
+              {selected ? <LinkButton href={`/posts?post=${selected.id}#post-${selected.id}`}>게시물 기록</LinkButton> : null}
+              <LinkButton href="/queue">전체 승인 큐</LinkButton>
+            </div>
+          </Alert>
+        ) : null}
         {settings.auto_publish ? (
           <Alert tone="warn" title="자동 게시 모드가 켜져 있습니다">
             스케줄러가 만든 글은 이 큐를 거치지 않고 바로 게시됩니다. 아래에서 직접 생성한 글은
@@ -62,7 +76,7 @@ export default function QueuePage() {
         ) : (
           <ul className="flex flex-col gap-2">
             {posts.map((p) => (
-              <li key={p.id}>
+              <li key={p.id} id={`post-${p.id}`}>
                 <QueueCard
                   post={p}
                   media={media.get(p.id) ?? []}

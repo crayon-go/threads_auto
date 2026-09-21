@@ -1,5 +1,6 @@
 import { getDb } from '@/lib/db'
 import { SQL_NOW } from '@/lib/time'
+import { sanitizeLogValue, sanitizeText } from '@/lib/redact'
 
 export type LogLevel = 'info' | 'warn' | 'error'
 
@@ -22,10 +23,15 @@ export function log(
   message: string,
   detail?: unknown,
 ): void {
+  category = sanitizeText(category)
+  message = sanitizeText(message)
+  detail = detail === undefined ? undefined : sanitizeLogValue(detail)
   const prefix = `[${category}]`
-  if (level === 'error') console.error(prefix, message, detail ?? '')
-  else if (level === 'warn') console.warn(prefix, message, detail ?? '')
-  else console.log(prefix, message, detail ?? '')
+  try {
+    if (level === 'error') console.error(prefix, message, detail ?? '')
+    else if (level === 'warn') console.warn(prefix, message, detail ?? '')
+    else console.log(prefix, message, detail ?? '')
+  } catch { /* Still attempt persistence if the console sink fails. */ }
 
   try {
     getDb()
@@ -35,9 +41,10 @@ export function log(
         `INSERT INTO activity_log (at, level, category, message, detail_json)
          VALUES (${SQL_NOW}, ?, ?, ?, ?)`,
       )
-      .run(level, category, message, detail === undefined ? null : safeStringify(detail))
-  } catch (err) {
-    console.error('[activity-log] DB 기록 실패', err)
+      .run(level, category, message, detail === undefined ? null : JSON.stringify(detail))
+  } catch {
+    // Driver errors may include SQL and bound values; do not log the exception.
+    try { console.error('[activity-log] DB write failed') } catch { /* Logging must not throw. */ }
   }
 }
 
@@ -50,23 +57,19 @@ export const logError = (category: string, message: string, detail?: unknown) =>
 
 export function recentLogs(limit = 50, level?: LogLevel): ActivityLogRow[] {
   const db = getDb()
-  if (level) {
-    return db
+  const rows = (level
+    ? db
       .prepare('SELECT * FROM activity_log WHERE level = ? ORDER BY id DESC LIMIT ?')
-      .all(level, limit) as ActivityLogRow[]
-  }
-  return db
-    .prepare('SELECT * FROM activity_log ORDER BY id DESC LIMIT ?')
-    .all(limit) as ActivityLogRow[]
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    if (value instanceof Error) {
-      return JSON.stringify({ name: value.name, message: value.message, stack: value.stack })
+      .all(level, limit)
+    : db
+      .prepare('SELECT * FROM activity_log ORDER BY id DESC LIMIT ?')
+      .all(limit)) as ActivityLogRow[]
+  return rows.map((row) => {
+    let detail = row.detail_json
+    if (detail !== null) {
+      try { detail = JSON.stringify(sanitizeLogValue(JSON.parse(detail))) }
+      catch { detail = sanitizeText(detail) }
     }
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
+    return { ...row, category: sanitizeText(row.category), message: sanitizeText(row.message), detail_json: detail }
+  })
 }

@@ -7,7 +7,10 @@ import { getDb } from '@/lib/db'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType, type PostType } from '@/lib/status'
-import { SQL_NOW } from '@/lib/time'
+import { SQL_NOW, nowIso } from '@/lib/time'
+import { mutationBlocked } from '@/lib/services/post-safety'
+import { reacquirePostAssets, releasePostAssets } from '@/lib/services/media-bindings'
+import { replyPublishBlockReason } from '@/lib/services/reply-safety'
 
 export type DraftInput = {
   type?: PostType
@@ -18,6 +21,7 @@ export type DraftInput = {
   reply_to_threads_id?: string | null
   parent_post_id?: number | null
   scheduled_at?: string | null
+  generated_by?: 'ai' | 'mock' | null
 }
 
 /**
@@ -65,7 +69,7 @@ export function createDraft(
   if (invalid) return { ok: false, error: invalid }
 
   const settings = getSettings()
-  const status = opts.forceStatus ?? (settings.auto_publish ? 'approved' : 'pending')
+  const status = input.generated_by === 'mock' ? 'pending' : opts.forceStatus ?? (settings.auto_publish ? 'approved' : 'pending')
 
   const res = getDb()
     .prepare(
@@ -73,9 +77,9 @@ export function createDraft(
       // 로 DEFAULT 를 바꿀 수 없어서 컬럼 기본값에 맡기면 예전(타임존 없는) 형식이 들어온다.
       `INSERT INTO posts
          (type, status, text, media_type, topic_tag, link_attachment,
-          reply_to_threads_id, parent_post_id, scheduled_at, created_at, updated_at)
+          reply_to_threads_id, parent_post_id, scheduled_at, generated_by, content_checked_at, created_at, updated_at)
        VALUES (@type, @status, @text, @media_type, @topic_tag, @link_attachment,
-               @reply_to_threads_id, @parent_post_id, @scheduled_at,
+               @reply_to_threads_id, @parent_post_id, @scheduled_at, @generated_by, @content_checked_at,
                ${SQL_NOW}, ${SQL_NOW})`,
     )
     .run({
@@ -88,6 +92,8 @@ export function createDraft(
       reply_to_threads_id: input.reply_to_threads_id ?? null,
       parent_post_id: input.parent_post_id ?? null,
       scheduled_at: opts.immediate ? null : (input.scheduled_at ?? null),
+      generated_by: input.generated_by ?? null,
+      content_checked_at: input.text.trim() ? nowIso() : null,
     })
 
   const id = Number(res.lastInsertRowid)
@@ -101,30 +107,41 @@ export function createDraft(
 /** 승인 큐에서 텍스트/태그를 고친다. 이미 게시된 글은 수정하지 않는다. */
 export function updateDraft(
   id: number,
-  patch: Pick<DraftInput, 'text' | 'topic_tag' | 'link_attachment'>,
+  patch: Pick<DraftInput, 'text' | 'topic_tag' | 'link_attachment' | 'scheduled_at'>,
+  expectedRevision?: number,
 ): { ok: true } | { ok: false; error: string } {
   const post = getPost(id)
   if (!post) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
-  if (post.status === 'published' || post.status === 'publishing') {
-    return { ok: false, error: '이미 게시된 글은 수정할 수 없습니다.' }
-  }
+  const blocked = mutationBlocked(post)
+  if (blocked) return { ok: false, error: blocked }
+  if (expectedRevision !== undefined && post.content_revision !== expectedRevision) return { ok: false, error: '글이 변경됐습니다. 새 내용을 확인하고 다시 수정하세요.' }
 
   const invalid = validateDraft({ ...patch, media_type: post.media_type })
   if (invalid) return { ok: false, error: invalid }
 
-  getDb()
+  const changed = getDb()
     .prepare(
       `UPDATE posts
           SET text=@text, topic_tag=@topic_tag, link_attachment=@link_attachment,
+              scheduled_at=CASE WHEN @change_schedule THEN @scheduled_at ELSE scheduled_at END,
+              status='pending', content_revision=content_revision+1, generated_by=NULL,
+              threads_container_id=NULL, container_fingerprint=NULL, error=NULL,
+              content_checked_at=@checked_at, publish_checked_at=NULL,
               updated_at=${SQL_NOW}
-        WHERE id=@id`,
+        WHERE id=@id AND content_revision=@revision AND generation_token IS NULL
+          AND publication_uncertain=0 AND status NOT IN ('published','publishing')`,
     )
     .run({
       id,
+      revision: post.content_revision,
+      checked_at: nowIso(),
       text: patch.text,
       topic_tag: patch.topic_tag?.trim() || null,
       link_attachment: patch.link_attachment?.trim() || null,
+      change_schedule: patch.scheduled_at !== undefined ? 1 : 0,
+      scheduled_at: patch.scheduled_at ?? null,
     })
+  if (changed.changes !== 1) return { ok: false, error: '글 상태가 변경됐습니다. 다시 확인하세요.' }
   return { ok: true }
 }
 
@@ -132,14 +149,33 @@ export function updateDraft(
  * 승인. pending/draft/failed 에서만 approved 로 간다.
  * failed 를 다시 승인하면 attempt_count 를 0으로 되돌려 재시도 여력을 준다.
  */
-export function approvePost(id: number): { ok: true } | { ok: false; error: string } {
+export function approvePost(id: number, expectedRevision?: number): { ok: true } | { ok: false; error: string } {
+  return getDb().transaction((): { ok: true } | { ok: false; error: string } => {
+  const current = getPost(id)
+  if (!current) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
+  const blocked = mutationBlocked(current)
+  if (blocked) return { ok: false, error: blocked }
+  if (!['pending', 'draft', 'failed', 'rejected'].includes(current.status)) return { ok: false, error: '승인 대기 상태의 글만 승인할 수 있습니다.' }
+  if (expectedRevision !== undefined && current.content_revision !== expectedRevision) return { ok: false, error: '글이 변경됐습니다. 새 내용을 확인하고 다시 승인하세요.' }
+  if (current.generated_by === 'mock') return { ok: false, error: '목업 문장입니다. 직접 수정하거나 실제 문장을 생성한 뒤 승인하세요.' }
+  const invalid = validateDraft({ text: current.text, media_type: current.media_type,
+    topic_tag: current.topic_tag, link_attachment: current.link_attachment })
+  if (invalid) return { ok: false, error: invalid }
+  const replyError = replyPublishBlockReason(current)
+  if (replyError) return { ok: false, error: replyError }
+  const mediaError = reacquirePostAssets(id)
+  if (mediaError) return { ok: false, error: mediaError }
   const res = getDb()
     .prepare(
       `UPDATE posts
-          SET status='approved', error=NULL, attempt_count=0, updated_at=${SQL_NOW}
-        WHERE id=? AND status IN ('pending','draft','failed','rejected')`,
+          SET status='approved', error=NULL, attempt_count=0, updated_at=${SQL_NOW},
+              content_checked_at=@now, publish_checked_at=NULL,
+              scheduled_at=CASE WHEN julianday(scheduled_at) <= julianday(@now) OR julianday(scheduled_at) IS NULL
+                THEN NULL ELSE scheduled_at END
+        WHERE id=@id AND content_revision=@revision AND generation_token IS NULL AND publication_uncertain=0
+          AND status IN ('pending','draft','failed','rejected')`,
     )
-    .run(id)
+    .run({ id, revision: current.content_revision, now: nowIso() })
   if (res.changes !== 1) {
     const post = getPost(id)
     return {
@@ -149,6 +185,19 @@ export function approvePost(id: number): { ok: true } | { ok: false; error: stri
   }
   logInfo('composer', `승인 #${id}`)
   return { ok: true }
+  }).immediate()
+}
+
+export function withdrawApproval(id: number, expectedRevision: number): { ok: true } | { ok: false; error: string } {
+  const post = getPost(id)
+  if (!post) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
+  const blocked = mutationBlocked(post)
+  if (blocked) return { ok: false, error: blocked }
+  const changed = getDb().prepare(`UPDATE posts SET status='pending', content_revision=content_revision+1,
+    publish_checked_at=NULL, error=NULL, updated_at=${SQL_NOW}
+    WHERE id=? AND status='approved' AND content_revision=? AND publication_uncertain=0 AND generation_token IS NULL`)
+    .run(id, expectedRevision)
+  return changed.changes === 1 ? { ok: true } : { ok: false, error: '글 상태가 변경됐습니다. 현재 상태를 다시 확인하세요.' }
 }
 
 /**
@@ -158,28 +207,42 @@ export function approvePost(id: number): { ok: true } | { ok: false; error: stri
 export function rejectPost(
   id: number,
   reason: string | null = null,
+  expectedRevision?: number,
 ): { ok: true } | { ok: false; error: string } {
+  return getDb().transaction((): { ok: true } | { ok: false; error: string } => {
+  const post = getPost(id)
+  if (!post) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
+  const blocked = mutationBlocked(post)
+  if (blocked) return { ok: false, error: blocked }
+  if (expectedRevision !== undefined && post.content_revision !== expectedRevision) return { ok: false, error: '글이 변경됐습니다. 새 내용을 확인하세요.' }
   const res = getDb()
     .prepare(
-      `UPDATE posts SET status='rejected', reject_reason=?, updated_at=${SQL_NOW}
-        WHERE id=? AND status IN ('pending','draft','approved','failed')`,
+      `UPDATE posts SET status='rejected', reject_reason=?, content_revision=content_revision+1, updated_at=${SQL_NOW}
+        WHERE id=? AND content_revision=? AND generation_token IS NULL AND publication_uncertain=0
+          AND status IN ('pending','draft','approved','failed')`,
     )
-    .run(reason?.trim() || null, id)
+    .run(reason?.trim() || null, id, post.content_revision)
   if (res.changes !== 1) return { ok: false, error: '거절할 수 없는 상태입니다.' }
+  releasePostAssets(id)
   logInfo('composer', `거절 #${id}`, reason ? { reason } : undefined)
   return { ok: true }
+  }).immediate()
 }
 
 /** 게시되지 않은 글 삭제. 게시된 글은 기록으로 남긴다. */
-export function deleteDraft(id: number): { ok: true } | { ok: false; error: string } {
+export function deleteDraft(id: number, expectedRevision?: number): { ok: true } | { ok: false; error: string } {
+  return getDb().transaction((): { ok: true } | { ok: false; error: string } => {
   const post = getPost(id)
   if (!post) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
-  if (post.status === 'published' || post.status === 'publishing') {
-    return { ok: false, error: '게시된 글은 삭제할 수 없습니다. 기록으로 남습니다.' }
-  }
-  getDb().prepare('DELETE FROM posts WHERE id = ?').run(id)
+  const blocked = mutationBlocked(post)
+  if (blocked) return { ok: false, error: blocked }
+  if (expectedRevision !== undefined && post.content_revision !== expectedRevision) return { ok: false, error: '글이 변경됐습니다. 새 내용을 확인하세요.' }
+  releasePostAssets(id)
+  const result = getDb().prepare("DELETE FROM posts WHERE id=? AND content_revision=? AND generation_token IS NULL AND publication_uncertain=0 AND status NOT IN ('published','publishing')").run(id, post.content_revision)
+  if (result.changes !== 1) return { ok: false, error: '글 상태가 변경됐습니다. 다시 확인하세요.' }
   logWarn('composer', `초안 삭제 #${id}`)
   return { ok: true }
+  }).immediate()
 }
 
 /**
@@ -189,10 +252,11 @@ export function deleteDraft(id: number): { ok: true } | { ok: false; error: stri
 export function createSelfThread(
   parentPostId: number,
   text: string,
+  generatedBy: 'ai' | 'mock' | null = null,
 ): { ok: true; id: number } | { ok: false; error: string } {
   const parent = getPost(parentPostId)
   if (!parent) return { ok: false, error: '원글을 찾을 수 없습니다.' }
-  if (!parent.threads_media_id) {
+  if (parent.status !== 'published' || !parent.threads_media_id) {
     return { ok: false, error: '아직 게시되지 않은 글에는 이어쓸 수 없습니다.' }
   }
   return createDraft({
@@ -201,7 +265,8 @@ export function createSelfThread(
     media_type: 'TEXT',
     reply_to_threads_id: parent.threads_media_id,
     parent_post_id: parent.id,
-  })
+    generated_by: generatedBy,
+  }, { forceStatus: 'pending' })
 }
 
 /** 승인 큐 화면에서 쓰는 목록 (미디어 개수 포함). */

@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { ContentFilterError, editImage, isAbortError, isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { getDb } from '@/lib/db'
+import { fileDigest } from '@/lib/media/file-hash'
+import { checkImage, prepareForImageEdit, prepareImage, readImageInfo } from '@/lib/media/image-prep'
+import { GENERATED_DIR, isInsideMedia } from '@/lib/media/paths'
+import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
+import { assetMutationBlocked } from '@/lib/services/media-bindings'
+import type { MediaAssetRow } from '@/lib/services/media-manager'
+import { getSettings } from '@/lib/settings'
+import { nowIso } from '@/lib/time'
+
+export const MAX_VARIATION_ATTEMPTS = 2
+const LEASE_MS = 30 * 60_000
+
+/** Atomic, DB-only recovery; invalid timestamps fail closed and immutable files stay untouched. */
+export function recoverStuckVariations(assetId?: number): number {
+  return getDb().prepare(`UPDATE media_assets SET variation_token=NULL, variation_started_at=NULL
+    WHERE variation_token IS NOT NULL AND julianday(variation_started_at)<=julianday(?)
+      AND (? IS NULL OR id=?)`)
+    .run(new Date(Date.now() - LEASE_MS).toISOString(), assetId ?? null, assetId ?? null).changes
+}
+
+export type MediaVariantRow = {
+  id: number
+  asset_id: number
+  source_sha256: string
+  sha256: string
+  path: string
+  created_at: string
+}
+
+export type VariationOutcome =
+  | { status: 'created'; path: string }
+  | { status: 'cached'; path: string }
+  | { status: 'skipped'; reason: string }
+  | { status: 'filtered'; reason: string }
+  | { status: 'failed'; reason: string }
+  | { status: 'cancelled' }
+
+function sameAsset(before: MediaAssetRow, after: MediaAssetRow | undefined): boolean {
+  return !!after && (Object.keys(before) as (keyof MediaAssetRow)[]).every((key) => before[key] === after[key])
+}
+
+async function checkFile(filePath: string, checkCurrent: () => void, directory?: string): Promise<void> {
+  checkCurrent()
+  if (!isInsideMedia(filePath) || (directory && path.dirname(path.resolve(filePath)) !== path.resolve(directory))) {
+    throw new Error('미디어 저장 폴더 밖의 파일은 사용할 수 없습니다.')
+  }
+  const real = await fs.realpath(filePath)
+  checkCurrent()
+  if (!isInsideMedia(real) || (directory && path.dirname(real) !== path.resolve(directory))) {
+    throw new Error('미디어 저장 폴더 밖으로 연결된 파일은 사용할 수 없습니다.')
+  }
+  const stat = await fs.stat(filePath)
+  checkCurrent()
+  if (!stat.isFile()) throw new Error('미디어 파일을 확인할 수 없습니다.')
+}
+
+async function verifyImage(filePath: string): Promise<'jpg' | 'png'> {
+  const info = await readImageInfo(filePath)
+  const violation = checkImage(info)
+  if (violation || info.width > IMAGE_MAX_WIDTH || info.bytes > IMAGE_MAX_BYTES ||
+      !['jpeg', 'png'].includes(info.format)) {
+    throw new Error(violation ?? '변형 사진이 이미지 규격에 맞지 않습니다.')
+  }
+  return info.format === 'jpeg' ? 'jpg' : 'png'
+}
+
+/** Only the exact asset path and its registered, verified active variant are cache evidence. */
+export async function variationPath(assetPath: string): Promise<string | null> {
+  return verifiedVariationPath(assetPath)
+}
+
+async function verifiedVariationPath(assetPath: string, checkOperation?: () => void): Promise<string | null> {
+  const db = getDb()
+  const asset = db.prepare('SELECT * FROM media_assets WHERE path=?').get(assetPath) as MediaAssetRow | undefined
+  if (!asset || asset.path !== assetPath || asset.deleted_at || !['inbox', 'reserved'].includes(asset.status) || asset.kind !== 'image') return null
+  const variant = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?')
+    .get(asset.active_variant_id, asset.id) as MediaVariantRow | undefined
+  if (!variant || !asset.source_sha256 || variant.source_sha256 !== asset.source_sha256) return null
+  const checkCurrent = () => {
+    checkOperation?.()
+    const current = db.prepare('SELECT * FROM media_assets WHERE id=?').get(asset.id) as MediaAssetRow | undefined
+    const registered = db.prepare('SELECT * FROM media_variants WHERE id=?').get(variant.id) as MediaVariantRow | undefined
+    if (!sameAsset(asset, current) || !registered || Object.keys(variant).some((key) =>
+      variant[key as keyof MediaVariantRow] !== registered[key as keyof MediaVariantRow])) {
+      throw new DOMException('사진 정보가 변경됐습니다.', 'AbortError')
+    }
+  }
+  try {
+    await checkFile(asset.path, checkCurrent)
+    await checkFile(variant.path, checkCurrent, GENERATED_DIR)
+    checkCurrent()
+    if (await fileDigest(asset.path) !== variant.source_sha256) return null
+    checkCurrent()
+    if (await fileDigest(variant.path) !== variant.sha256) return null
+    checkCurrent()
+    const ext = await verifyImage(variant.path)
+    checkCurrent()
+    if (!(ext === 'jpg' ? ['.jpg', '.jpeg'] : ['.png']).includes(path.extname(variant.path).toLowerCase())) return null
+    if (await fileDigest(variant.path) !== variant.sha256) return null
+    checkCurrent()
+    if (await fileDigest(asset.path) !== variant.source_sha256) return null
+    checkCurrent()
+    return variant.path
+  } catch {
+    return null
+  }
+}
+
+export async function ensureVariation(
+  asset: MediaAssetRow,
+  opts: { force?: boolean; signal?: AbortSignal } = {},
+): Promise<VariationOutcome> {
+  if (opts.signal?.aborted) return { status: 'cancelled' }
+  const db = getDb()
+  const token = randomUUID()
+  const started = nowIso()
+  const startedMs = Date.now()
+  // No await before this claim: competing workers cannot both start a paid operation.
+  const claim = db.transaction((): MediaAssetRow | VariationOutcome => {
+    const current = db.prepare('SELECT * FROM media_assets WHERE id=?').get(asset.id) as MediaAssetRow | undefined
+    if (!current || current.deleted_at || current.path !== asset.path) return { status: 'cancelled' }
+    if (current.kind !== 'image') return { status: 'skipped', reason: '비디오는 변형하지 않습니다.' }
+    if (!['inbox', 'reserved'].includes(current.status)) return { status: 'skipped', reason: '현재 상태에서는 사진을 변형할 수 없습니다.' }
+    const blocked = assetMutationBlocked(current.id)
+    if (blocked) return { status: 'skipped', reason: blocked }
+    const changed = db.prepare(`UPDATE media_assets SET variation_token=?, variation_started_at=?
+      WHERE id=? AND variation_token IS ? AND variation_started_at IS ?
+        AND (variation_token IS NULL OR julianday(variation_started_at)<=julianday(?))`)
+      .run(token, started, current.id, current.variation_token, current.variation_started_at,
+        new Date(startedMs - LEASE_MS).toISOString()).changes
+    if (changed !== 1) return { status: 'skipped', reason: '이미 사진 변형이 진행 중입니다. 잠시 후 다시 확인해 주세요.' }
+    return { ...current, variation_token: token, variation_started_at: started }
+  }).immediate()
+  if (!('id' in claim)) return claim
+  const snapshot = claim
+  const controller = new AbortController()
+  const signal = controller.signal
+  const assertCurrent = () => {
+    // A detached late continuation must stop before touching the DB or dispatching more IO.
+    signal.throwIfAborted()
+    const current = db.prepare('SELECT * FROM media_assets WHERE id=?').get(snapshot.id) as MediaAssetRow | undefined
+    if (Date.now() - startedMs >= LEASE_MS || !sameAsset(snapshot, current) || assetMutationBlocked(snapshot.id)) {
+      throw new DOMException('사진 정보가 변경됐거나 변형이 취소됐습니다.', 'AbortError')
+    }
+  }
+  let staging: string | undefined
+  let output: string | undefined
+  let committed = false
+  let azureWork: Promise<unknown> | undefined
+  const run = async (): Promise<VariationOutcome> => {
+    try {
+      assertCurrent()
+      const settings = getSettings()
+      if (!settings.image_variation_enabled) return { status: 'skipped', reason: '설정에서 사진 변형이 꺼져 있습니다.' }
+      if (!isAzureImageConfigured()) return { status: 'skipped', reason: 'Azure OpenAI 설정을 확인해 주세요.' }
+      await checkFile(snapshot.path, assertCurrent)
+      assertCurrent()
+      const sourceHash = await fileDigest(snapshot.path)
+      assertCurrent()
+      if (snapshot.source_sha256 !== null && snapshot.source_sha256 !== sourceHash) {
+        return { status: 'skipped', reason: '원본 파일이 변경됐습니다. 사진을 다시 검사한 뒤 변형해 주세요.' }
+      }
+      if (!opts.force) {
+        const cached = await verifiedVariationPath(snapshot.path, assertCurrent)
+        assertCurrent()
+        if (cached) return { status: 'cached', path: cached }
+        if (snapshot.variation_attempts >= MAX_VARIATION_ATTEMPTS) {
+          return { status: 'skipped', reason: `변형이 ${snapshot.variation_attempts}회 실패했습니다. 파일과 설정을 확인한 뒤 다시 시도해 주세요.` }
+        }
+      }
+      await fs.mkdir(GENERATED_DIR, { recursive: true })
+      assertCurrent()
+      staging = await fs.mkdtemp(path.join(GENERATED_DIR, `.variant-${snapshot.id}-`))
+      assertCurrent()
+      // Snapshot the input too: the editor never reads a mutable original after preparation.
+      const input = path.join(staging, `source${path.extname(snapshot.path)}`)
+      await fs.copyFile(snapshot.path, input)
+      assertCurrent()
+      if (await fileDigest(input) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
+      assertCurrent()
+      const prepped = await prepareForImageEdit(input, staging)
+      assertCurrent()
+      await checkFile(prepped.path, assertCurrent, staging)
+      assertCurrent()
+      // Preparation can be slow. Recheck the original immediately before the paid request.
+      if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
+      assertCurrent()
+      const edited = await editImage({ imagePath: prepped.path, prompt: settings.image_variation_prompt,
+        outDir: staging, outBasename: 'result', signal,
+        onWorkSettled: (work) => { azureWork = work.catch(() => {}) },
+      })
+      assertCurrent()
+      await checkFile(edited.path, assertCurrent, staging)
+      assertCurrent()
+      const fitted = await prepareImage(edited.path, staging)
+      assertCurrent()
+      await checkFile(fitted.path, assertCurrent, staging)
+      assertCurrent()
+      const ext = await verifyImage(fitted.path)
+      assertCurrent()
+      const hash = await fileDigest(fitted.path)
+      assertCurrent()
+      const finalPath = path.join(GENERATED_DIR, `asset-${snapshot.id}-${sourceHash}-${hash}-${randomUUID()}.${ext}`)
+      await fs.rename(fitted.path, finalPath)
+      output = finalPath
+      assertCurrent()
+      if (await fileDigest(finalPath) !== hash) throw new Error('등록 전에 변형 파일이 변경됐습니다.')
+      assertCurrent()
+      if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
+      assertCurrent()
+      db.transaction(() => {
+        assertCurrent()
+        const variant = db.prepare(`INSERT INTO media_variants (asset_id, source_sha256, sha256, path, created_at)
+          VALUES (?, ?, ?, ?, ?)`).run(snapshot.id, sourceHash, hash, finalPath, nowIso())
+        const activated = db.prepare(`UPDATE media_assets SET active_variant_id=?, source_sha256=?,
+          variation_attempts=0, note=NULL, variation_token=NULL, variation_started_at=NULL
+          WHERE id=? AND variation_token=? AND path=? AND status=? AND deleted_at IS NULL
+            AND active_variant_id IS ? AND source_sha256 IS ?`)
+          .run(variant.lastInsertRowid, sourceHash, snapshot.id, token, snapshot.path, snapshot.status,
+            snapshot.active_variant_id, snapshot.source_sha256)
+        if (activated.changes !== 1) throw new DOMException('사진 정보가 변경됐습니다.', 'AbortError')
+      }).immediate()
+      committed = true
+      return { status: 'created', path: finalPath }
+    } catch (error) {
+      if (isAbortError(error) || signal.aborted) return { status: 'cancelled' }
+      const filtered = error instanceof ContentFilterError
+      const reason = filtered
+        ? 'Azure 안전 필터에 막혔습니다. 다른 사진을 선택해 주세요.'
+        : '사진 변형에 실패했습니다. 파일과 설정을 확인한 뒤 다시 시도해 주세요.'
+      const counted = db.transaction(() => {
+        try { assertCurrent() } catch { return false }
+        db.prepare(`UPDATE media_assets SET variation_attempts=?, note=? WHERE id=? AND variation_token=?`)
+          .run(filtered ? MAX_VARIATION_ATTEMPTS : Math.min(snapshot.variation_attempts + 1, MAX_VARIATION_ATTEMPTS),
+            reason, snapshot.id, token)
+        return true
+      }).immediate()
+      return counted ? { status: filtered ? 'filtered' : 'failed', reason } : { status: 'cancelled' }
+    } finally {
+      // Azure's public promise can reject before its mkdir/writes finish. The outer race
+      // still releases the caller on cancellation/deadline while this continuation waits.
+      if (azureWork) await azureWork
+      // Registered variants and another operation's staging are never disposable.
+      if (output && !committed) await fs.unlink(output).catch(() => {})
+      if (staging) await fs.rm(staging, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+  const cancel = () => controller.abort(new DOMException('사진 변형이 취소됐습니다.', 'AbortError'))
+  let onStop: () => void = () => {}
+  const stopped = new Promise<VariationOutcome>((resolve) => {
+    // A timeout during post-commit cleanup must not disguise or delete a committed result.
+    onStop = () => resolve(committed && output ? { status: 'created', path: output } : { status: 'cancelled' })
+    signal.addEventListener('abort', onStop, { once: true })
+  })
+  const timer = setTimeout(cancel, Math.max(0, LEASE_MS - (Date.now() - startedMs)))
+  opts.signal?.addEventListener('abort', cancel, { once: true })
+  if (opts.signal?.aborted) cancel()
+  try {
+    // FS/decoder promises need not support AbortSignal. The caller still has a finite lifetime.
+    return await Promise.race([run(), stopped])
+  } finally {
+    clearTimeout(timer)
+    opts.signal?.removeEventListener('abort', cancel)
+    signal.removeEventListener('abort', onStop)
+    // Synchronous invalidation lets a queued successor claim while the old IO is still hung.
+    db.prepare('UPDATE media_assets SET variation_token=NULL, variation_started_at=NULL WHERE id=? AND variation_token=?')
+      .run(snapshot.id, token)
+  }
+}

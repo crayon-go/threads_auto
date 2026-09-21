@@ -10,11 +10,13 @@
  *   변경 때 Meta 의 fetch 가 실패해 자동 게시가 조용히 깨진다.
  */
 import fs from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { requireEnv } from '@/lib/env'
+import { MediaIntegrityError } from '@/lib/services/media-integrity'
 
 /** presigned URL 유효 시간. Meta 가 재fetch 할 여유를 두고 6시간. */
 export const PRESIGN_EXPIRES_SEC = 6 * 60 * 60
@@ -68,8 +70,12 @@ function contentType(filePath: string): string {
 export async function uploadAndSign(
   filePath: string,
   key: string,
+  expectedSha256: string,
 ): Promise<{ key: string; url: string }> {
   const body = await fs.readFile(filePath)
+  if (createHash('sha256').update(body).digest('hex') !== expectedSha256) {
+    throw new MediaIntegrityError('Media bytes changed before upload. Generate the caption again.')
+  }
   await s3().send(
     new PutObjectCommand({
       Bucket: bucket(),
@@ -79,12 +85,16 @@ export async function uploadAndSign(
     }),
   )
 
-  const url = await getSignedUrl(s3(), new GetObjectCommand({ Bucket: bucket(), Key: key }), {
-    expiresIn: PRESIGN_EXPIRES_SEC,
-  })
-
-  logInfo('r2', `업로드 완료 ${key}`, { bytes: body.byteLength })
-  return { key, url }
+  try {
+    const url = await getSignedUrl(s3(), new GetObjectCommand({ Bucket: bucket(), Key: key }), {
+      expiresIn: PRESIGN_EXPIRES_SEC,
+    })
+    logInfo('r2', `업로드 완료 ${key}`, { bytes: body.byteLength })
+    return { key, url }
+  } catch (error) {
+    await deleteObject(key)
+    throw error
+  }
 }
 
 /** 게시가 끝난 객체를 지운다. 실패해도 게시에는 영향이 없으므로 경고만 남긴다. */

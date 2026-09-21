@@ -15,7 +15,7 @@ import {
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
-import { apiBlockedAt } from '@/lib/api-block'
+import { apiBlockedAt, apiPause } from '@/lib/api-block'
 import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
 export const dynamic = 'force-dynamic'
@@ -39,6 +39,7 @@ export default async function SettingsPage({
   const jobs = schedulerStatus()
   const schedulerOn = isSchedulerRunning()
   const blockedAt = apiBlockedAt()
+  const pause = isMockMode() ? null : apiPause()
   // 토큰 카드에서 자동 갱신 시점을 함께 보여 준다 — 잡 목록까지 스크롤하지 않아도 되게
   const refresherJob = jobs.find((j) => j.name === 'token-refresher')
 
@@ -118,14 +119,17 @@ export default async function SettingsPage({
 
         <Card as="section">
           <CardTitle icon={KeyRound}>Threads 토큰</CardTitle>
+          {pause && pause.reason !== 'access' ? (
+            <Alert tone="warn" title="API 요청 중단 상태">{pause.message}</Alert>
+          ) : null}
           {/* 차단 안내를 토큰 상태보다 먼저 둔다. 차단 중에는 '지금 갱신' 도 같은 오류로
               막히므로, 아래 버튼들을 눌러 보기 전에 원인을 알려 줘야 한다. */}
           {blockedAt ? (
             <Alert tone="danger" icon={Ban} title="Meta 가 API 접근을 차단했습니다">
               <p>{ACCESS_BLOCKED_INFO.summary}</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {timeAgo(blockedAt)}부터 관측됨 · 아래 &lsquo;지금 갱신&rsquo; 과 &lsquo;계정 정보
-                새로고침&rsquo; 도 같은 오류로 막힙니다. 토큰 자체는 문제가 없습니다.
+                {timeAgo(blockedAt)}부터 관측됨 · 자동 요청을 중단했습니다. Meta 쪽 문제를 해결한 뒤
+                &lsquo;계정 정보 새로고침&rsquo;으로 연결과 권한을 다시 확인하세요.
               </p>
               <ol className="mt-1.5 flex list-decimal flex-col gap-1 pl-4 text-xs">
                 {ACCESS_BLOCKED_INFO.actions.map((a) => (
@@ -191,6 +195,8 @@ export default async function SettingsPage({
           <TokenForm
             hasToken={token.hasToken}
             refreshable={token.refreshable}
+            refreshDisabledReason={token.refreshDisabledReason}
+            mock={isMockMode()}
             metaAppReady={ready.metaApp}
             redirectUri={optionalEnv('THREADS_REDIRECT_URI') ?? null}
             initialMessage={callbackResult}

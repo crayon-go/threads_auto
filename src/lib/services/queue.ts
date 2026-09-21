@@ -32,6 +32,13 @@ export type PostRow = {
   generated_by: string | null
   /** 거절할 때 사람이 적은 사유 (선택). 다음 생성 프롬프트에 들어간다 */
   reject_reason: string | null
+  content_revision: number
+  generation_token: string | null
+  generation_started_at: string | null
+  container_fingerprint: string | null
+  publication_uncertain: number
+  content_checked_at: string | null
+  publish_checked_at: string | null
   created_at: string
   updated_at: string
 }
@@ -42,6 +49,10 @@ export type PostMediaRow = {
   kind: 'image' | 'video'
   local_path: string
   generated_path: string | null
+  asset_id: number | null
+  variant_id: number | null
+  source_sha256: string | null
+  media_sha256: string | null
   r2_key: string | null
   r2_url: string | null
   alt_text: string | null
@@ -122,9 +133,9 @@ export function todaysSchedule(dayStartIso: string, dayEndIso: string): PostRow[
   return getDb()
     .prepare(
       `SELECT * FROM posts
-        WHERE (scheduled_at  >= @start AND scheduled_at  < @end)
-           OR (published_at  >= @start AND published_at  < @end)
-        ORDER BY COALESCE(published_at, scheduled_at)`,
+        WHERE (julianday(scheduled_at) >= julianday(@start) AND julianday(scheduled_at) < julianday(@end))
+           OR (julianday(published_at) >= julianday(@start) AND julianday(published_at) < julianday(@end))
+        ORDER BY julianday(COALESCE(published_at, scheduled_at))`,
     )
     .all({ start: dayStartIso, end: dayEndIso }) as PostRow[]
 }

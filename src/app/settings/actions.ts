@@ -60,7 +60,7 @@ export async function saveSchedule(
 
   // 허용 시간대 폭에 최소 간격이 물리적으로 안 들어가는 조합을 막는다.
   // 슬롯 N개를 gap 간격으로 놓으려면 (N-1) * gap 이 시간대 안에 들어가야 한다.
-  const windowMinutes = (data.active_hours_end - data.active_hours_start) * 60
+  const windowMinutes = (data.active_hours_end - data.active_hours_start) * 60 - 1
   const needed = Math.max(0, data.posts_per_day_max - 1) * data.min_gap_minutes
   if (needed > windowMinutes) {
     const feasible = Math.floor(windowMinutes / Math.max(1, data.min_gap_minutes)) + 1
@@ -92,5 +92,5 @@ export async function saveSchedule(
   })
   revalidatePath('/settings')
   revalidatePath('/')
-  return { ok: true, message: '게시 설정을 저장했습니다.' }
+  return { ok: true, message: '저장했습니다. 게시 제한은 즉시 적용하고, 오늘의 기존 예약은 유지합니다. 새 하루 계획은 다음 날부터 적용합니다.' }
 }

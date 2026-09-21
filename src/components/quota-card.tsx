@@ -3,7 +3,7 @@ import { Card, CardTitle } from '@/components/ui'
 import { getPublishingLimit } from '@/lib/clients/threads'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
-import { isApiBlocked } from '@/lib/api-block'
+import { apiPause } from '@/lib/api-block'
 
 /**
  * 24시간 이동 윈도우 쿼터. 실패해도 홈 화면을 죽이지 않도록 여기서 삼킨다.
@@ -13,7 +13,7 @@ export async function QuotaCard() {
   if (!hasToken() && !isMockMode()) return null
   // 차단 중에는 홈을 열 때마다 실패할 호출이 하나 나가고, 아래 폴백 문구가 토큰을 의심하게
   // 만든다. 차단 안내는 이 위의 배너가 이미 하고 있으므로 카드를 숨긴다.
-  if (isApiBlocked()) return null
+  if (apiPause('publish')) return null
 
   let limit
   try {
@@ -23,7 +23,7 @@ export async function QuotaCard() {
       <Card as="section">
         <CardTitle icon={Gauge}>API 쿼터</CardTitle>
         <p className="text-xs text-muted-foreground">
-          쿼터를 조회하지 못했습니다. 토큰이 유효한지 확인하세요.
+          쿼터를 조회하지 못했습니다. {apiPause('publish')?.message ?? '잠시 후 다시 확인하세요.'}
         </p>
       </Card>
     )

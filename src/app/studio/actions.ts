@@ -1,175 +1,139 @@
 'use server'
 
+import path from 'node:path'
 import { revalidatePath } from 'next/cache'
-import { isAzureImageConfigured, type ImageQuality } from '@/lib/clients/azure-image'
-import { studioFolderPath } from '@/lib/media/paths'
-import { detectKind, validateSize } from '@/lib/media/spec'
+import type { ImageQuality } from '@/lib/clients/azure-image'
+import { mediaPreviewUrl } from '@/lib/clients/media-host'
+import { relativeToProject, studioFolderPath } from '@/lib/media/paths'
+import { isUploadKey, validateBrowserUploads } from '@/lib/media/upload-rules'
+import { sanitizeText } from '@/lib/redact'
 import {
-  MAX_COUNT,
-  MIN_COUNT,
-  getJob,
-  listImages,
-  studioDownloadToken,
-  type StudioJobStatus,
+  MAX_COUNT, MIN_COUNT, deleteJob, getJob, listImages, reapStaleJobs, retryJob,
+  sendToInbox, studioDownloadToken, submitGeneration, type StudioJobStatus,
 } from '@/lib/services/studio'
 
-export type ActionResult = { ok: boolean; message: string }
-
-/** 폼 제출 결과 — 성공하면 화면이 이 jobId 를 폴링한다. */
+export type ActionResult = { ok: boolean; message: string; sentIds?: number[]; failedIds?: number[] }
 export type StartResult = ActionResult & { jobId?: number }
 
-const QUALITIES: ImageQuality[] = ['low', 'medium', 'high']
-
-/**
- * 생성 요청. **잡을 만들고 바로 돌아온다.**
- *
- * 여기서 기다리지 않는 이유: 고품질 8장은 8분을 넘길 수 있어 Server Action 응답이
- * 그때까지 열려 있으면 안 된다. 실제 호출은 응답 밖에서 돌고, 화면은 폴링한다.
- */
-export async function startGeneration(
-  _prev: StartResult | null,
-  formData: FormData,
-): Promise<StartResult> {
-  if (!isAzureImageConfigured()) {
-    return { ok: false, message: 'Azure OpenAI 설정이 비어 있습니다. .env.local 을 확인하세요.' }
-  }
-
-  const file = formData.get('image')
-  if (!(file instanceof File) || file.size === 0) {
-    return { ok: false, message: '원본 이미지를 선택하세요.' }
-  }
-  const kind = detectKind(file.name)
-  if (kind !== 'image') {
-    return { ok: false, message: 'JPG 또는 PNG 이미지만 올릴 수 있습니다. (WEBP·비디오 불가)' }
-  }
-  const tooBig = validateSize('image', file.size)
-  if (tooBig) return { ok: false, message: tooBig }
-
-  const prompt = String(formData.get('prompt') ?? '').trim()
-  if (!prompt) return { ok: false, message: '프롬프트를 입력하세요.' }
-  if (prompt.length > 32_000) {
-    return { ok: false, message: '프롬프트가 너무 깁니다 (32,000자 이하).' }
-  }
-
-  const model = String(formData.get('model') ?? '').trim()
-  if (!model) return { ok: false, message: '모델을 선택하세요.' }
-
-  const rawQuality = String(formData.get('quality') ?? 'high')
-  const quality = (QUALITIES as string[]).includes(rawQuality)
-    ? (rawQuality as ImageQuality)
-    : 'high'
-
-  const count = Number(formData.get('count') ?? '1')
-  if (!Number.isInteger(count) || count < MIN_COUNT || count > MAX_COUNT) {
-    return { ok: false, message: `장수는 ${MIN_COUNT}~${MAX_COUNT} 중에서 고르세요.` }
-  }
-
-  const outDir = studioFolderPath(String(formData.get('folder') ?? ''))
-
-  const { createJob, saveSource, startJob } = await import('@/lib/services/studio')
-  const bytes = Buffer.from(await file.arrayBuffer())
-  const source = await saveSource(file.name, bytes)
-
-  const jobId = createJob({
-    sourcePath: source.path,
-    sourceName: source.name,
-    prompt,
-    model,
-    quality,
-    count,
-    outDir,
-  })
-  startJob(jobId)
-
-  revalidatePath('/studio')
-  return {
-    ok: true,
-    jobId,
-    message: `생성을 시작했습니다 (${count}장). 이 페이지를 떠나도 계속 진행됩니다.`,
+export async function startGeneration(_prev: StartResult | null, formData: FormData): Promise<StartResult> {
+  try {
+    const requestId = formData.get('request_id')
+    if (!isUploadKey(requestId)) return { ok: false, message: '유효한 요청 ID(UUID)가 필요합니다. 새 요청으로 다시 시도하세요.' }
+    const files = formData.getAll('image')
+    const file = files[0]
+    if (files.length !== 1 || !(file instanceof File)) return { ok: false, message: '원본 이미지 한 장을 선택하세요.' }
+    // This gate must run before arrayBuffer, decoding, or any filesystem operation.
+    const invalid = validateBrowserUploads([file], { imagesOnly: true })
+    if (invalid) return { ok: false, message: invalid }
+    const prompt = String(formData.get('prompt') ?? '').trim()
+    if (!prompt || prompt.length > 32_000) return { ok: false, message: '프롬프트를 1~32,000자로 입력하세요.' }
+    const model = String(formData.get('model') ?? '').trim()
+    if (!model || model.length > 256) return { ok: false, message: '유효한 모델 배포명을 선택하세요.' }
+    const quality = String(formData.get('quality') ?? 'high')
+    if (!['low', 'medium', 'high'].includes(quality)) return { ok: false, message: '유효한 품질을 선택하세요.' }
+    const count = Number(formData.get('count') ?? '1')
+    if (!Number.isInteger(count) || count < MIN_COUNT || count > MAX_COUNT) {
+      return { ok: false, message: `장수는 ${MIN_COUNT}~${MAX_COUNT} 중에서 고르세요.` }
+    }
+    const result = await submitGeneration({ requestKey: requestId, sourceName: file.name,
+      bytes: Buffer.from(await file.arrayBuffer()), prompt, model, quality: quality as ImageQuality, count,
+      outDir: studioFolderPath(String(formData.get('folder') ?? '')) })
+    if (!result.ok) return { ok: false, message: result.error }
+    revalidatePath('/studio')
+    return { ok: true, jobId: result.jobId, message: '생성 요청을 접수했습니다. 같은 요청은 중복 실행하지 않습니다.' }
+  } catch {
+    return { ok: false, message: '생성 요청을 처리하지 못했습니다. 같은 요청 ID로 다시 확인해 주세요.' }
   }
 }
 
-/** 화면 폴링용 — 잡 상태와 결과 목록을 한 번에 준다. */
+export async function retryGeneration(jobId: number): Promise<StartResult> {
+  if (!Number.isSafeInteger(jobId) || jobId <= 0) return { ok: false, message: '유효한 생성 번호가 필요합니다.' }
+  try {
+    const result = await retryJob(jobId)
+    if (!result.ok) return { ok: false, message: result.error }
+    revalidatePath('/studio')
+    return { ok: true, jobId: result.jobId, message: '재시도 요청을 접수했습니다. 이전 생성 기록은 유지됩니다.' }
+  } catch {
+    return { ok: false, message: '재시도 요청을 처리하지 못했습니다. 다시 확인해 주세요.' }
+  }
+}
+
 export type JobSnapshot = {
-  id: number
-  status: StudioJobStatus
-  count: number
-  error: string | null
-  outputTokens: number | null
-  /** 저장 폴더 (media/studio/...) */
-  outDir: string
-  /**
-   * 업로드한 원본. 결과와 나란히 보여 주려고 함께 넘긴다 —
-   * "다른 사람이 찍은 듯하게" 가 목적이라 원본 없이 결과만 보면 판단할 수가 없다.
-   */
-  source: { name: string; previewUrl: string | null }
-  images: { id: number; filename: string; previewUrl: string | null; sent: boolean }[]
-  /** 다운로드 링크에 붙일 서명 */
+  id: number; status: StudioJobStatus; count: number; error: string | null; outputTokens: number | null
+  outDir: string; model: string; quality: ImageQuality; prompt: string
+  createdAt: string; startedAt: string | null; finishedAt: string | null
+  retryOf: number | null; canRetry: boolean
+  source: { name: string; previewUrl: string | null; fullUrl: string | null }
+  images: { id: number; filename: string; previewUrl: string | null; fullUrl: string | null; sent: boolean }[]
   download: { expires: number; token: string }
 }
 
+/** Missing rows are null; operational failures throw a safe, distinguishable error. */
 export async function pollJob(jobId: number): Promise<JobSnapshot | null> {
-  const job = getJob(jobId)
-  if (!job) return null
-
-  const { mediaPreviewUrl } = await import('@/lib/clients/media-host')
-  const path = await import('node:path')
-  const images = listImages(jobId).map((img) => ({
-    id: img.id,
-    filename: path.basename(img.path),
-    previewUrl: mediaPreviewUrl(img.path, 720),
-    sent: img.sent_asset_id !== null,
-  }))
-
-  const { relativeToProject } = await import('@/lib/media/paths')
-  return {
-    id: job.id,
-    status: job.status,
-    count: job.count,
-    error: job.error,
-    outputTokens: job.output_tokens,
-    outDir: relativeToProject(job.out_dir),
-    source: { name: job.source_name, previewUrl: mediaPreviewUrl(job.source_path, 720) },
-    images,
-    download: studioDownloadToken(job.id),
+  try {
+    if (!Number.isSafeInteger(jobId) || jobId <= 0) return null
+    reapStaleJobs()
+    const job = getJob(jobId)
+    if (!job) return null
+    const images = listImages(jobId).map((image) => ({
+      id: image.id, filename: path.basename(image.path),
+      previewUrl: mediaPreviewUrl(image.path, 720, image.sha256 ?? undefined),
+      fullUrl: mediaPreviewUrl(image.path, undefined, image.sha256 ?? undefined),
+      sent: image.sent_asset_id !== null,
+    }))
+    return {
+      id: job.id, status: job.status, count: job.count, error: job.error ? sanitizeText(job.error) : null,
+      outputTokens: job.output_tokens, outDir: relativeToProject(job.out_dir), model: job.model,
+      quality: job.quality, prompt: job.prompt, createdAt: job.created_at, startedAt: job.started_at,
+      finishedAt: job.finished_at, retryOf: job.retry_of,
+      canRetry: job.status === 'failed' && job.run_token === null && job.delete_started_at === null,
+      source: { name: job.source_name, previewUrl: mediaPreviewUrl(job.source_path, 720, job.source_sha256 ?? undefined),
+        fullUrl: mediaPreviewUrl(job.source_path, undefined, job.source_sha256 ?? undefined) },
+      images, download: studioDownloadToken(job.id),
+    }
+  } catch {
+    throw Object.assign(new Error('생성 상태를 조회하지 못했습니다. 잠시 후 다시 확인하세요.'), { code: 'STUDIO_POLL_FAILED' })
   }
 }
 
-/**
- * 지난 생성 하나를 지운다 — 목록 행과 파일을 함께 없앤다.
- *
- * 화면에서 두 번 눌러야 실행된다('삭제' → '정말 삭제'). 되돌릴 수 없으므로
- * 미리보기를 보고 있는 상태에서 한 번의 오클릭으로 지워지면 안 된다.
- */
+export async function pollJobs(jobIds: number[]): Promise<JobSnapshot[]> {
+  if (!Array.isArray(jobIds) || jobIds.length > 20 || jobIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+    throw Object.assign(new Error('생성 상태는 유효한 번호로 한 번에 20개까지 조회할 수 있습니다.'), { code: 'STUDIO_POLL_INVALID_IDS' })
+  }
+  const snapshots = await Promise.all([...new Set(jobIds)].map(pollJob))
+  return snapshots.filter((snapshot): snapshot is JobSnapshot => snapshot !== null)
+}
+
 export async function deleteJobAction(jobId: number): Promise<ActionResult> {
-  const { deleteJob } = await import('@/lib/services/studio')
-  const r = await deleteJob(jobId)
-  revalidatePath('/studio')
-  if (!r.ok) return { ok: false, message: r.error }
-
-  const source = r.source ? ' 업로드 원본도 지웠습니다.' : ''
-  return { ok: true, message: `생성 #${jobId} 을(를) 지웠습니다 (이미지 ${r.images}장).${source}` }
+  if (!Number.isSafeInteger(jobId) || jobId <= 0) return { ok: false, message: '유효한 생성 번호가 필요합니다.' }
+  try {
+    const result = await deleteJob(jobId)
+    revalidatePath('/studio')
+    return result.ok ? { ok: true, message: `생성 #${jobId}을 지웠습니다. 전송한 미디어와 게시 기록은 유지됩니다.` }
+      : { ok: false, message: result.error }
+  } catch {
+    return { ok: false, message: '생성을 삭제하지 못했습니다. 상태를 확인하고 다시 시도하세요.' }
+  }
 }
 
-/** 고른 결과를 media/inbox 로 보내 게시할 수 있게 만든다. */
 export async function sendSelectedToInbox(imageIds: number[]): Promise<ActionResult> {
-  if (imageIds.length === 0) return { ok: false, message: '보낼 이미지를 선택하세요.' }
-
-  const { sendToInbox } = await import('@/lib/services/studio')
-  let sent = 0
-  const errors: string[] = []
-  for (const id of imageIds) {
-    const r = await sendToInbox(id)
-    if (r.ok) sent++
-    else errors.push(r.error)
+  if (!Array.isArray(imageIds) || imageIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+    return { ok: false, message: '유효한 이미지 번호를 선택하세요.' }
   }
-
-  revalidatePath('/studio')
-  revalidatePath('/media')
-  if (sent === 0) return { ok: false, message: errors[0] ?? '보내지 못했습니다.' }
-  const suffix = errors.length ? ` (${errors.length}개 실패: ${errors[0]})` : ''
-  return {
-    ok: true,
-    message: `${sent}개를 미디어로 보냈습니다. 승인 큐의 사진 글에 쓰입니다.${suffix}`,
+  const ids = [...new Set(imageIds)]
+  if (!ids.length || ids.length > MAX_COUNT) return { ok: false, message: '전송할 이미지를 1~8개 선택하세요.' }
+  const sentIds: number[] = []
+  const failedIds: number[] = []
+  for (const id of ids) {
+    try {
+      const result = await sendToInbox(id)
+      if (result.ok) sentIds.push(id)
+      else failedIds.push(id)
+    } catch { failedIds.push(id) }
   }
+  try { revalidatePath('/studio'); revalidatePath('/media') } catch { /* Results are already committed. */ }
+  return { ok: failedIds.length === 0, sentIds, failedIds,
+    message: failedIds.length
+      ? `${sentIds.length}개 전송 확인, ${failedIds.length}개 실패했습니다. 실패한 항목만 다시 시도하세요.`
+      : `${sentIds.length}개 전송을 확인했습니다 (이미 전송한 항목 포함). 미디어에서 인물 분류와 사진 검사를 완료하세요.` }
 }

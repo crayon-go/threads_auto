@@ -18,7 +18,6 @@
  *   실행은 요청 밖(void)에서 돌고 화면은 다른 요청으로 물어 오므로 같은 객체를 봐야 한다.
  *   dev HMR 로 모듈이 다시 평가돼도 실행 중인 작업을 잃지 않는다.
  */
-import fs from 'node:fs/promises'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import {
@@ -29,6 +28,8 @@ import {
   type VariationOutcome,
 } from '@/lib/services/media-manager'
 import { USABLE_SCREEN_SQL } from '@/lib/services/media-screener'
+import { assetMutationBlocked, invalidateMediaPost } from '@/lib/services/media-bindings'
+import { recoverStuckVariations } from '@/lib/services/media-variants'
 
 /** 동시에 돌리는 변형 수. Azure 기본 쿼터(분당 5장)와 1장당 ~2분을 곱하면 여유가 있다. */
 export const VARIATION_CONCURRENCY = 5
@@ -121,11 +122,13 @@ export type EnqueueResult =
  * 이미 들어 있으면 그대로 두고 알려 준다 (두 번 눌러도 두 번 만들지 않는다).
  */
 export function enqueueVariation(assetId: number, opts: { force?: boolean } = {}): EnqueueResult {
+  recoverStuckVariations(assetId)
   const s = state()
   const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
     | MediaAssetRow
     | undefined
   if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
+  if (asset.deleted_at || asset.status === 'used') return { ok: false, message: '보관했거나 이미 사용한 사진은 변형하지 않습니다.' }
   if (asset.kind !== 'image') return { ok: false, message: '비디오는 변형하지 않습니다.' }
 
   if (!s.jobs.has(assetId)) {
@@ -139,7 +142,8 @@ export function enqueueVariation(assetId: number, opts: { force?: boolean } = {}
       controller: new AbortController(),
     })
   }
-  pump()
+  // Let a requesting generator unwind its temporary reservation/lease before starting paid work.
+  setTimeout(pump, 0)
 
   const job = s.jobs.get(assetId)
   const counts = countJobs()
@@ -227,14 +231,10 @@ async function runJob(job: Job) {
 
     const r = await ensureVariation(asset, { force: job.force, signal: job.controller.signal })
 
-    // 만드는 동안 지워졌으면 결과 파일을 남기지 않는다 — 같은 이름의 사진을 다시 넣었을 때
-    // 옛 변형본이 그 사진의 변형으로 오인된다
-    if (r.status === 'created' && !stillExists(job.assetId)) {
-      await fs.unlink(r.path).catch(() => {})
-      logInfo('media', `변형이 끝났지만 사진이 이미 지워져 결과를 버립니다: ${job.filename}`)
-      return
+    // Registered variants are immutable history. Never unlink them from queue completion.
+    if ((r.status === 'created' || r.status === 'cached') && !job.controller.signal.aborted) {
+      attachToPendingPosts(job.assetId, r.path)
     }
-    if (r.status === 'created') attachToPendingPosts(asset.path, r.path)
     remember({ assetId: job.assetId, ...describe(r, job.filename) })
   } catch (e) {
     logError('media', `변형 작업 예외: ${job.filename}`, { error: e })
@@ -252,23 +252,24 @@ async function runJob(job: Job) {
  * 만들어지는데, 그때 post_media 를 고쳐 주지 않으면 승인 큐에 "원본 그대로 올라갑니다" 가
  * 그대로 남고 실제로도 원본이 올라간다. 게시된 글은 기록이라 건드리지 않는다.
  */
-function attachToPendingPosts(originalPath: string, generatedPath: string): void {
-  const res = getDb()
-    .prepare(
-      `UPDATE post_media SET generated_path=?
-        WHERE local_path=? AND generated_path IS NULL
-          AND post_id IN (SELECT id FROM posts WHERE status IN ('draft','pending','approved','failed'))`,
-    )
-    .run(generatedPath, originalPath)
-  if (res.changes > 0) {
-    logInfo('media', `대기 중인 글 ${res.changes}건의 첨부를 변형본으로 바꿨습니다`, {
-      file: originalPath.split('/').pop(),
-    })
-  }
-}
-
-function stillExists(assetId: number): boolean {
-  return Boolean(getDb().prepare('SELECT 1 FROM media_assets WHERE id=?').get(assetId))
+function attachToPendingPosts(assetId: number, generatedPath: string): void {
+  const db = getDb()
+  db.transaction(() => {
+    if (assetMutationBlocked(assetId)) return
+    const variant = db.prepare(`SELECT v.* FROM media_variants v JOIN media_assets a ON a.active_variant_id=v.id
+      WHERE a.id=? AND a.deleted_at IS NULL AND v.asset_id=a.id AND v.path=? AND v.source_sha256=a.source_sha256`)
+      .get(assetId, generatedPath) as { id: number; source_sha256: string; sha256: string; path: string } | undefined
+    if (!variant) return
+    const targets = db.prepare(`SELECT DISTINCT p.id FROM posts p JOIN post_media m ON m.post_id=p.id
+      WHERE m.asset_id=? AND m.kind='image' AND m.variant_id IS NULL
+      AND p.status IN ('draft','pending','approved','failed')`).all(assetId) as { id: number }[]
+    for (const target of targets) {
+      if (!invalidateMediaPost(target.id, '최종 사진이 준비됐습니다. 본문과 사진을 함께 확인하고 다시 승인하세요.')) continue
+      db.prepare(`UPDATE post_media SET variant_id=?, generated_path=?, source_sha256=?, media_sha256=?,
+        alt_text=NULL, r2_key=NULL, r2_url=NULL WHERE post_id=? AND asset_id=? AND variant_id IS NULL`)
+        .run(variant.id, variant.path, variant.source_sha256, variant.sha256, target.id, assetId)
+    }
+  }).immediate()
 }
 
 function describe(r: VariationOutcome, filename: string): { ok: boolean; message: string } {
@@ -281,7 +282,7 @@ function describe(r: VariationOutcome, filename: string): { ok: boolean; message
     case 'cancelled':
       return { ok: true, message: '취소했습니다. 진행 중이던 요청은 과금됐을 수 있습니다.' }
     case 'filtered':
-      return { ok: false, message: `안전 필터에 막혔습니다. 이 사진은 원본으로 게시됩니다. (${r.reason})` }
+      return { ok: false, message: `안전 필터에 막혀 사진 게시를 보류합니다. (${r.reason})` }
     case 'skipped':
       return { ok: false, message: r.reason }
     case 'failed':
@@ -299,11 +300,13 @@ function describe(r: VariationOutcome, filename: string): { ok: boolean; message
  * @returns 넣은 사진의 파일명. 넣을 게 없으면 null
  */
 export async function enqueueNextAutoVariation(): Promise<string | null> {
+  recoverStuckVariations()
   const candidates = getDb()
     .prepare(
       `SELECT * FROM media_assets
-        WHERE status='inbox' AND ${USABLE_SCREEN_SQL} AND kind='image' AND variation_attempts < ?
-        ORDER BY id LIMIT 20`,
+        WHERE status IN ('inbox','reserved') AND deleted_at IS NULL AND variation_token IS NULL
+          AND ${USABLE_SCREEN_SQL} AND kind='image' AND variation_attempts < ?
+        ORDER BY id`,
     )
     .all(MAX_VARIATION_ATTEMPTS) as MediaAssetRow[]
 

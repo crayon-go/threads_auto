@@ -172,9 +172,9 @@ export function GeneratePanel({
           {open ? (
             <div className="mt-1">
               <Field
-                label="추가 지시"
+                label="이번 글의 소재·요청"
                 htmlFor="extra"
-                hint="예: 오늘 아침 러닝 5km 뛴 이야기로 / 점심 도시락 이야기로"
+                hint="실제로 있었던 일·시점·확인된 수치를 적어 주세요. 없으면 경험을 만들지 않고 관찰·생각 위주로 씁니다."
               >
                 <Input
                   id="extra"
@@ -226,4 +226,3 @@ function Progress({ sec }: { sec: number }) {
     </div>
   )
 }
-

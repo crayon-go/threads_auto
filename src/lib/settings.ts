@@ -46,6 +46,8 @@ type KnownSafe =
   // 만료·발급 시각일 뿐 토큰 값이 아니다. 화면에 D-day 를 보여 주려면 필요하다.
   | 'token_expires_at'
   | 'token_obtained_at'
+  | 'token_revision'
+  | 'token_credential_revision'
 
 type LeakedSecrets = Exclude<SecretLike<keyof PublicSettings>, KnownSafe>
 
@@ -57,7 +59,7 @@ const _noSecretsInPublicSettings: LeakedSecrets extends never ? true : LeakedSec
 void _noSecretsInPublicSettings
 
 /** 설정 전체를 읽는다. DB에 없는 키는 기본값으로 채워 항상 완전한 객체를 돌려준다. */
-export function getSettings(): Settings {
+export function getSettings(opts: { strict?: boolean } = {}): Settings {
   const out: Record<string, unknown> = { ...DEFAULT_SETTINGS }
   try {
     const rows = getDb().prepare('SELECT key, value FROM settings').all() as {
@@ -68,7 +70,8 @@ export function getSettings(): Settings {
       if (!(key in DEFAULT_SETTINGS)) continue // 쓰지 않는 키는 무시
       out[key] = parseValue(value, DEFAULT_SETTINGS[key as keyof Settings])
     }
-  } catch {
+  } catch (error) {
+    if (opts.strict) throw error
     // DB 초기화 전에도 화면이 렌더되도록 기본값을 그대로 쓴다
   }
   return out as Settings

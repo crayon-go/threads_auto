@@ -1,13 +1,16 @@
 'use client'
 
-import { useActionState, useCallback, useEffect, useState, useTransition } from 'react'
-import { Ban, Check, Pencil, RefreshCw, Save, Send, X } from 'lucide-react'
+import { useState, useTransition } from 'react'
+import Link from 'next/link'
+import { Ban, Check, Pencil, RefreshCw, Send, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
-import { Button, SubmitButton } from '@/components/button'
+import { Button } from '@/components/button'
+import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
+import { PostEditor } from '@/components/post-editor'
 import { useElapsed } from '@/components/use-elapsed'
-import { Field, Input, Textarea } from '@/components/form'
+import { Input } from '@/components/form'
 import { MediaStrip } from '@/components/media-strip'
-import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, TEXT_LIMIT, validateTopicTag } from '@/lib/status'
+import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL } from '@/lib/status'
 import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
 import type { VoiceKey } from '@/lib/services/voice'
@@ -16,7 +19,6 @@ import {
   approveAction,
   publishNowAction,
   rejectAction,
-  updatePostAction,
   type ActionResult,
 } from '../posts/actions'
 
@@ -62,6 +64,7 @@ export function QueueCard({
   /** 서버에서 KST로 포맷한 문구 — 클라이언트에서 다시 계산하지 않는다 */
   scheduledLabel: string
 }) {
+  const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
   // 재생성은 30~60초 걸려서 다른 버튼과 로딩 표시를 공유하면 안 된다 —
   // 어느 작업이 돌고 있는지 화면에서 구분돼야 한다.
@@ -75,13 +78,22 @@ export function QueueCard({
   // 거절 사유 입력칸이 열려 있는지. 사유는 선택이라 비운 채 거절해도 된다.
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
+  const needsConfirmation = Boolean(post.publication_uncertain || (post.threads_container_id && !post.container_fingerprint))
+  const editable = ['draft', 'pending', 'approved', 'failed', 'rejected'].includes(post.status)
+  const busy = pending || regenerating || Boolean(post.generation_token) || needsConfirmation || !editable
 
-  function run(fn: () => Promise<ActionResult>) {
-    startTransition(async () => setResult(await fn()))
+  async function report(fn: () => Promise<ActionResult>) {
+    let result: ActionResult
+    try { result = await fn() }
+    catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
+    setResult(result)
+    notify({ postId: post.id, ...result })
   }
 
-  // EditForm 의 effect 가 매 렌더마다 재실행되지 않도록 참조를 고정한다
-  const closeEdit = useCallback(() => setEditing(false), [])
+  function run(fn: () => Promise<ActionResult>) {
+    if (busy || editing) return
+    startTransition(() => report(fn))
+  }
 
   const empty = !post.text
   const mocked = post.generated_by === 'mock'
@@ -112,6 +124,10 @@ export function QueueCard({
         ) : null}
         <span className="ml-auto text-xs text-muted-foreground">{scheduledLabel}</span>
       </div>
+      <div className="mb-2 flex gap-2 text-xs">
+        <Link href={`/posts?post=${post.id}#post-${post.id}`} className="text-primary underline">게시물 #{post.id} 기록</Link>
+        {post.parent_post_id ? <Link href={`/posts?post=${post.parent_post_id}#post-${post.parent_post_id}`} className="text-primary underline">원글 확인</Link> : null}
+      </div>
 
       {mocked ? (
         <div className="mb-2">
@@ -122,8 +138,24 @@ export function QueueCard({
         </div>
       ) : null}
 
+      {needsConfirmation ? (
+        <div className="mb-2">
+          <Alert tone="warn" title="게시 결과 확인이 필요합니다">
+            중복 게시를 막기 위해 작업을 중단했습니다. 게시물 기록에서 본문·첨부를 확인하고 실제 게시 기록을 연결하세요. 찾지 못했으면 재게시하지 마세요.
+          </Alert>
+        </div>
+      ) : null}
+      {post.generation_token ? (
+        <p aria-live="polite" className="mb-2 text-xs text-muted-foreground">
+          본문을 생성 중입니다. 완료 후 새 내용을 확인하고 승인해 주세요.
+        </p>
+      ) : null}
+      {post.error ? (
+        <div className="mb-2"><Alert tone="warn">{post.error}</Alert></div>
+      ) : null}
+
       {editing ? (
-        <EditForm post={post} onDone={closeEdit} />
+        <PostEditor post={post} onDone={() => setEditing(false)} disabled={busy} />
       ) : (
         <>
           {/* 모델이 본문을 쓰기 전에 적은 한 줄. 이게 시시하면 본문도 시시해서,
@@ -152,7 +184,7 @@ export function QueueCard({
           ) : null}
 
           {post.link_attachment ? (
-            <p className="mt-1 truncate font-mono text-[13px] text-muted-foreground">
+            <p className="mt-1 break-all font-mono text-[13px] text-muted-foreground">
               링크 {post.link_attachment}
             </p>
           ) : null}
@@ -163,9 +195,9 @@ export function QueueCard({
               variant="primary"
               icon={Check}
               loading={pending}
-              disabled={empty}
-              title={empty ? '본문이 없어 승인할 수 없습니다' : '다음 게시 주기에 올라갑니다'}
-              onClick={() => run(() => approveAction(post.id))}
+              disabled={empty || busy}
+              title={empty ? '본문이 없어 승인할 수 없습니다' : '승인 후 예약·시간·하루 상한·간격 조건에 맞을 때 게시합니다'}
+              onClick={() => run(() => approveAction(post.id, post.content_revision))}
             >
               승인
             </Button>
@@ -173,32 +205,31 @@ export function QueueCard({
               size="sm"
               icon={Send}
               loading={pending}
-              disabled={empty || !canPublish}
+              disabled={empty || !canPublish || busy}
               title={canPublish ? '지금 바로 게시합니다' : '토큰을 먼저 등록하세요'}
-              onClick={() => run(() => publishNowAction(post.id))}
+              onClick={() => run(() => publishNowAction(post.id, post.content_revision))}
             >
               바로 게시
             </Button>
-            <Button size="sm" icon={Pencil} onClick={() => setEditing(true)}>
+            <Button size="sm" icon={Pencil} disabled={busy} onClick={() => setEditing(true)}>
               수정
             </Button>
             <Button
               size="sm"
               icon={RefreshCw}
               loading={regenerating}
-              disabled={pending}
+              disabled={busy || editing || rejecting || post.type !== 'post'}
               title={
                 empty
                   ? 'AI로 본문을 생성합니다 (30~60초)'
                   : '같은 미디어로 본문만 다시 씁니다 (30~60초)'
               }
               onClick={() =>
-                startRegenerate(async () =>
-                  setResult(
-                    await regenerateAction(post.id, {
+                startRegenerate(() =>
+                  report(() => regenerateAction(post.id, {
                       voice: nextVoice === '' ? undefined : (nextVoice as VoiceKey),
-                    }),
-                  ),
+                      expectedRevision: post.content_revision,
+                    })),
                 )
               }
               className="tnum"
@@ -209,7 +240,7 @@ export function QueueCard({
               aria-label="다시 생성할 때 쓸 말투"
               value={nextVoice}
               onChange={(e) => setNextVoice(e.target.value)}
-              disabled={regenerating || pending}
+              disabled={busy || editing || rejecting || post.type !== 'post'}
               className="min-h-[36px] cursor-pointer rounded-[var(--radius-md)] border border-border bg-card px-2 text-[13px] text-muted-foreground disabled:opacity-60"
             >
               {VOICE_CHOICES.map((v) => (
@@ -223,6 +254,7 @@ export function QueueCard({
               variant="ghost"
               icon={Ban}
               loading={pending}
+              disabled={busy}
               title="사유를 적으면 다음 글을 쓸 때 반영됩니다 (선택)"
               onClick={() => setRejecting((v) => !v)}
             >
@@ -237,13 +269,14 @@ export function QueueCard({
               className="mt-2 flex flex-wrap items-center gap-1.5"
               onSubmit={(e) => {
                 e.preventDefault()
-                run(() => rejectAction(post.id, reason))
+                run(() => rejectAction(post.id, reason, post.content_revision))
               }}
             >
               <Input
                 aria-label="거절 사유 (선택)"
                 autoFocus
                 value={reason}
+                disabled={busy}
                 maxLength={300}
                 onChange={(e) => setReason(e.target.value)}
                 onKeyDown={(e) => {
@@ -252,7 +285,7 @@ export function QueueCard({
                 placeholder="왜 거절하는지 (선택) — 예: 퇴사했는데 회사 이야기라서"
                 className="min-w-0 flex-1 basis-60"
               />
-              <Button type="submit" size="sm" variant="destructive" icon={Ban} loading={pending}>
+              <Button type="submit" size="sm" variant="destructive" icon={Ban} loading={pending} disabled={busy}>
                 {reason.trim() ? '사유와 함께 거절' : '거절'}
               </Button>
               <Button size="sm" variant="ghost" type="button" icon={X} onClick={() => setRejecting(false)}>
@@ -269,79 +302,11 @@ export function QueueCard({
         </>
       )}
 
-      {result ? (
+      {result && !result.ok ? (
         <div className="mt-2">
           <Alert tone={result.ok ? 'success' : 'danger'}>{result.message}</Alert>
         </div>
       ) : null}
     </Card>
-  )
-}
-
-function EditForm({ post, onDone }: { post: PostRow; onDone: () => void }) {
-  const [state, action] = useActionState<ActionResult | null, FormData>(updatePostAction, null)
-  const [text, setText] = useState(post.text)
-  const [tag, setTag] = useState(post.topic_tag ?? '')
-
-  const len = [...text].length
-  const over = len > TEXT_LIMIT
-  const tagError = tag ? validateTopicTag(tag) : null
-
-  // 저장에 성공하면 결과를 잠깐 보여 준 뒤 편집 모드를 닫는다
-  useEffect(() => {
-    if (!state?.ok) return
-    const t = setTimeout(onDone, 800)
-    return () => clearTimeout(t)
-  }, [state, onDone])
-
-  return (
-    <form action={action} className="flex flex-col gap-2">
-      <input type="hidden" name="id" value={post.id} />
-      <Field
-        label="본문"
-        htmlFor={`text-${post.id}`}
-        error={over ? `${len}자 — ${TEXT_LIMIT}자를 넘었습니다` : undefined}
-        hint={over ? undefined : `${len} / ${TEXT_LIMIT}자`}
-      >
-        <Textarea
-          id={`text-${post.id}`}
-          name="text"
-          rows={4}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
-      </Field>
-      <div className="grid gap-2 md:grid-cols-2">
-        <Field label="토픽 태그" htmlFor={`tag-${post.id}`} error={tagError ?? undefined}>
-          <Input
-            id={`tag-${post.id}`}
-            name="topic_tag"
-            value={tag}
-            onChange={(e) => setTag(e.target.value)}
-            maxLength={50}
-          />
-        </Field>
-        <Field label="링크 첨부" htmlFor={`link-${post.id}`}>
-          <Input
-            id={`link-${post.id}`}
-            name="link_attachment"
-            type="url"
-            defaultValue={post.link_attachment ?? ''}
-            disabled={post.media_type !== 'TEXT'}
-          />
-        </Field>
-      </div>
-
-      {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
-
-      <div className="flex gap-1.5">
-        <SubmitButton size="sm" icon={Save} disabled={over || Boolean(tagError)}>
-          저장
-        </SubmitButton>
-        <Button size="sm" variant="ghost" type="button" icon={X} onClick={onDone}>
-          취소
-        </Button>
-      </div>
-    </form>
   )
 }

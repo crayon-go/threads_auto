@@ -15,11 +15,13 @@
  */
 import crypto from 'node:crypto'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { deleteObject, isR2Configured, uploadAndSign } from '@/lib/clients/r2'
 import { mediaHost, optionalEnv } from '@/lib/env'
-import { detectKind } from '@/lib/media/spec'
 import { isInsideMedia, relativeToProject } from '@/lib/media/paths'
+import { MediaIntegrityError, verifyPostMedia } from '@/lib/services/media-integrity'
+import { getPostMedia, type PostMediaRow } from '@/lib/services/queue'
 import { getSetting, setSetting } from '@/lib/settings'
 
 export type HostedMedia = {
@@ -48,10 +50,10 @@ function signingSecret(): string {
 }
 
 /** `media/` 기준 상대 경로 + 만료시각에 서명한다. */
-export function signMediaPath(relPath: string, expiresAtSec: number): string {
+export function signMediaPath(relPath: string, expiresAtSec: number, expectedSha256?: string): string {
   return crypto
     .createHmac('sha256', signingSecret())
-    .update(`${relPath}\n${expiresAtSec}`)
+    .update(`${relPath}\n${expiresAtSec}${expectedSha256 === undefined ? '' : `\n${expectedSha256}`}`)
     .digest('hex')
     .slice(0, 32)
 }
@@ -65,12 +67,16 @@ export function verifyMediaSignature(
   expiresAtSec: number,
   signature: string,
   nowSec: number,
+  expectedSha256?: string,
 ): string | null {
   if (!Number.isFinite(expiresAtSec) || expiresAtSec <= nowSec) return '링크가 만료되었습니다.'
-  const expected = signMediaPath(relPath, expiresAtSec)
+  if (expectedSha256 !== undefined && !/^[a-f0-9]{64}$/.test(expectedSha256)) return 'Invalid media hash.'
+  const expected = Buffer.from(signMediaPath(relPath, expiresAtSec, expectedSha256), 'hex')
   // 타이밍 공격 방어. 길이가 다르면 timingSafeEqual 이 던지므로 먼저 확인한다.
-  if (signature.length !== expected.length) return '서명이 올바르지 않습니다.'
-  const ok = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+  if (!/^[a-f0-9]{32}$/.test(signature)) return '서명이 올바르지 않습니다.'
+  const supplied = Buffer.from(signature, 'hex')
+  if (supplied.byteLength !== expected.byteLength) return '서명이 올바르지 않습니다.'
+  const ok = crypto.timingSafeEqual(supplied, expected)
   return ok ? null : '서명이 올바르지 않습니다.'
 }
 
@@ -82,12 +88,13 @@ export function verifyMediaSignature(
  *
  * @param maxWidth 썸네일 폭. 원본을 그대로 보내려면 생략한다.
  */
-export function mediaPreviewUrl(localPath: string, maxWidth?: number): string | null {
+export function mediaPreviewUrl(localPath: string, maxWidth?: number, expectedSha256?: string): string | null {
   if (!isInsideMedia(localPath)) return null
   const relPath = relativeToProject(localPath)
   // 화면을 열어 둔 채 오래 두더라도 이미지가 깨지지 않을 만큼만 (12시간)
   const expires = Math.floor(Date.now() / 1000) + 12 * 60 * 60
-  const qs = new URLSearchParams({ p: relPath, e: String(expires), s: signMediaPath(relPath, expires) })
+  const qs = new URLSearchParams({ p: relPath, e: String(expires), s: signMediaPath(relPath, expires, expectedSha256) })
+  if (expectedSha256 !== undefined) qs.set('h', expectedSha256)
   if (maxWidth) qs.set('w', String(maxWidth))
   return `/api/media/serve?${qs.toString()}`
 }
@@ -115,7 +122,10 @@ function tunnelBaseUrl(): string {
  * @param localPath media/ 안의 절대 경로
  * @param keyHint R2 키에 넣을 식별자 (예: 'post-12')
  */
-export async function getPublicUrl(localPath: string, keyHint: string): Promise<HostedMedia> {
+export async function getPublicUrl(localPath: string, keyHint: string, expectedSha256: string): Promise<HostedMedia> {
+  if (!/^[a-f0-9]{64}$/.test(expectedSha256)) {
+    throw new MediaIntegrityError('A verified media SHA256 is required for hosting.')
+  }
   // 경로 탈출 방어 — DB 값이 오염돼도 media/ 밖 파일이 인터넷에 노출되지 않게 한다
   if (!isInsideMedia(localPath)) {
     throw new Error(`media/ 밖의 파일은 게시할 수 없습니다: ${localPath}`)
@@ -125,8 +135,8 @@ export async function getPublicUrl(localPath: string, keyHint: string): Promise<
   if (host === 'tunnel') {
     const relPath = relativeToProject(localPath)
     const expires = Math.floor(Date.now() / 1000) + TUNNEL_URL_TTL_SEC
-    const sig = signMediaPath(relPath, expires)
-    const qs = new URLSearchParams({ p: relPath, e: String(expires), s: sig })
+    const sig = signMediaPath(relPath, expires, expectedSha256)
+    const qs = new URLSearchParams({ p: relPath, e: String(expires), s: sig, h: expectedSha256 })
     const url = `${tunnelBaseUrl()}/api/media/serve?${qs.toString()}`
     logInfo('media-host', `터널 URL 발급 ${path.basename(localPath)}`)
     return { url, key: null, cleanup: async () => {} }
@@ -142,7 +152,7 @@ export async function getPublicUrl(localPath: string, keyHint: string): Promise<
   // 키에 랜덤을 섞는다 — 파일명만으로 다른 사람 객체를 추측하지 못하게 한다
   const rand = crypto.randomBytes(6).toString('hex')
   const key = `${keyHint}/${rand}-${path.basename(localPath)}`
-  const { url } = await uploadAndSign(localPath, key)
+  const { url } = await uploadAndSign(localPath, key, expectedSha256)
   return { url, key, cleanup: () => deleteObject(key) }
 }
 
@@ -154,12 +164,17 @@ export type ResolvedMedia = { kind: 'image' | 'video'; url: string; altText?: st
  * 게시물의 미디어 전체를 URL 로 바꾼다. 중간에 실패하면 **이미 올린 것을 되돌린다** —
  * 안 그러면 R2 에 고아 객체가 남는다.
  *
- * @param rows post_media 행 (position 순). 변형본이 있으면 그것을 우선 쓴다.
+ * @param rows Verified post_media bindings in position order; images require a registered variant.
  */
 export async function hostMediaRows(
   postId: number,
-  rows: { kind: 'image' | 'video'; local_path: string; generated_path: string | null; alt_text: string | null }[],
+  rows: PostMediaRow[],
 ): Promise<{ urls: ResolvedMedia[]; keys: string[]; cleanup: () => Promise<void> }> {
+  rows = rows.map((row) => ({ ...row }))
+  await verifyPostMedia(postId)
+  if (!isDeepStrictEqual(rows, getPostMedia(postId))) {
+    throw new MediaIntegrityError('Post attachments changed before hosting.')
+  }
   const hosted: HostedMedia[] = []
   const urls: ResolvedMedia[] = []
 
@@ -173,13 +188,14 @@ export async function hostMediaRows(
 
   try {
     for (const row of rows) {
-      // 사진은 publisher 가 변형본을 보장한 뒤에만 여기 온다 (원본은 올리지 않는 규칙).
-      // 폴백은 비디오와 옛 데이터를 위한 것이다.
-      const source = row.generated_path || row.local_path
-      const h = await getPublicUrl(source, `post-${postId}`)
+      if (!row.media_sha256 || (row.kind === 'image' && (!row.variant_id || !row.generated_path))) {
+        throw new MediaIntegrityError('Images require a registered final variant and media hash.')
+      }
+      const source = row.kind === 'image' ? row.generated_path! : row.local_path
+      const h = await getPublicUrl(source, `post-${postId}`, row.media_sha256)
       hosted.push(h)
       urls.push({
-        kind: row.kind ?? detectKind(source) ?? 'image',
+        kind: row.kind,
         url: h.url,
         altText: row.alt_text ?? undefined,
       })

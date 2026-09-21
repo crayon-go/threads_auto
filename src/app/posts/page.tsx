@@ -1,9 +1,10 @@
 import { ExternalLink, FileText } from 'lucide-react'
+import Link from 'next/link'
 import { Card, EmptyState, PageHeader, StatusBadge, Table, Td, Th } from '@/components/ui'
 import { MediaStrip } from '@/components/media-strip'
 import { postMediaViews } from '@/lib/media/post-preview'
-import { listPosts } from '@/lib/services/queue'
-import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL } from '@/lib/status'
+import { getPost, listPosts } from '@/lib/services/queue'
+import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, STATUS_META, type PostStatus } from '@/lib/status'
 import { formatSeoul } from '@/lib/time'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
@@ -26,8 +27,14 @@ const COLUMN_COUNT = 7
  */
 const NARROW_HIDE = 'hidden whitespace-nowrap xl:table-cell'
 
-export default function PostsPage() {
-  const posts = listPosts({ limit: 200 })
+export default async function PostsPage({ searchParams }: { searchParams: Promise<{ post?: string | string[]; status?: string | string[] }> }) {
+  const query = await searchParams
+  const postId = typeof query.post === 'string' && /^\d+$/.test(query.post) && Number.isSafeInteger(Number(query.post)) && Number(query.post) > 0 ? Number(query.post) : undefined
+  const status = typeof query.status === 'string' && Object.hasOwn(STATUS_META, query.status) ? query.status as PostStatus : undefined
+  const selected = postId ? getPost(postId) : undefined
+  const posts = query.status !== undefined && !status ? [] : query.post !== undefined
+    ? selected && (!status || selected.status === status) ? [selected] : []
+    : listPosts({ limit: 200, status: status ? [status] : undefined })
   const media = postMediaViews(posts.map((p) => p.id))
   const canPublish = hasToken() || isMockMode()
   const claudeReady = isClaudeConfigured()
@@ -45,13 +52,22 @@ export default function PostsPage() {
 
       <div className="flex flex-col gap-3">
         <ComposeForm canPublish={canPublish} claudeReady={claudeReady} />
+        <nav aria-label="게시물 상태 필터" className="flex flex-wrap gap-2 text-xs">
+          <Link href="/posts" className="text-primary underline" aria-current={!status && query.post === undefined ? 'page' : undefined}>전체</Link>
+          {(Object.keys(STATUS_META) as PostStatus[]).map((value) => (
+            <Link key={value} href={`/posts?status=${value}`} className="text-primary underline" aria-current={status === value ? 'page' : undefined}>{STATUS_META[value].label}</Link>
+          ))}
+          <Link href="/queue" className="text-primary underline">승인 큐</Link>
+          <Link href="/replies" className="text-primary underline">답글 관리</Link>
+        </nav>
+        {query.post !== undefined ? <p className="text-xs text-muted-foreground">{postId ? `게시물 #${postId} 조회` : '올바른 게시물 ID가 아닙니다.'}</p> : null}
 
         {posts.length === 0 ? (
           <Card>
             <EmptyState
               icon={FileText}
-              title="아직 게시물이 없습니다"
-              description="위에서 직접 작성하거나, 스케줄러가 생성한 글이 게시되면 여기에 이력이 남습니다."
+              title={query.post !== undefined || query.status !== undefined ? '조건에 맞는 게시물이 없습니다' : '아직 게시물이 없습니다'}
+              description={query.post !== undefined || query.status !== undefined ? '삭제되었거나 조회 조건에 맞지 않습니다. 전체 목록에서 확인하세요.' : '위에서 직접 작성하거나, 스케줄러가 생성한 글이 게시되면 여기에 이력이 남습니다.'}
             />
           </Card>
         ) : (
@@ -71,18 +87,29 @@ export default function PostsPage() {
               <tbody>
                 {posts.map((p) => {
                   const attached = media.get(p.id) ?? []
+                  const needsConfirmation = p.status !== 'publishing' && Boolean(p.publication_uncertain ||
+                    (p.status !== 'published' && p.threads_container_id && !p.container_fingerprint))
                   return (
                     <PostRow
                       key={p.id}
+                      post={p}
+                      media={attached}
                       postId={p.id}
                       status={p.status}
+                      contentRevision={p.content_revision}
+                      generationRunning={Boolean(p.generation_token)}
+                      publicationUncertain={needsConfirmation}
                       canPublish={canPublish}
                       hasMediaId={Boolean(p.threads_media_id)}
                       claudeReady={claudeReady}
                       columnCount={COLUMN_COUNT}
                     >
                       <Td className="whitespace-nowrap">
-                        <StatusBadge status={p.status} />
+                        {needsConfirmation ? (
+                          <span className="text-xs font-semibold text-destructive">결과 확인 필요</span>
+                        ) : p.generation_token ? (
+                          <span className="text-xs text-muted-foreground">본문 생성 중</span>
+                        ) : <StatusBadge status={p.status} />}
                       </Td>
                       <Td className={NARROW_HIDE}>{POST_TYPE_LABEL[p.type]}</Td>
                       {/* 좁은 화면에서는 폭을 줄여야 표 전체가 화면에 들어온다 */}
@@ -110,6 +137,18 @@ export default function PostsPage() {
                                 {p.attempt_count > 0 ? ` (${p.attempt_count}회 시도)` : ''}
                               </span>
                             ) : null}
+                            <details className="mt-1 text-xs">
+                              <summary className="cursor-pointer text-primary">본문·오류 전체 보기</summary>
+                              <p className="mt-1 whitespace-pre-wrap break-words">{p.text || '(본문 없음)'}</p>
+                              {p.link_attachment ? <p className="mt-1 break-all">링크 {p.link_attachment}</p> : null}
+                              {p.error ? <p className="mt-1 whitespace-pre-wrap break-words text-destructive">{p.error} ({p.attempt_count}회 시도)</p> : null}
+                              {p.reject_reason ? <p className="mt-1 whitespace-pre-wrap break-words">거절 사유: {p.reject_reason}</p> : null}
+                            </details>
+                            <div className="mt-1 flex flex-wrap gap-2 text-xs">
+                              <Link href={`/posts?post=${p.id}#post-${p.id}`} className="text-primary underline">#{p.id} 기록</Link>
+                              {['pending', 'draft'].includes(p.status) ? <Link href={`/queue?post=${p.id}#post-${p.id}`} className="text-primary underline">승인 큐</Link> : null}
+                              {p.parent_post_id ? <Link href={`/posts?post=${p.parent_post_id}#post-${p.parent_post_id}`} className="text-primary underline">원글</Link> : null}
+                            </div>
                             {/* 좁은 화면에서 숨긴 열을 여기서 대신 보여준다 */}
                             <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground xl:hidden">
                               {formatSeoul(p.published_at ?? p.scheduled_at)}

@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useActionState, useState, useTransition } from 'react'
+import Link from 'next/link'
 import {
   ArrowUpRight,
   Ban,
@@ -12,9 +13,11 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { Alert, Badge, Card } from '@/components/ui'
-import { Button } from '@/components/button'
-import { REPLY_STATUS_LABEL } from '@/lib/status'
-import { draftNow, ignore, reset, setSpam, toggleHide, type ActionResult } from './actions'
+import { Button, SubmitButton } from '@/components/button'
+import { Field, Textarea } from '@/components/form'
+import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
+import { REPLY_STATUS_LABEL, TEXT_LIMIT } from '@/lib/status'
+import { draftNow, ignore, reset, setSpam, toggleHide, writeReplyAction, type ActionResult } from './actions'
 
 /**
  * 받은 답글 한 건.
@@ -40,23 +43,51 @@ export type ReplyCardProps = {
   rootText: string | null
   draftText: string | null
   draftStatusLabel: string | null
+  draftStatus: string | null
+  draftPostId: number | null
+  draftRevision: number | null
+  rootPostId: number | null
+  own: boolean
   claudeReady: boolean
   canCallApi: boolean
 }
 
 export function ReplyCard(props: ReplyCardProps) {
+  const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
   // 초안 생성은 30~60초 — 무시·숨기기와 로딩 표시를 공유하면 어느 게 도는지 알 수 없다
   const [drafting, startDraft] = useTransition()
   const [result, setResult] = useState<ActionResult | null>(null)
+  const [writing, setWriting] = useState(false)
+  const [source, setSource] = useState(props)
+  const [text, setText] = useState(props.draftText ?? '')
+  const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
+    let result: ActionResult
+    try { result = await writeReplyAction(prev, data) }
+    catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
+    notify({ ...result, href: result.postId ? `/queue?post=${result.postId}#post-${result.postId}` : `/replies?reply=${props.id}#reply-${props.id}` })
+    if (result.ok) setWriting(false)
+    return result
+  }, null)
+
+  async function report(fn: () => Promise<ActionResult>) {
+    let result: ActionResult
+    try { result = await fn() }
+    catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
+    setResult(result)
+    notify({ ...result, ...(result.postId ? { href: `/queue?post=${result.postId}#post-${result.postId}` } : {}) })
+  }
 
   function run(fn: () => Promise<ActionResult>) {
-    startTransition(async () => setResult(await fn()))
+    if (pending || drafting || saving || writing) return
+    startTransition(() => report(fn))
   }
 
   const { id, status, isSpam, hidden } = props
   const responded = status === 'responded'
-  const canDraft = !responded && Boolean(props.text?.trim())
+  const canWrite = !props.own && !responded && status !== 'ignored' && !isSpam && !hidden
+  const canDraft = canWrite && !props.draftText && Boolean(props.text?.trim())
+  const busy = pending || drafting || saving
 
   return (
     <Card as="article">
@@ -73,10 +104,15 @@ export function ReplyCard(props: ReplyCardProps) {
       </div>
 
       {props.rootText ? (
-        <p className="mb-1.5 truncate border-l-2 border-border pl-2 text-xs text-muted-foreground">
+        <p className="mb-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-xs text-muted-foreground">
           내 글: {props.rootText}
         </p>
       ) : null}
+      <div className="mb-2 flex flex-wrap gap-2 text-xs">
+        <Link href={`/replies?reply=${id}#reply-${id}`} className="text-primary underline">댓글 #{id}</Link>
+        {props.rootPostId ? <Link href={`/posts?post=${props.rootPostId}#post-${props.rootPostId}`} className="text-primary underline">원글 기록</Link> : null}
+        {props.draftPostId ? <Link href={`${['pending', 'draft'].includes(props.draftStatus ?? '') ? '/queue' : '/posts'}?post=${props.draftPostId}#post-${props.draftPostId}`} className="text-primary underline">{responded ? '보낸 답글 기록' : '답글 초안 확인'}</Link> : null}
+      </div>
 
       <p className="text-[15px] whitespace-pre-wrap">{props.text ?? '(내용 없음)'}</p>
 
@@ -92,7 +128,7 @@ export function ReplyCard(props: ReplyCardProps) {
       {props.draftText ? (
         <div className="mt-2 rounded-[var(--radius-md)] bg-muted p-2">
           <p className="mb-1 text-xs font-semibold text-muted-foreground">
-            내 답글 초안{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
+            {responded ? '보낸 답글' : '내 답글 초안'}{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
           </p>
           <p className="text-[15px] whitespace-pre-wrap">{props.draftText}</p>
         </div>
@@ -105,17 +141,18 @@ export function ReplyCard(props: ReplyCardProps) {
             variant="primary"
             icon={Sparkles}
             loading={drafting}
-            disabled={!props.claudeReady || pending}
+            disabled={!props.claudeReady || busy || writing}
             title={
               props.claudeReady
-                ? '상대 말을 받고 되질문하는 답글을 AI가 씁니다 (30~60초)'
+                ? '대화에 맞는 답글을 만들고, 불필요한 응답은 생략합니다'
                 : 'Claude 키가 설정되지 않았습니다'
             }
-            onClick={() => startDraft(async () => setResult(await draftNow(id)))}
+            onClick={() => startDraft(() => report(() => draftNow(id)))}
           >
-            {props.draftText ? '초안 다시' : '답글 초안'}
+            답글 초안
           </Button>
         ) : null}
+        {canWrite ? <Button size="sm" disabled={busy || writing} onClick={() => { setSource(props); setText(props.draftText ?? ''); setWriting(true) }}>직접 답글 작성</Button> : null}
 
         {props.permalink ? (
           <a
@@ -133,10 +170,11 @@ export function ReplyCard(props: ReplyCardProps) {
           size="sm"
           icon={isSpam ? ShieldCheck : ShieldX}
           loading={pending}
+          disabled={busy || writing}
           title={
             isSpam
-              ? '스팸이 아니라고 표시합니다 — 자동 초안 대상으로 되돌아갑니다'
-              : '스팸으로 표시합니다 — 자동 초안 대상에서 제외됩니다'
+              ? '스팸 표시를 해제합니다. 취소된 답글은 자동 재개하지 않습니다'
+              : '스팸으로 표시하고 아직 전송하지 않은 답글을 취소합니다'
           }
           onClick={() => run(() => setSpam(id, !isSpam))}
         >
@@ -147,7 +185,7 @@ export function ReplyCard(props: ReplyCardProps) {
           size="sm"
           icon={hidden ? Eye : EyeOff}
           loading={pending}
-          disabled={!props.canCallApi}
+          disabled={!props.canCallApi || busy || writing}
           title={
             props.canCallApi
               ? hidden
@@ -166,9 +204,11 @@ export function ReplyCard(props: ReplyCardProps) {
             variant="ghost"
             icon={RotateCcw}
             loading={pending}
+            disabled={busy || writing}
+            title="기존 미게시 초안을 취소하고 다시 확인합니다. 숨김·스팸 상태는 별도로 해제해야 합니다."
             onClick={() => run(() => reset(id))}
           >
-            되돌리기
+            {props.draftText ? '초안 취소·다시 확인' : '미확인으로 표시'}
           </Button>
         ) : (
           <Button
@@ -176,20 +216,37 @@ export function ReplyCard(props: ReplyCardProps) {
             variant="ghost"
             icon={Ban}
             loading={pending}
+            disabled={busy || writing}
             onClick={() => run(() => ignore(id))}
           >
             무시
           </Button>
         )}
       </div>
+      {writing ? (
+        <form action={action} className="mt-3 flex flex-col gap-2">
+          <input type="hidden" name="reply_id" value={id} />
+          <input type="hidden" name="reply_text" value={source.text ?? ''} />
+          <input type="hidden" name="draft_id" value={source.draftPostId ?? ''} />
+          <input type="hidden" name="revision" value={source.draftRevision ?? ''} />
+          <Field label="직접 쓸 답글" htmlFor={`reply-text-${id}`} hint={`${[...text].length} / ${TEXT_LIMIT}자 · 전송하지 않고 승인 대기로 저장합니다.`}>
+            <Textarea id={`reply-text-${id}`} name="text" rows={3} value={text} readOnly={saving || !canWrite} onChange={(e) => setText(e.target.value)} />
+          </Field>
+          {state && !state.ok ? <Alert tone="danger">{state.message}</Alert> : null}
+          <div className="flex gap-1.5">
+            <SubmitButton size="sm" disabled={busy || !canWrite || !text.trim() || [...text].length > TEXT_LIMIT}>승인 대기로 저장</SubmitButton>
+            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setWriting(false)}>취소</Button>
+          </div>
+        </form>
+      ) : null}
 
       {drafting ? (
         <p aria-live="polite" className="mt-2 text-xs text-muted-foreground">
-          대화 맥락을 읽고 되질문형 답글을 쓰는 중입니다. 보통 30~60초 걸립니다.
+          대화 맥락을 확인하고 있습니다. 답변·감사·공감·대화 종료 또는 응답 생략을 선택합니다.
         </p>
       ) : null}
 
-      {result ? (
+      {result && !result.ok ? (
         <div className="mt-2">
           <Alert tone={result.ok ? 'success' : 'danger'}>{result.message}</Alert>
         </div>

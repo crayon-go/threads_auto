@@ -3,19 +3,22 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { logInfo } from '@/lib/activity-log'
-import { approvePost, createDraft, createSelfThread, deleteDraft, rejectPost, updateDraft } from '@/lib/services/composer'
+import { approvePost, createDraft, createSelfThread, deleteDraft, rejectPost, updateDraft, withdrawApproval } from '@/lib/services/composer'
+import { recoverPublication } from '@/lib/services/publication-recovery'
 import { publishPost } from '@/lib/services/publisher'
 import { getPost } from '@/lib/services/queue'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { isSchedulerRunning } from '@/lib/scheduler'
 import { TEXT_LIMIT } from '@/lib/status'
+import { verifyPostMedia } from '@/lib/services/media-integrity'
 
-export type ActionResult = { ok: boolean; message: string }
+export type ActionResult = { ok: boolean; message: string; postId?: number }
 
 function revalidateAll() {
   revalidatePath('/posts')
   revalidatePath('/queue')
+  revalidatePath('/replies')
   revalidatePath('/')
 }
 
@@ -64,44 +67,53 @@ export async function createPostAction(
   revalidateAll()
 
   if (!data.publish_now) {
-    return { ok: true, message: `승인 큐에 저장했습니다. (#${created.id})` }
+    return { ok: true, postId: created.id, message: `승인 큐에 저장했습니다. (#${created.id})` }
   }
 
   // 즉시 게시: 컨테이너 처리 대기 때문에 30초 이상 걸릴 수 있다
   const result = await publishPost(created.id)
   revalidateAll()
   return result.ok
-    ? { ok: true, message: `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
+    ? { ok: true, postId: created.id, message: result.warning ?? `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
     : {
         ok: false,
+        postId: created.id,
         message: result.retryable
-          ? `게시가 지연됐습니다: ${result.error} 승인 큐에 남아 다음 주기에 재시도합니다.`
+          ? `게시가 지연됐습니다: ${result.error} 게시물 목록에 남아 있으며, 스케줄러 실행 시 재시도합니다.`
           : `게시 실패: ${result.error}`,
       }
 }
 
-export async function publishNowAction(postId: number): Promise<ActionResult> {
+export async function publishNowAction(postId: number, expectedRevision: number): Promise<ActionResult> {
   if (!hasToken() && !isMockMode()) {
     return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }
   }
   const post = getPost(postId)
   if (!post) return { ok: false, message: '게시물을 찾을 수 없습니다.' }
+  if (!Number.isInteger(expectedRevision) || post.content_revision !== expectedRevision) return { ok: false, message: '글이 변경됐습니다. 새 내용을 확인하고 다시 게시하세요.' }
+  try { await verifyPostMedia(postId, { allowAvailable: true }) } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '첨부 파일을 확인하지 못했습니다.' }
+  }
 
   // publishPost 는 approved 상태에서만 잠금을 얻는다
   if (post.status !== 'approved') {
-    const approved = approvePost(postId)
+    const approved = approvePost(postId, expectedRevision)
     if (!approved.ok) return { ok: false, message: approved.error }
   }
 
-  const result = await publishPost(postId)
+  const result = await publishPost(postId, expectedRevision)
   revalidateAll()
   return result.ok
-    ? { ok: true, message: `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
+    ? { ok: true, message: result.warning ?? `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
     : { ok: false, message: result.error }
 }
 
-export async function approveAction(postId: number): Promise<ActionResult> {
-  const r = approvePost(postId)
+export async function approveAction(postId: number, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 승인하세요.' }
+  try { await verifyPostMedia(postId, { allowAvailable: true }) } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '첨부 파일을 확인하지 못했습니다.' }
+  }
+  const r = approvePost(postId, expectedRevision)
   revalidateAll()
   if (!r.ok) return { ok: false, message: r.error }
   // "다음 게시 주기" 는 스케줄러가 돌 때만 참말이다. 꺼져 있으면 승인된 글은 게시물
@@ -109,15 +121,16 @@ export async function approveAction(postId: number): Promise<ActionResult> {
   return {
     ok: true,
     message: isSchedulerRunning()
-      ? '승인했습니다. 2분 주기의 게시 잡이 예정 시각과 최소 간격을 보고 올립니다.'
+      ? '승인했습니다. 2분 주기로 예약·활동 시간·하루 상한·최소 간격을 확인해 게시합니다.'
       : '승인했습니다. 스케줄러가 꺼져 있어 자동으로는 올라가지 않습니다 — 게시물 화면에서 \'바로 게시\' 를 누르거나 ENABLE_SCHEDULER=1 로 서버를 켜세요.',
   }
 }
 
 /** 거절. 사유는 선택이고, 적으면 다음 생성 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다. */
-export async function rejectAction(postId: number, reason?: string): Promise<ActionResult> {
+export async function rejectAction(postId: number, reason: string | undefined, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
   const trimmed = reason?.trim().slice(0, 300) || null
-  const r = rejectPost(postId, trimmed)
+  const r = rejectPost(postId, trimmed, expectedRevision)
   revalidateAll()
   if (!r.ok) return { ok: false, message: r.error }
   return {
@@ -126,14 +139,16 @@ export async function rejectAction(postId: number, reason?: string): Promise<Act
   }
 }
 
-export async function deleteAction(postId: number): Promise<ActionResult> {
-  const r = deleteDraft(postId)
+export async function deleteAction(postId: number, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const r = deleteDraft(postId, expectedRevision)
   revalidateAll()
   return r.ok ? { ok: true, message: '삭제했습니다.' } : { ok: false, message: r.error }
 }
 
 const editSchema = z.object({
   id: z.coerce.number().int().positive(),
+  revision: z.number().int().nonnegative(),
   text: z.string().trim().max(TEXT_LIMIT),
   topic_tag: z.string().trim().max(50).nullable(),
   link_attachment: z.string().trim().nullable(),
@@ -145,6 +160,7 @@ export async function updatePostAction(
 ): Promise<ActionResult> {
   const parsed = editSchema.safeParse({
     id: formData.get('id'),
+    revision: formData.has('revision') ? Number(formData.get('revision')) : undefined,
     text: formData.get('text') ?? '',
     topic_tag: emptyToNull(formData.get('topic_tag')),
     link_attachment: emptyToNull(formData.get('link_attachment')),
@@ -152,10 +168,41 @@ export async function updatePostAction(
   if (!parsed.success) {
     return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
   }
-  const { id, ...patch } = parsed.data
-  const r = updateDraft(id, patch)
+  const { id, revision, ...content } = parsed.data
+  const patch: Parameters<typeof updateDraft>[1] = content
+  if (formData.has('scheduled_at')) {
+    const value = formData.get('scheduled_at')
+    if (typeof value !== 'string') return { ok: false, message: '예약 시각을 확인하세요.' }
+    if (value === '') patch.scheduled_at = null
+    else {
+      const timestamp = Date.parse(`${value}+09:00`)
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) || !Number.isFinite(timestamp) || timestamp <= Date.now() ||
+          new Date(timestamp + 9 * 60 * 60 * 1000).toISOString().slice(0, 16) !== value) {
+        return { ok: false, message: '예약 시각은 올바른 미래 시각(KST)으로 입력하세요.' }
+      }
+      patch.scheduled_at = new Date(timestamp).toISOString()
+    }
+  }
+  const r = updateDraft(id, patch, revision)
   revalidateAll()
-  return r.ok ? { ok: true, message: '수정했습니다.' } : { ok: false, message: r.error }
+  return r.ok ? { ok: true, postId: id, message: '수정했습니다. 새 내용을 확인하고 다시 승인하세요.' } : { ok: false, message: r.error }
+}
+
+export async function withdrawApprovalAction(postId: number, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0 || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) return { ok: false, message: '게시물과 버전을 확인하세요.' }
+  const result = withdrawApproval(postId, expectedRevision)
+  revalidateAll()
+  return result.ok ? { ok: true, postId, message: '승인을 철회했습니다. 승인 큐에서 다시 확인하세요.' } : { ok: false, message: result.error }
+}
+
+export async function recoverPublicationAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  const postId = Number(formData.get('id'))
+  const revision = formData.has('revision') ? Number(formData.get('revision')) : NaN
+  const identifier = formData.get('identifier')
+  if (typeof identifier !== 'string') return { ok: false, message: '실제 게시물의 URL 또는 숫자 미디어 ID를 입력하세요.' }
+  const result = await recoverPublication(postId, revision, identifier, formData.get('confirmed') === 'on')
+  revalidateAll()
+  return result.ok ? { ok: true, postId, message: '확인한 게시 기록을 연결했습니다. 새로 게시하지 않았습니다.' } : { ok: false, message: result.error }
 }
 
 const threadSchema = z.object({
@@ -180,7 +227,7 @@ export async function createThreadAction(
 
   logInfo('composer', `이어쓰기 초안 생성 #${created.id}`, { parent: parsed.data.parent_post_id })
   revalidateAll()
-  return { ok: true, message: `이어쓰기 초안을 만들었습니다. (#${created.id})` }
+  return { ok: true, postId: created.id, message: `이어쓰기 초안을 만들었습니다. (#${created.id})` }
 }
 
 function emptyToNull(v: FormDataEntryValue | null): string | null {

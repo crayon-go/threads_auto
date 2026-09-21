@@ -53,6 +53,14 @@ export type Settings = {
   threads_username: string
   token_expires_at: string
   token_obtained_at: string
+  /** 토큰 저장·삭제 의도가 바뀌면 증가한다. 오래된 비동기 결과의 저장을 막는다. */
+  token_revision: number
+  /** 실제 자격 증명 교체·재검증 세대. 실패한 저장 의도와 별도로 유지한다. */
+  token_credential_revision: number
+  /** 갱신 API는 성공했지만 후속 검증이 끝나지 않은 비활성 후보 (비밀값). */
+  token_refresh_candidate: string
+  /** 현재 자격 증명에 대한 API 중단 상태 (JSON). */
+  api_pause_state: string
   /**
    * Meta 가 `API access blocked.` 를 돌려주기 시작한 시각 (ISO UTC). 정상 응답을 한 번
    * 받으면 다시 비워진다.
@@ -75,7 +83,7 @@ export type Settings = {
  * - `media_signing_secret`: 미디어 서빙 URL 의 HMAC 키. 유출되면 임의 경로에 유효한
  *   서명을 만들어 로컬 파일을 읽을 수 있다
  */
-export const SECRET_SETTING_KEYS = ['threads_access_token', 'media_signing_secret'] as const
+export const SECRET_SETTING_KEYS = ['threads_access_token', 'media_signing_secret', 'token_refresh_candidate'] as const
 
 /** 시크릿을 제외한 설정. 클라이언트 컴포넌트 props 로 쓸 수 있는 유일한 형태다. */
 export type PublicSettings = Omit<Settings, (typeof SECRET_SETTING_KEYS)[number]>
@@ -108,5 +116,9 @@ export const DEFAULT_SETTINGS: Settings = {
   threads_username: '',
   token_expires_at: '',
   token_obtained_at: '',
+  token_revision: 0,
+  token_credential_revision: 0,
+  token_refresh_candidate: '',
+  api_pause_state: '',
   api_blocked_at: '', // 비어 있으면 차단이 관측되지 않은 상태
 }

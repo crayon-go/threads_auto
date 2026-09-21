@@ -27,7 +27,10 @@ export function CollectButton({ canCallApi }: { canCallApi: boolean }) {
             ? '계정과 최근 게시물의 지표를 지금 수집합니다'
             : '토큰을 먼저 등록하세요'
         }
-        onClick={() => start(async () => setResult(await collectNow()))}
+        onClick={() => start(async () => {
+          try { setResult(await collectNow()) }
+          catch { setResult({ ok: false, message: '수집 결과를 확인하지 못했습니다. 마지막 수집 시각과 활동 로그를 확인하고 바로 반복 호출하지 마세요.' }) }
+        })}
       >
         지금 수집
       </Button>

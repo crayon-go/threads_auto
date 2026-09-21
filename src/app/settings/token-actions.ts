@@ -1,6 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { isMockMode } from '@/lib/env'
 import {
   clearToken,
   refreshProfileInfo,
@@ -50,6 +51,7 @@ export async function refreshProfileAction(): Promise<ActionResult> {
 }
 
 export async function clearTokenAction(): Promise<ActionResult> {
+  if (isMockMode()) return { ok: false, message: '모의 모드에서는 실제 토큰 설정을 변경하지 않습니다. 토큰은 삭제되지 않았습니다.' }
   clearToken()
   revalidateAll()
   return { ok: true, message: '토큰을 삭제했습니다.' }

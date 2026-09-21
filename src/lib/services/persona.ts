@@ -71,9 +71,9 @@ export function personaPrompt(p: Persona): string {
     `이름: ${p.name}`,
     p.age ? `나이: ${p.age}세` : null,
     p.job ? `직업: ${p.job}` : null,
-    entry('관심사', p.interests),
+    entry('관심사 (소재 후보이며 실제 사건 기록은 아님)', p.interests),
     entry('배경', p.bio),
-    entry('말투', p.tone),
+    entry('말투 (예시 문장은 실제 경험으로 간주하지 않음)', p.tone),
   ].filter(Boolean)
   let out = lines.join('\n')
   if (p.system_prompt_extra) out += `\n\n추가 지침:\n${p.system_prompt_extra}`

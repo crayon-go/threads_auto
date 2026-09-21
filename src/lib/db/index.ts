@@ -2,6 +2,11 @@ import Database from 'better-sqlite3'
 import { mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { DEFAULT_SETTINGS } from '@/lib/default-settings'
+import { addPostSafetyColumns } from '@/lib/db/post-safety-migration'
+import { addPublicationPolicyColumns } from '@/lib/db/publication-policy-migration'
+import { addMediaIdentity } from '@/lib/db/media-identity-migration'
+import { addStudioWorkflow } from '@/lib/db/studio-workflow-migration'
+import { addRequestReceipts } from '@/lib/db/request-receipts-migration'
 
 const DB_PATH = path.join(process.cwd(), 'data', 'app.db')
 const SCHEMA_PATH = path.join(process.cwd(), 'src', 'lib', 'db', 'schema.sql')
@@ -196,6 +201,16 @@ const migrations: Migration[] = [
                OR text LIKE '%회사%' OR text LIKE '%사무실%' OR text LIKE '%옆팀%')`,
     ).run()
   },
+  // 12) 생성 작업 소유권과 게시 결과 불명 상태. 기존 글의 내용·승인 상태는 유지한다.
+  addPostSafetyColumns,
+  // 13) 기존 승인 시각을 추정하지 않고, 다음 명시적 확인부터 기록한다.
+  addPublicationPolicyColumns,
+  // 14) 자산과 불변 변형본 식별. 예전 파일명만으로 변형본을 추정하지 않는다.
+  addMediaIdentity,
+  // 15) 업로드·생성 요청 중복 방지와 Studio 실행 소유권. 기존 작업은 재실행하지 않는다.
+  addStudioWorkflow,
+  // 16) 삭제해도 요청 이력은 보존하며, 업로드 원문과 변경 가능한 자산 해시를 분리한다.
+  addRequestReceipts,
 ]
 
 function applySchema(db: Database.Database) {
@@ -258,7 +273,12 @@ declare global {
 }
 
 export function getDb(): Database.Database {
-  if (globalThis.__threadsAutoDb) return globalThis.__threadsAutoDb
+  if (globalThis.__threadsAutoDb) {
+    // HMR preserves the connection, but newly added queries still need the latest schema.
+    const db = globalThis.__threadsAutoDb
+    if ((db.pragma('user_version', { simple: true }) as number) < migrations.length) applySchema(db)
+    return db
+  }
 
   mkdirSync(path.dirname(DB_PATH), { recursive: true })
   const db = new Database(DB_PATH)

@@ -15,6 +15,7 @@ import cron, { type ScheduledTask } from 'node-cron'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { TZ } from '@/lib/time'
 import { JOBS, planToday, recoverStuckPublishing, type JobDef } from './jobs'
+import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 
 declare global {
   var __threadsAutoSchedulerStarted: boolean | undefined
@@ -108,17 +109,16 @@ export function startScheduler(): void {
  * 이미 계획한 날에는 아무 일도 하지 않는다.
  *
  * 나머지 잡(생성·게시·스캔)은 2~10분 안에 첫 틱이 돌아오므로 굳이 당기지 않는다.
- * 단 `publishing` 에 갇힌 글은 사람이 볼 수 있게 즉시 정리한다.
+ * 게시 결과 불명과 30분 넘게 중단된 생성은 로컬 상태만 복구한다. 실제 게시를 당기지 않는다.
  */
 async function catchUp(): Promise<void> {
-  try {
-    recoverStuckPublishing()
-    await planToday()
-  } catch (err) {
-    logError(
-      'scheduler',
-      `부팅 직후 따라잡기 실패: ${err instanceof Error ? err.message : String(err)}`,
-    )
+  // One recovery failure must not silently skip the other local recovery steps.
+  for (const run of [recoverStuckPublishing, recoverStuckGeneration, planToday]) {
+    try {
+      await run()
+    } catch (err) {
+      logError('scheduler', `부팅 직후 ${run.name} 실패: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 }
 

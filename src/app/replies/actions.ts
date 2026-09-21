@@ -14,11 +14,12 @@ import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
 import { hasToken } from '@/lib/settings'
 
-export type ActionResult = { ok: boolean; message: string }
+export type ActionResult = { ok: boolean; message: string; postId?: number }
 
 function revalidateAll() {
   revalidatePath('/replies')
   revalidatePath('/queue')
+  revalidatePath('/posts')
   revalidatePath('/')
 }
 
@@ -57,22 +58,41 @@ export async function checkNow(): Promise<ActionResult> {
   }
 }
 
-/** 답글 하나에 되질문형 초안을 만든다 (30~60초). */
+/** 대화에 필요한 답글을 만들거나 응답을 생략한다. */
 export async function draftNow(replyId: number): Promise<ActionResult> {
   if (!isClaudeConfigured()) {
     return { ok: false, message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
   }
   const { draftReplyFor } = await import('@/lib/services/reply-monitor')
-  const r = await draftReplyFor(replyId)
+  const r = await draftReplyFor(replyId, { forceStatus: 'pending' })
   revalidateAll()
 
-  if (!r.ok) return { ok: false, message: r.error }
+  if (!r.ok) return { ok: Boolean(r.skipped), message: r.skipped ? `답글을 생략했습니다: ${r.error}` : r.error }
+  if (r.reviewReason) return { ok: true, postId: r.postId, message: `확인이 필요해 승인 대기로 남겼습니다: ${r.reviewReason} (#${r.postId})` }
   return {
     ok: true,
+    postId: r.postId,
     message: r.mocked
       ? `목업 초안을 만들었습니다 (#${r.postId}). 그대로 보내지 말고 고쳐 주세요.`
       : `답글 초안을 만들었습니다. 승인 큐에서 확인하세요. (#${r.postId})`,
   }
+}
+
+export async function writeReplyAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
+  const replyId = Number(formData.get('reply_id'))
+  const text = formData.get('text')
+  const original = formData.get('reply_text')
+  const draftId = formData.get('draft_id') === '' ? null : Number(formData.get('draft_id'))
+  const revision = formData.get('revision') === '' ? null : Number(formData.get('revision'))
+  if (!Number.isSafeInteger(replyId) || replyId <= 0 || typeof text !== 'string' || typeof original !== 'string' ||
+      !formData.has('draft_id') || !formData.has('revision') ||
+      (draftId !== null && (!Number.isSafeInteger(draftId) || draftId <= 0)) ||
+      (revision !== null && (!Number.isSafeInteger(revision) || revision < 0)) ||
+      ((draftId === null) !== (revision === null))) return { ok: false, message: '댓글과 초안 버전을 다시 확인하세요.' }
+  const { saveManualReply } = await import('@/lib/services/reply-monitor')
+  const result = saveManualReply(replyId, text, { draftId, revision, text: original })
+  revalidateAll()
+  return result.ok ? { ok: true, postId: result.id, message: '직접 쓴 답글을 승인 대기로 저장했습니다. 아직 전송하지 않았습니다.' } : { ok: false, message: result.error }
 }
 
 /** 숨기기/해제 — 사람이 눌러야만 실행된다 (자동 숨김은 어디에도 없다). */
@@ -82,7 +102,7 @@ export async function toggleHide(replyId: number, hide: boolean): Promise<Action
   }
   const { hideReply } = await import('@/lib/services/reply-monitor')
   const r = await hideReply(replyId, hide)
-  revalidatePath('/replies')
+  revalidateAll()
   return r
 }
 
