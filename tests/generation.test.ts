@@ -39,7 +39,9 @@ vi.mock('../src/lib/media/file-hash', () => ({ fileDigest: async (path: string) 
 vi.mock('../src/lib/media/paths', () => ({ isInsideMedia: (path: string) => path.startsWith('/synthetic/') }))
 vi.mock('../src/lib/media/image-prep', () => ({
   checkImage: () => null,
-  readImageInfo: async () => ({ width: 1080, height: 1080, format: 'jpeg', bytes: 100 }),
+  readImageInfoWithDigest: async () => ({
+    info: { width: 1080, height: 1080, format: 'jpeg', bytes: 100 }, sha256: 'b'.repeat(64),
+  }),
 }))
 vi.mock('node:fs/promises', () => ({ default: {
   realpath: async (path: string) => {

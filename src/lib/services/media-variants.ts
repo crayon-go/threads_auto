@@ -4,7 +4,7 @@ import path from 'node:path'
 import { ContentFilterError, editImage, isAbortError, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
-import { checkImage, prepareForImageEdit, prepareImage, readImageInfo } from '@/lib/media/image-prep'
+import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
 import { GENERATED_DIR, isInsideMedia } from '@/lib/media/paths'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
@@ -59,14 +59,14 @@ async function checkFile(filePath: string, checkCurrent: () => void, directory?:
   if (!stat.isFile()) throw new Error('미디어 파일을 확인할 수 없습니다.')
 }
 
-async function verifyImage(filePath: string): Promise<'jpg' | 'png'> {
-  const info = await readImageInfo(filePath)
+async function verifyImage(filePath: string): Promise<{ ext: 'jpg' | 'png'; sha256: string }> {
+  const { info, sha256 } = await readImageInfoWithDigest(filePath)
   const violation = checkImage(info)
   if (violation || info.width > IMAGE_MAX_WIDTH || info.bytes > IMAGE_MAX_BYTES ||
       !['jpeg', 'png'].includes(info.format)) {
     throw new Error(violation ?? '변형 사진이 이미지 규격에 맞지 않습니다.')
   }
-  return info.format === 'jpeg' ? 'jpg' : 'png'
+  return { ext: info.format === 'jpeg' ? 'jpg' : 'png', sha256 }
 }
 
 /** Only the exact asset path and its registered, verified active variant are cache evidence. */
@@ -98,8 +98,9 @@ async function verifiedVariationPath(assetPath: string, checkOperation?: () => v
     checkCurrent()
     if (await fileDigest(variant.path) !== variant.sha256) return null
     checkCurrent()
-    const ext = await verifyImage(variant.path)
+    const { ext, sha256 } = await verifyImage(variant.path)
     checkCurrent()
+    if (sha256 !== variant.sha256) return null
     if (!(ext === 'jpg' ? ['.jpg', '.jpeg'] : ['.png']).includes(path.extname(variant.path).toLowerCase())) return null
     if (await fileDigest(variant.path) !== variant.sha256) return null
     checkCurrent()
@@ -201,9 +202,7 @@ export async function ensureVariation(
       assertCurrent()
       await checkFile(fitted.path, assertCurrent, staging)
       assertCurrent()
-      const ext = await verifyImage(fitted.path)
-      assertCurrent()
-      const hash = await fileDigest(fitted.path)
+      const { ext, sha256: hash } = await verifyImage(fitted.path)
       assertCurrent()
       const finalPath = path.join(GENERATED_DIR, `asset-${snapshot.id}-${sourceHash}-${hash}-${randomUUID()}.${ext}`)
       await fs.rename(fitted.path, finalPath)

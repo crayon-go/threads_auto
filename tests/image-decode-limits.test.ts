@@ -8,6 +8,7 @@ import {
   prepareForImageEdit,
   prepareImage,
   readImageInfo,
+  readImageInfoWithDigest,
 } from '../src/lib/media/image-prep'
 
 const mocks = vi.hoisted(() => ({
@@ -43,6 +44,33 @@ beforeEach(() => {
 })
 
 describe('image decode resource bounds', () => {
+  it('keeps digest inspection in the shared path-only queue through full decoding', async () => {
+    expect(readImageInfoWithDigest).toBeTypeOf('function')
+    const decode = deferred()
+    mocks.stats.mockReturnValueOnce(decode.promise).mockReturnValueOnce(decode.promise)
+    const calls = [
+      readImageInfoWithDigest('/synthetic/digest.jpg'),
+      readImageInfo('/synthetic/plain.jpg'),
+      readImageInfoWithDigest('/synthetic/queued.jpg'),
+    ]
+    const outcomes = Promise.allSettled(calls)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.readFile.mock.calls).toEqual([['/synthetic/digest.jpg'], ['/synthetic/plain.jpg']])
+      expect(mocks.stats).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(IMAGE_ADMISSION_WAIT_MS)
+      await expect(calls[2]).rejects.toMatchObject({ code: 'IMAGE_PREP_BUSY' })
+      expect(mocks.readFile).toHaveBeenCalledTimes(2)
+    } finally {
+      decode.resolve()
+      await outcomes
+    }
+    expect(await calls[0]).toMatchObject({ info: { width: 640 }, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(await calls[1]).toEqual({ width: 640, height: 480, format: 'jpeg', bytes: 9 })
+    await expect(readImageInfoWithDigest('/synthetic/retry.jpg')).resolves.toMatchObject({ info: { width: 640 } })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('documents a 50 MP budget, two active slots and eight waiters with a 30-second deadline', () => {
     expect(IMAGE_MAX_DECODE_PIXELS).toBe(50_000_000)
     expect(IMAGE_MAX_CONCURRENT_OPERATIONS).toBe(2)

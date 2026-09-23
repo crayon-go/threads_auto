@@ -31,7 +31,7 @@ vi.mock('@/lib/media/paths', () => ({
 }))
 vi.mock('@/lib/media/spec', () => ({ IMAGE_MAX_WIDTH: 1440, IMAGE_MAX_BYTES: 8 * 1024 * 1024 }))
 vi.mock('@/lib/media/image-prep', () => ({
-  prepareImage: state.prepare, prepareForImageEdit: state.prepareEdit, readImageInfo: state.info,
+  prepareImage: state.prepare, prepareForImageEdit: state.prepareEdit, readImageInfoWithDigest: state.info,
   checkImage: (info: { width: number }) => info.width < 320 ? '이미지 폭이 너무 작습니다.' : null,
 }))
 vi.mock('node:fs/promises', () => ({ default: {
@@ -112,7 +112,8 @@ beforeEach(() => {
   state.info.mockReset().mockImplementation(async (file: string) => {
     const bytes = state.files.get(file)
     if (!bytes || !/^(jpeg|png):/.test(bytes.toString())) throw new Error('Synthetic decode failure')
-    return { width: 640, height: 480, format: bytes.toString().split(':')[0], bytes: bytes.length }
+    return { info: { width: 640, height: 480, format: bytes.toString().split(':')[0], bytes: bytes.length },
+      sha256: digest(bytes) }
   })
   state.prepare.mockReset().mockImplementation(async (file: string) => ({ path: file, created: false }))
   state.prepareEdit.mockReset().mockImplementation(async (file: string) => ({ path: file, created: false }))
@@ -207,6 +208,31 @@ describe('registered immutable media variants', () => {
     expect(getAsset()).toEqual(before)
     expect(variants()).toHaveLength(1)
     expect(state.files.has(old)).toBe(true)
+  })
+
+  it('rejects a cache when matching pre/post hashes surround decoding different bytes', async () => {
+    const file = await create()
+    const valid = state.files.get(file)!
+    const corrupt = Buffer.from('corrupt cached bytes')
+    state.files.set(file, corrupt)
+    state.db.prepare('UPDATE media_variants SET sha256=?').run(digest(corrupt))
+    const before = getAsset()
+    const history = variants()
+    const decode = state.info.getMockImplementation()!
+    state.info.mockImplementationOnce(async (p: string) => {
+      state.files.set(p, valid)
+      const info = await decode(p)
+      state.files.set(p, corrupt)
+      return info
+    })
+    expect(await state.digest(file)).toBe(digest(corrupt))
+    const cached = await variationPath(source)
+    expect(state.info).toHaveBeenLastCalledWith(file)
+    expect(await state.digest(file)).toBe(digest(corrupt))
+    expect(getAsset()).toEqual(before)
+    expect(variants()).toEqual(history)
+    expect(state.files.get(file)).toEqual(corrupt)
+    expect(cached).toBeNull()
   })
 
   it('rechecks the active pointer after asynchronous cache verification', async () => {
@@ -379,6 +405,22 @@ describe('registered immutable media variants', () => {
     expect([...state.files.keys()]).toEqual([source])
   })
 
+  it.each(['corrupt', 'jpeg:replacement'])('rejects decoded PNG swapped to %s before the registration digest', async (replacement) => {
+    const decode = state.info.getMockImplementation()!
+    state.info.mockImplementationOnce(async (file: string) => {
+      const info = await decode(file)
+      expect(info.info.format).toBe('png')
+      state.files.set(file, Buffer.from(replacement))
+      return info
+    })
+    const result = await ensureVariation(getAsset())
+    expect({ status: result.status, rows: variants(), active: getAsset().active_variant_id,
+      files: [...state.files.keys()], dirs: [...state.dirs] }).toEqual({
+      status: 'failed', rows: [], active: null, files: [source], dirs: [],
+    })
+    expect(getAsset().variation_token).toBeNull()
+  })
+
   it('rolls back the registry and cleans the new output if activation fails', async () => {
     const old = await create()
     state.db.exec(`CREATE TRIGGER reject_activation BEFORE UPDATE OF active_variant_id ON media_assets
@@ -390,10 +432,11 @@ describe('registered immutable media variants', () => {
   })
 
   it.each(['corrupt', 'oversized', 'too-wide', 'too-narrow', 'escape', 'fit-failed'])('never registers %s output', async (failure) => {
+    const sha256 = digest(Buffer.from('png:result'))
     if (failure === 'corrupt') state.info.mockRejectedValueOnce(new Error('Corrupt output'))
-    if (failure === 'oversized') state.info.mockResolvedValueOnce({ width: 640, height: 480, format: 'png', bytes: 9 * 1024 * 1024 })
-    if (failure === 'too-wide') state.info.mockResolvedValueOnce({ width: 1500, height: 480, format: 'png', bytes: 100 })
-    if (failure === 'too-narrow') state.info.mockResolvedValueOnce({ width: 200, height: 480, format: 'png', bytes: 100 })
+    if (failure === 'oversized') state.info.mockResolvedValueOnce({ info: { width: 640, height: 480, format: 'png', bytes: 9 * 1024 * 1024 }, sha256 })
+    if (failure === 'too-wide') state.info.mockResolvedValueOnce({ info: { width: 1500, height: 480, format: 'png', bytes: 100 }, sha256 })
+    if (failure === 'too-narrow') state.info.mockResolvedValueOnce({ info: { width: 200, height: 480, format: 'png', bytes: 100 }, sha256 })
     if (failure === 'escape') state.edit.mockResolvedValueOnce({ path: source })
     if (failure === 'fit-failed') state.prepare.mockRejectedValueOnce(new Error('Cannot fit'))
     expect((await ensureVariation(getAsset())).status).toBe('failed')
@@ -670,7 +713,7 @@ describe('whole-operation deadline and late IO fencing', () => {
     await vi.advanceTimersByTimeAsync(DEADLINE_MS)
     expect(await operation).toEqual({ status: 'cancelled' })
     const calls = state.digest.mock.calls.length
-    gate.resolve({ width: 640, height: 480, bytes: 100, format: 'png' })
+    gate.resolve({ info: { width: 640, height: 480, bytes: 100, format: 'png' }, sha256: 'expired' })
     await flush()
     expect(state.digest).toHaveBeenCalledTimes(calls)
     expect(state.edit).toHaveBeenCalledOnce()

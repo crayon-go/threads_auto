@@ -1,5 +1,13 @@
 # Stage 12 Preparation Checks
 
+## Redirect and Image Identity Follow-Up
+
+The bounded Azure redirect and decoded-buffer identity pass passes **1,950 tests in
+56 files**, full lint and typecheck. It covers rejected redirect policy, registration
+and cache/snapshot file swaps, exact decoded-buffer digests and shared admission.
+No real provider or media operation is part of these tests. See the follow-up in
+[Image and Studio Safety](../docs/MEDIA_STUDIO_SAFETY.md#redirect-and-image-identity-follow-up).
+
 ## Token and Metrics Follow-Up
 
 Token/profile joining and cycle-wide insights contexts pass **1,940 tests in 56 files**,

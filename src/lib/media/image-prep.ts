@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import {
   IMAGE_MAX_ASPECT,
@@ -103,7 +103,16 @@ async function inspectImage(bytes: Buffer, forPreparation = false): Promise<{ in
 }
 
 export async function readImageInfo(filePath: string): Promise<ImageInfo> {
-  return withImageSlot(async () => (await inspectImage(await fs.readFile(filePath))).info)
+  return (await readImageInfoWithDigest(filePath)).info
+}
+
+/** Bind identity to the exact decoded buffer, without reading queued paths before admission. */
+export async function readImageInfoWithDigest(filePath: string): Promise<{ info: ImageInfo; sha256: string }> {
+  return withImageSlot(async () => {
+    const bytes = await fs.readFile(filePath)
+    const { info } = await inspectImage(bytes)
+    return { info, sha256: createHash('sha256').update(bytes).digest('hex') }
+  })
 }
 
 /**

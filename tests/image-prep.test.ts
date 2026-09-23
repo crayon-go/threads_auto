@@ -1,7 +1,8 @@
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkImage, prepareForImageEdit, prepareImage, readImageInfo } from '../src/lib/media/image-prep'
+import { checkImage, prepareForImageEdit, prepareImage, readImageInfo, readImageInfoWithDigest } from '../src/lib/media/image-prep'
 
 const disk = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
@@ -32,6 +33,24 @@ async function image(width: number, height: number, format: 'png' | 'jpeg' = 'jp
 }
 
 describe('image preparation with synthetic buffers and a mocked filesystem', () => {
+  it.each(['jpeg', 'png'] as const)('binds the digest to the decoded %s buffer, not a later path read', async (format) => {
+    const file = `/synthetic/digest.${format}`
+    const bytes = await image(640, 480, format)
+    disk.files.set(file, bytes)
+    disk.readFile.mockImplementationOnce(async (p: string) => {
+      const captured = Buffer.from(disk.files.get(p)!)
+      disk.files.set(p, Buffer.from('corrupt replacement'))
+      return captured
+    })
+    expect(await readImageInfoWithDigest(file)).toEqual({
+      info: { width: 640, height: 480, format, bytes: bytes.length },
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    })
+    expect(disk.readFile).toHaveBeenCalledExactlyOnceWith(file)
+    expect(disk.files.get(file)).toEqual(Buffer.from('corrupt replacement'))
+    expect(disk.writeFile).not.toHaveBeenCalled()
+  })
+
   it.each(['jpeg', 'png'] as const)('preserves a valid %s original without writing', async (format) => {
     const file = `/synthetic/original.${format === 'jpeg' ? 'jpg' : 'png'}`
     const bytes = await image(640, 480, format)
@@ -72,6 +91,7 @@ describe('image preparation with synthetic buffers and a mocked filesystem', () 
     expect((await sharp(corrupt).metadata()).width).toBe(640)
     disk.files.set('/synthetic/truncated.jpg', corrupt)
     await expect(readImageInfo('/synthetic/truncated.jpg')).rejects.toThrow()
+    await expect(readImageInfoWithDigest('/synthetic/truncated.jpg')).rejects.toThrow()
     await expect(prepareImage('/synthetic/truncated.jpg', '/synthetic/output')).rejects.toThrow()
     expect(disk.writeFile).not.toHaveBeenCalled()
   })

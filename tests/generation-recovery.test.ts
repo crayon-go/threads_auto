@@ -64,7 +64,9 @@ vi.mock('../src/lib/media/paths', () => ({ isInsideMedia: (path: string) => path
 vi.mock('@/lib/media/image-prep', () => ({}))
 vi.mock('../src/lib/media/image-prep', () => ({
   checkImage: () => null,
-  readImageInfo: async () => ({ width: 1080, height: 1080, format: 'jpeg', bytes: 100 }),
+  readImageInfoWithDigest: async () => ({
+    info: { width: 1080, height: 1080, format: 'jpeg', bytes: 100 }, sha256: 'b'.repeat(64),
+  }),
 }))
 vi.mock('@/lib/media/spec', () => ({}))
 vi.mock('@/lib/services/media-screener', () => ({

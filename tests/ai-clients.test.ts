@@ -305,6 +305,19 @@ describe('Claude request bounds', () => {
 })
 
 describe('Azure request bounds and paid edit retries', () => {
+  it.each(['edit', 'list'])('disables redirect following for %s without retrying fetch rejection', async (operation) => {
+    fake.fetch.mockRejectedValue(new TypeError('fetch failed'))
+    const result = operation === 'edit' ? azure.editImage(edit) : azure.listImageModels()
+    await expect(result).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN', retryable: false })
+    expect(fake.fetch).toHaveBeenCalledTimes(1)
+    expect(fake.fetch.mock.calls[0][1]).toMatchObject({
+      redirect: 'error', headers: { 'api-key': 'synthetic-azure-secret' },
+    })
+    expect(fake.mkdir).not.toHaveBeenCalled()
+    expect(fake.writeFile).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it.each([
     ['readFile', 'cancel'], ['mkdir', 'cancel'], ['writeFile', 'cancel'],
     ['readFile', 'timeout'], ['mkdir', 'timeout'], ['writeFile', 'timeout'],

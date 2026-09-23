@@ -172,7 +172,8 @@ async function request(url: string, init: RequestInit, timeoutMs: number, apiKey
       }),
       (async () => {
         if (controller.signal.aborted) throw new DOMException('Request cancelled', 'AbortError')
-        const res = await fetch(url, { ...init, signal: controller.signal })
+        // Never forward API keys or source images to a redirect target.
+        const res = await fetch(url, { ...init, redirect: 'error', signal: controller.signal })
         // The deadline includes body consumption, even if fetch already returned headers.
         return { res, raw: await res.text() }
       })(),

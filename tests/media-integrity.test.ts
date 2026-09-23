@@ -9,7 +9,7 @@ import { db } from './setup'
 
 const files = vi.hoisted(() => ({
   bytes: new Map<string, Buffer>(), links: new Map<string, string>(), sizes: new Map<string, number>(),
-  onRead: vi.fn(), onDecode: vi.fn(),
+  onRead: vi.fn(), onDecode: vi.fn(), beforeDecodeRead: vi.fn(),
 }))
 vi.mock('node:fs', async (original) => ({
   ...await original<typeof import('node:fs')>(),
@@ -22,6 +22,7 @@ vi.mock('node:fs', async (original) => ({
 }))
 vi.mock('node:fs/promises', () => ({ default: {
   readFile: async (p: string) => {
+    files.beforeDecodeRead(p)
     const bytes = files.bytes.get(p)
     if (!bytes) throw new Error('Synthetic missing file')
     return bytes
@@ -44,8 +45,8 @@ vi.mock('sharp', async (original) => {
 })
 vi.mock('../src/lib/media/image-prep', async (original) => {
   const prep = await original<typeof import('../src/lib/media/image-prep')>()
-  return { ...prep, readImageInfo: async (p: string) => {
-    const info = await prep.readImageInfo(p)
+  return { ...prep, readImageInfoWithDigest: async (p: string) => {
+    const info = await prep.readImageInfoWithDigest(p)
     files.onDecode(p)
     return info
   } }
@@ -64,6 +65,7 @@ beforeEach(async () => {
   files.sizes.clear()
   files.onRead.mockReset()
   files.onDecode.mockReset()
+  files.beforeDecodeRead.mockReset()
   image = await sharp({ create: { width: 640, height: 480, channels: 3, background: 'red' } }).jpeg().toBuffer()
   files.bytes.set(source, Buffer.from('original source bytes'))
   files.bytes.set(final, image)
@@ -153,6 +155,30 @@ describe('streamed media identity', () => {
         : 'UPDATE media_assets SET used_by_post_id=NULL')
     })
     await expect(verifyMediaSnapshot(snapshot, 1, true)).rejects.toBeInstanceOf(MediaIntegrityError)
+  })
+
+  it.each(['capture', 'snapshot'] as const)('rejects %s when matching pre/post hashes surround decoding different bytes', async (operation) => {
+    const snapshot = await bind()
+    const corrupt = Buffer.from('corrupt registered bytes')
+    const corruptHash = hash(corrupt)
+    files.bytes.set(final, corrupt)
+    db.prepare('UPDATE media_variants SET sha256=?').run(corruptHash)
+    const before = db.prepare('SELECT * FROM posts').all()
+    files.beforeDecodeRead.mockClear()
+    files.beforeDecodeRead.mockImplementationOnce((p: string) => {
+      expect(p).toBe(final)
+      files.bytes.set(p, image)
+    })
+    files.onDecode.mockImplementationOnce((p: string) => { files.bytes.set(p, corrupt) })
+    expect(await fileDigest(final)).toBe(corruptHash)
+    const result = await Promise.allSettled([operation === 'capture'
+      ? captureAssetSnapshot(1)
+      : verifyMediaSnapshot({ ...snapshot, mediaHash: corruptHash }, 1, true)])
+    expect(files.beforeDecodeRead).toHaveBeenCalledOnce()
+    expect(files.onDecode).toHaveBeenLastCalledWith(final)
+    expect(await fileDigest(final)).toBe(corruptHash)
+    expect(db.prepare('SELECT * FROM posts').all()).toEqual(before)
+    expect(result).toEqual([{ status: 'rejected', reason: expect.any(MediaIntegrityError) }])
   })
 
   it.each([

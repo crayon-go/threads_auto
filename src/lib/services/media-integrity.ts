@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '../media/file-hash'
-import { checkImage, readImageInfo } from '../media/image-prep'
+import { checkImage, readImageInfoWithDigest } from '../media/image-prep'
 import { isInsideMedia } from '../media/paths'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH, VIDEO_MAX_BYTES, detectKind } from '../media/spec'
 import { mediaBindingError } from './media-bindings'
@@ -83,7 +83,10 @@ export async function verifyMediaSnapshot(snapshot: MediaSnapshot, postId?: numb
       if (stat.size <= 0 || stat.size > IMAGE_MAX_BYTES) {
         throw new MediaIntegrityError('최종 사진은 비어 있지 않은 8MB 이하 파일이어야 합니다.')
       }
-      const info = await readImageInfo(snapshot.mediaPath)
+      const { info, sha256 } = await readImageInfoWithDigest(snapshot.mediaPath)
+      if (sha256 !== snapshot.mediaHash) {
+        throw new MediaIntegrityError('첨부 파일 내용이 변경됐습니다. 최종 사진이나 영상을 확인하고 본문을 다시 생성해 주세요.')
+      }
       const violation = checkImage(info)
       if (violation || !['jpeg', 'png'].includes(info.format) || info.bytes <= 0 ||
           info.bytes > IMAGE_MAX_BYTES || info.width > IMAGE_MAX_WIDTH) {

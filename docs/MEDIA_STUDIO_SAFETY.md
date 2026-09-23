@@ -48,3 +48,24 @@ Deletion remains best-effort. `deleteObject` swallows/logs errors, so successful
 - Production build passed. Restarted one server on `127.0.0.1:4830` with `ENABLE_SCHEDULER=0`; startup applied schema 18.
 - All 14 original business tables matched the backup; the new hosted-object ledger was empty. DB quick and foreign-key checks passed. Studio and media pages returned HTTP 200.
 - No production photos were generated, posted or deleted, no R2 requests were made, and no token/configuration settings were changed. Only additive schema and expected boot records changed. No production restore, commit or push was performed.
+
+## Redirect and Image Identity Follow-Up
+
+On 2026-09-23, a bounded follow-up addressed two previously deferred checks:
+
+- Azure edits and deployment listing now set `redirect: 'error'`. Fetch cannot automatically forward the API key or source-image request to a redirect target, including a same-origin target. Fetch rejection keeps the existing non-retryable unknown-outcome handling; it does not trigger another paid edit.
+- Image inspection returns a SHA-256 of the exact buffer that passed full decoding. Variant registration uses that digest as its baseline, and cache/publication checks compare it with the registered identity. A separate pathname hash can no longer establish trust in bytes the decoder never checked.
+- Existing source/DB revalidation, post-rename hashing, final path checks and cleanup remain. The shared image slot covers reading, decoding and hashing; queued operations still hold only paths and perform no reads before admission.
+- Regression cases cover PNG replacement with corrupt/JPEG bytes before registration, invalid cached/snapshot bytes temporarily replaced only during decoding, real synthetic JPEG/PNG digest identity, shared admission, and Azure redirect policy plus rejection without retries/writes.
+- Full isolated suite: **1,950 tests in 56 files passed**, plus typecheck, lint and whitespace checks. Azure tests verify fetch options and simulated failures, not a live provider redirect. Image tests use synthetic buffers and in-memory filesystem/DB effects.
+- The image issue requires concurrent local filesystem mutation; normal staging paths are unique. This fix does not claim a remote exploit or lock files against changes after the last check. The tunnel-video snapshot race and durable R2 cleanup remain outside this follow-up.
+- At the local-test checkpoint, schema 19, production media/data/settings and the running server were unchanged. No provider call, generation/publication, commit or deployment was performed for this follow-up.
+
+### Deployment on 2026-09-23
+
+- Confirmed zero active persisted publication/generation/variation/Studio jobs and automatic approval OFF, then gracefully stopped the single loopback server. No listener or DB holder remained before archiving.
+- Cold backup: `~/threads_auto_backups/20260923-media-identity/project.tgz`, under the existing owner-only, unencrypted local-backup policy. SHA-256: `611db74d6f56a4760ba60b7da9ce7834b0570d71f12bb8e56a67d88a9bb89d97`.
+- Extracted files matched the stopped source; copied DB integrity and foreign-key checks passed. The archive contains this uncommitted follow-up, Git history, local environment, database and media, excluding `node_modules` and `.next`. This deployment subsection was added after archiving.
+- Production build passed. One server restarted at `http://127.0.0.1:4830` with `ENABLE_SCHEDULER=0`; settings and media returned HTTP 200 and boot/settings output confirmed scheduling remained disabled.
+- After page checks, all 16 business tables and their definitions matched the backup. Schema remained 19, live DB quick-check passed with zero foreign-key violations, and `auto_publish` remained `false`. Activity logs were excluded because boot records are expected to change.
+- No Azure/Threads/R2/Claude request, image generation/variation, publication, restore or settings change was performed during deployment verification.
