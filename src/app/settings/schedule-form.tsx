@@ -11,9 +11,16 @@ import type { PublicSettings } from '@/lib/settings'
 const HOURS = Array.from({ length: 25 }, (_, i) => i)
 
 // props 는 RSC 페이로드로 HTML 에 직렬화된다 → 시크릿이 빠진 PublicSettings 만 받는다
-export function ScheduleForm({ settings }: { settings: PublicSettings }) {
+export function ScheduleForm({ settings: initialSettings, version: initialVersion }: { settings: PublicSettings; version: string }) {
+  // Keep refreshed RSC props from pairing older inputs with a newer edit version.
+  const [settings] = useState(initialSettings)
+  const [version, setVersion] = useState(initialVersion)
   const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
-    try { return await saveSchedule(prev, data) }
+    try {
+      const result = await saveSchedule(prev, data)
+      if (result.ok && result.version) setVersion(result.version)
+      return result
+    }
     catch { return { ok: false, message: '저장 응답을 확인하지 못했습니다. 입력은 유지했습니다. 저장 상태를 확인하세요.' } }
   }, null)
 
@@ -39,8 +46,12 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
         event.preventDefault()
         // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
         const data = new FormData(event.currentTarget)
+        for (const key of ['auto_publish', 'image_variation_enabled', 'media_screen_enabled']) {
+          data.set(key, data.has(key) ? 'on' : 'off')
+        }
         startTransition(() => action(data))
       }}>
+        <input type="hidden" name="version" value={version} />
         <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
         <div className="grid gap-3 md:grid-cols-2">
           <Field
@@ -184,7 +195,7 @@ export function ScheduleForm({ settings }: { settings: PublicSettings }) {
         <CardTitle icon={Wand2}>이미지 변형</CardTitle>
         <Checkbox
           name="image_variation_enabled"
-          label="gpt-image-2로 사진 변형 만들기"
+          label="Azure OpenAI로 사진 변형 만들기"
           description="사진은 검증된 변형본만 게시합니다. 끄거나 변형에 실패해도 원본으로 대신 게시하지 않습니다."
           defaultChecked={settings.image_variation_enabled}
         />

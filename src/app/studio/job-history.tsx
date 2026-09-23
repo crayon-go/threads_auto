@@ -195,7 +195,7 @@ function JobItem({ job, snapshot, open, current, lookupFailed, onToggle, onSnaps
         <span className="font-mono text-xs text-muted-foreground">#{job.id}</span>
         {lookupFailed ? <Badge tone="warn">조회 실패 · 상태 미확인</Badge> : status === 'done' ? <Badge tone="success">완료 {snapshot?.images.length ?? job.imageCount}장</Badge> : status === 'failed' ? <Badge tone="danger">생성 실패</Badge> : <Badge tone="warn">{status === 'queued' ? '대기 중' : '생성 중'}</Badge>}
         <span className="text-xs text-muted-foreground">{job.model} · {QUALITY_LABEL[job.quality] ?? job.quality}</span>
-        {outputTokens !== null ? <span className="tnum font-mono text-xs text-muted-foreground">출력 토큰 기준 추정 ${(outputTokens * 30 / 1_000_000).toFixed(3)}</span> : null}
+        {outputTokens !== null ? <span className="tnum font-mono text-xs text-muted-foreground">출력 {outputTokens.toLocaleString()} 토큰 · 요금은 Azure 사용량에서 확인</span> : null}
         <span className="ml-auto text-xs text-muted-foreground">{job.when}</span>
       </div>
       <p className="mt-1 line-clamp-2 text-[15px]">{job.prompt}</p>

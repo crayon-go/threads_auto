@@ -119,6 +119,15 @@ it('disables token controls in mock mode and reports deletion as unchanged witho
   }
 })
 
+it('handles a failed token action without leaking details or retrying automatically', async () => {
+  mocks.refreshProfileInfo.mockRejectedValueOnce(new Error('Synthetic private error detail'))
+  render(<TokenForm {...props} />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '계정 정보 새로고침' })) })
+  expect(screen.getByText(/토큰 작업 응답을 확인하지 못했습니다/)).toBeDefined()
+  expect(screen.queryByText(/Synthetic private error detail/)).toBeNull()
+  expect(mocks.refreshProfileInfo).toHaveBeenCalledTimes(1)
+})
+
 it('shows status-specific disabled refresh guidance and names the existing account refresh control', () => {
   const day = 86_400_000
   const iso = (offset: number) => new Date(Date.now() + offset).toISOString()

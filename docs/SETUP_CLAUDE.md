@@ -17,12 +17,14 @@
 ```
 AWS_BEARER_TOKEN_BEDROCK=<Bedrock API 키>
 BEDROCK_REGION=ap-northeast-2
-CLAUDE_MODEL=global.anthropic.claude-opus-5
-CLAUDE_FAST_MODEL=global.anthropic.claude-haiku-4-5-20251001-v1:0
+CLAUDE_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<OPUS_PROFILE_ID>
+CLAUDE_FAST_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<HAIKU_PROFILE_ID>
 ```
 
-**모델 ID 에 `global.` 접두사가 붙는다** — 1st party 의 `claude-opus-5` 와 다르다.
-경로를 B 로 바꾸면 `CLAUDE_MODEL` 도 `claude-opus-5` 로 함께 바꿔야 한다.
+프로파일 ARN은 `messages.create`의 `model`에 변환 없이 전달한다. 별도 Converse API로 바꿀 필요는 없다. `global.anthropic...` 같은 AWS 관리형 교차 리전 프로파일 ID와 계정별 application inference profile ARN은 서로 다르다.
+`BEDROCK_REGION`은 호출에 사용할 리전과 맞춘다. 경로를 B로 바꾸면 `CLAUDE_MODEL`도 Anthropic 모델 ID로 바꿔야 한다.
+
+Claude Code의 `~/.zshrc`에 있는 `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`은 이 앱의 설정 이름이 아니다. 앱은 셸 파일을 source하지 않으며 기본/빠른 판단의 두 역할만 사용한다. 기본은 Opus ARN을 `CLAUDE_MODEL`, 빠른 판단은 Haiku ARN을 `CLAUDE_FAST_MODEL`에 넣는다. Sonnet/Fable을 쓰려면 해당 역할의 값을 명시적으로 바꾼다.
 
 `CLAUDE_FAST_MODEL` 은 스팸 판별·점수 매기기처럼 값싼 판단에 쓴다 (Haiku). 비워 두면
 `CLAUDE_MODEL` 을 그대로 쓴다.

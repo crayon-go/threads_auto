@@ -35,11 +35,12 @@ export async function recoverPublication(
     }
     const published = Date.parse(evidence.timestamp)
     const created = parseDbTime(before.created_at)?.getTime() ?? NaN
-    const checked = before.publish_checked_at ? (parseDbTime(before.publish_checked_at)?.getTime() ?? NaN) : created
+    // Queue inspection is not dispatch evidence, especially for quarantined legacy containers.
+    const dispatched = before.publish_dispatched_at === null ? created : (parseDbTime(before.publish_dispatched_at)?.getTime() ?? NaN)
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/.test(evidence.timestamp) ||
-        ![published, created, checked].every(Number.isFinite) || published < Math.max(created, checked) || published > Date.now() ||
+        ![published, created, dispatched].every(Number.isFinite) || published < Math.max(created, dispatched) || published > Date.now() ||
         new Date(`${evidence.timestamp.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) !== evidence.timestamp.slice(0, 10)) {
-      return { ok: false, error: '게시 시각이 이 글의 생성·게시 확인 시각과 맞지 않습니다. 실제 게시물을 다시 확인하세요.' }
+      return { ok: false, error: '게시 시각이 이 글의 생성·게시 요청 시각과 맞지 않습니다. 실제 게시물을 다시 확인하세요.' }
     }
     return db.transaction(() => {
       const current = getSettings({ strict: true })

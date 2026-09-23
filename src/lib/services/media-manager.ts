@@ -96,10 +96,16 @@ export function invalidateAssetPosts(assetId: number, message: string): void {
   for (const post of relatedAssetPosts(assetId)) invalidateMediaPost(post.id, message)
 }
 
+function isImagePrepBusy(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'IMAGE_PREP_BUSY'
+}
+
 async function imageRejectReason(filePath: string): Promise<string | null> {
   try {
     return checkImage(await readImageInfo(filePath))
   } catch (e) {
+    // Admission failure says nothing about the file and must never become a persisted rejection.
+    if (isImagePrepBusy(e)) throw e
     return e instanceof Error ? e.message : '이미지를 읽을 수 없습니다.'
   }
 }
@@ -134,7 +140,14 @@ export async function scanInbox(): Promise<ScanResult> {
       if (!stat?.isFile()) continue
       const hash = await fileDigest(abs).catch(() => null)
       if (!hash) continue
-      const reason = validateSize(kind, stat.size) ?? (kind === 'image' ? await imageRejectReason(abs) : null)
+      let reason: string | null
+      try {
+        reason = validateSize(kind, stat.size) ?? (kind === 'image' ? await imageRejectReason(abs) : null)
+      } catch (error) {
+        if (!isImagePrepBusy(error)) throw error
+        result.skipped.push(name)
+        continue
+      }
       if (await fileDigest(abs).catch(() => null) !== hash) continue
       const inserted = db.prepare(`INSERT INTO media_assets
         (filename, path, kind, bytes, status, note, subject, source_sha256, created_at)
@@ -229,8 +242,14 @@ export async function recheck(assetId: number): Promise<{ ok: boolean; message: 
   const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow
   const stat = await fs.stat(asset.path).catch(() => null)
   const hash = stat ? await fileDigest(asset.path).catch(() => null) : null
-  const reason = !stat || !hash ? '파일이 없습니다.' : validateSize(asset.kind, stat.size)
-    ?? (asset.kind === 'image' ? await imageRejectReason(asset.path) : null)
+  let reason: string | null
+  try {
+    reason = !stat || !hash ? '파일이 없습니다.' : validateSize(asset.kind, stat.size)
+      ?? (asset.kind === 'image' ? await imageRejectReason(asset.path) : null)
+  } catch (error) {
+    if (!isImagePrepBusy(error)) throw error
+    return { ok: false, message: '이미지 처리 중입니다. 잠시 후 다시 검사해 주세요.' }
+  }
   if (hash && await fileDigest(asset.path).catch(() => null) !== hash) {
     return { ok: false, message: '검사 중 파일이 변경됐습니다. 다시 검사하세요.' }
   }

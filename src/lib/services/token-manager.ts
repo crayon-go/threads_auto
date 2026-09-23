@@ -16,11 +16,21 @@ export type RefreshResult = { ok: true; expiresAt: string } | { ok: false; error
 
 const staleError = '새로운 토큰 작업이 시작되어 이전 결과를 저장하지 않았습니다. 현재 상태를 확인하세요.'
 const mockError = '모의 모드에서는 실제 토큰 설정을 변경하지 않습니다.'
+const settingsReadError = '토큰 설정을 읽지 못했습니다. 잠시 후 다시 시도하세요.'
+
+function readTokenSettings(): Settings {
+  try {
+    return getSettings({ strict: true })
+  } catch {
+    // Default revisions are unsafe for CAS; database errors may contain secrets.
+    throw new Error(settingsReadError)
+  }
+}
 
 // Reserve even a rejected save intent so an older response cannot undo the user's latest action.
 function reserveIntent(): Settings {
   return getDb().transaction(() => {
-    const current = getSettings()
+    const current = readTokenSettings()
     const token_revision = current.token_revision + 1
     setSettings({ token_revision })
     return { ...current, token_revision }
@@ -37,7 +47,7 @@ function isCurrent(current: Settings, expected: Settings, allowCandidateChange =
 
 function storeIfCurrent(expected: Settings, patch: Partial<Settings>, allowCandidateChange = false): boolean {
   return getDb().transaction(() => {
-    const current = getSettings()
+    const current = readTokenSettings()
     if (!isCurrent(current, expected, allowCandidateChange)) return false
     setSettings({ ...patch,
       ...(patch.api_pause_state === '' ? { api_pause_state: preserveRateLimitPause(current.api_pause_state) } : {}),
@@ -77,13 +87,13 @@ async function validateToken(token: string, expectedUserId?: string) {
 
 async function saveValidatedToken(rawToken: string, exchanged: boolean): Promise<SaveTokenResult> {
   if (isMockMode()) return { ok: false, error: mockError }
-  const expected = reserveIntent()
   const token = rawToken.trim()
-  if (!token) return { ok: false, error: '토큰을 입력하세요.' }
-  if (token.length < 40 || /\s/.test(token)) {
-    return { ok: false, error: '토큰이 너무 짧거나 공백이 있습니다. 전체 문자열을 다시 복사하세요.' }
-  }
   try {
+    const expected = reserveIntent()
+    if (!token) return { ok: false, error: '토큰을 입력하세요.' }
+    if (token.length < 40 || /\s/.test(token)) {
+      return { ok: false, error: '토큰이 너무 짧거나 공백이 있습니다. 전체 문자열을 다시 복사하세요.' }
+    }
     const patch = await validateToken(token)
     if (!storeIfCurrent(expected, { ...patch, api_pause_state: '', api_blocked_at: '' }, true)) {
       return { ok: false, error: staleError }
@@ -133,7 +143,7 @@ function readCandidate(settings: Settings): RefreshCandidate | null {
 
 function storeCandidate(expected: Settings, candidate: string): boolean {
   return getDb().transaction(() => {
-    const current = getSettings()
+    const current = readTokenSettings()
     // Preserve an inactive result even if an invalid newer intent superseded activation.
     if (current.token_credential_revision !== expected.token_credential_revision ||
         current.threads_access_token !== expected.threads_access_token ||
@@ -147,9 +157,19 @@ function storeCandidate(expected: Settings, candidate: string): boolean {
 // Key by credential, not intent: a rejected save may supersede an in-flight validation.
 const refreshes = new Map<number, { token: string; userId: string; intent: number; promise: Promise<SaveTokenResult> }>()
 
+function matchingRefresh(settings: Settings) {
+  const existing = refreshes.get(settings.token_credential_revision)
+  return existing?.token === settings.threads_access_token && existing.userId === settings.threads_user_id
+    ? existing : undefined
+}
+
 export async function refreshTokenNow(force = true): Promise<RefreshResult> {
   if (isMockMode()) return { ok: false, error: mockError }
-  return refreshCurrent(getSettings(), force)
+  try {
+    return await refreshCurrent(readTokenSettings(), force)
+  } catch {
+    return { ok: false, error: settingsReadError }
+  }
 }
 
 async function refreshCurrent(settings: Settings, force: boolean): Promise<SaveTokenResult> {
@@ -170,13 +190,16 @@ async function refreshCurrent(settings: Settings, force: boolean): Promise<SaveT
   }
   if (!settings.threads_user_id) return { ok: false, error: '계정 정보를 먼저 새로고침하세요.' }
 
-  const existing = refreshes.get(settings.token_credential_revision)
-  if (existing?.token === settings.threads_access_token && existing.userId === settings.threads_user_id) {
+  const existing = matchingRefresh(settings)
+  if (existing) {
     if (existing.intent === settings.token_revision) return existing.promise
     // Let the older owner settle before resuming the candidate under the fresh intent.
-    await existing.promise
-    if (!isCurrent(getSettings(), settings, true)) return { ok: false, error: staleError }
-    return refreshCurrent(getSettings(), force)
+    const result = await existing.promise
+    const current = readTokenSettings()
+    if (!isCurrent(current, settings, true)) return { ok: false, error: staleError }
+    // A failed join is not permission to send another refresh request.
+    if (!current.token_refresh_candidate) return result
+    return refreshCurrent(current, force)
   }
   const promise = (async (): Promise<SaveTokenResult> => {
     let refreshedToken = candidate?.token ?? ''
@@ -191,7 +214,7 @@ async function refreshCurrent(settings: Settings, force: boolean): Promise<SaveT
         readCandidate(expected)
         if (!storeCandidate(settings, raw)) return { ok: false, error: staleError }
       }
-      if (!isCurrent(getSettings(), expected)) return { ok: false, error: staleError }
+      if (!isCurrent(readTokenSettings(), expected)) return { ok: false, error: staleError }
       const patch = await validateToken(refreshedToken, settings.threads_user_id)
       if (!storeIfCurrent(expected, { ...patch, api_pause_state: '', api_blocked_at: '' })) {
         return { ok: false, error: staleError }
@@ -216,12 +239,23 @@ async function refreshCurrent(settings: Settings, force: boolean): Promise<SaveT
 /** Explicit recovery still goes through the client's active rate-cooldown checks. */
 export async function refreshProfileInfo(): Promise<SaveTokenResult> {
   if (isMockMode()) return { ok: false, error: mockError }
-  const settings = getSettings()
-  if (settings.token_refresh_candidate) return refreshCurrent(settings, true)
-  const expected = reserveIntent()
-  if (!expected.threads_access_token) return { ok: false, error: '저장된 토큰이 없습니다.' }
   try {
-    const patch = await validateToken(expected.threads_access_token, expected.threads_user_id)
+    const settings = readTokenSettings()
+    if (settings.token_refresh_candidate || matchingRefresh(settings)) return await refreshCurrent(settings, true)
+    const expected = reserveIntent()
+    if (!expected.threads_access_token) return { ok: false, error: '저장된 토큰이 없습니다.' }
+    let patch
+    try {
+      patch = await validateToken(expected.threads_access_token, expected.threads_user_id)
+    } catch (e) {
+      const current = readTokenSettings()
+      if (!isCurrent(current, expected, true)) return { ok: false, error: staleError }
+      if (matchingRefresh(current)) return await refreshCurrent(current, true)
+      return { ok: false, error: sanitizeText(e instanceof Error ? e.message : '계정 정보를 읽지 못했습니다.', [expected.threads_access_token]) }
+    }
+    const current = readTokenSettings()
+    // A refresh started during validation owns the replacement, not this old metadata.
+    if (isCurrent(current, expected, true) && matchingRefresh(current)) return await refreshCurrent(current, true)
     if (!storeIfCurrent(expected, { ...patch, api_pause_state: '', api_blocked_at: '' })) {
       return { ok: false, error: staleError }
     }
@@ -229,15 +263,15 @@ export async function refreshProfileInfo(): Promise<SaveTokenResult> {
       ok: true, username: patch.threads_username, userId: patch.threads_user_id,
       expiresAt: patch.token_expires_at, exchanged: false,
     }
-  } catch (e) {
-    return { ok: false, error: sanitizeText(e instanceof Error ? e.message : '계정 정보를 읽지 못했습니다.', [expected.threads_access_token]) }
+  } catch {
+    return { ok: false, error: settingsReadError }
   }
 }
 
 export function clearToken(): void {
   if (isMockMode()) return
   getDb().transaction(() => {
-    const current = getSettings()
+    const current = readTokenSettings()
     setSettings({
       threads_access_token: '', threads_user_id: '', threads_username: '',
       token_obtained_at: '', token_expires_at: '', token_revision: current.token_revision + 1,

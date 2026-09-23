@@ -16,16 +16,17 @@
  *    답글은 남에게 직접 말을 거는 행위라 잘못 나가면 되돌릴 수 없다.
  */
 import { z } from 'zod'
+import { createHash } from 'node:crypto'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { apiPause } from '@/lib/api-block'
-import { cancelReplyDrafts, cancellationNote, conversationBlockReason } from '@/lib/services/reply-safety'
+import { cancelReplyDrafts, cancellationNote, conversationBlockReason, hasObservedOwnedAnswer } from '@/lib/services/reply-safety'
 import { generateStructured, isClaudeConfigured, withRetry } from '@/lib/clients/claude'
 import {
   ThreadsApiError,
   getConversation,
   manageReply,
   type HideStatus,
-  type ThreadsReply,
+  type ConversationCredential,
 } from '@/lib/clients/threads'
 import { getDb } from '@/lib/db'
 import { createDraft, updateDraft } from '@/lib/services/composer'
@@ -33,6 +34,9 @@ import { generateReplyText } from '@/lib/services/content-generator'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { SQL_NOW } from '@/lib/time'
 import { mutationBlocked } from '@/lib/services/post-safety'
+import { getPersona } from '@/lib/services/persona'
+import { sanitizeText } from '@/lib/redact'
+import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
 
 export type IncomingReplyRow = {
   id: number
@@ -224,38 +228,108 @@ export type FetchResult = {
   duplicates: number
   spam: number
   errors: string[]
+  /** Successfully committed pages, not failed or discarded GET attempts. */
+  pagesFetched: number
+  completedRoots: number
+  /** Eligible at admission, but not completed by this invocation (including blocked/deferred). */
+  remainingRoots: number
 }
 
-/** 최근 LOOKBACK_DAYS 안에 게시된 내 루트 게시물. 답글이 달릴 수 있는 대상만 고른다. */
-function recentRootPosts(limit = 30): PostRow[] {
-  return getDb()
-    .prepare(
-      `SELECT * FROM posts
-        WHERE status='published'
-          AND threads_media_id IS NOT NULL
-          AND type='post'
-          AND julianday(published_at) >= julianday('now', ?)
-        ORDER BY published_at DESC
-        LIMIT ?`,
-    )
-    .all(`-${LOOKBACK_DAYS} days`, limit) as PostRow[]
+const ELIGIBLE_ROOT_SQL = `p.status='published' AND p.type='post' AND p.publication_uncertain=0
+  AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>''
+  AND (julianday(p.published_at)>=julianday('now','-${LOOKBACK_DAYS} days') OR s.status IN ('pending','blocked'))`
+
+function replyScopeCurrent(post: PostRow, credential: ConversationCredential): boolean {
+  const current = getPost(post.id)
+  return replyCredentialFingerprint(captureReplyCredential()) === replyCredentialFingerprint(credential) &&
+    !!current && current.status === 'published' && current.type === 'post' && current.publication_uncertain === 0 &&
+    current.threads_media_id === post.threads_media_id && current.published_at === post.published_at &&
+    current.content_revision === post.content_revision && current.text === post.text
 }
 
-/**
- * 최근 게시물의 답글을 수집한다 (잡에서 호출).
- *
- * 중복은 `threads_reply_id` UNIQUE + `ON CONFLICT DO NOTHING` 으로 막는다 — 매 주기마다
- * 같은 답글이 다시 오기 때문에 이게 없으면 테이블이 무한히 커진다.
- * 스팸 판정은 **새로 저장된 답글에만** 돌린다 (같은 답글을 매시간 다시 판정하지 않게).
- */
-export async function fetchNewReplies(): Promise<FetchResult> {
-  const result: FetchResult = { postsChecked: 0, added: 0, duplicates: 0, spam: 0, errors: [] }
+class ReplySyncBlockedError extends Error {}
+
+const validCursor = (value: unknown): value is string => typeof value === 'string' &&
+  value.length > 0 && value.length <= 2048 && !/[\s\x00-\x1f\x7f]/.test(value) && !/^https?:/i.test(value)
+const cursorHash = (cursor: string) => createHash('sha256').update(cursor).digest('hex')
+
+function checkpointCursors(state: ReplySyncRow): string[] {
+  let seen: unknown
+  try { seen = JSON.parse(state.seen_cursors) } catch { throw new ReplySyncBlockedError('저장된 댓글 수집 위치가 올바르지 않습니다. 수집 위치를 초기화하세요.') }
+  if (!Array.isArray(seen) || seen.some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) ||
+      new Set(seen).size !== seen.length || !Number.isSafeInteger(state.revision) || state.revision < 0 ||
+      !Number.isSafeInteger(state.pages_read) || state.pages_read < 0 || state.pages_read > MAX_REPLY_SYNC_PAGES ||
+      (state.next_cursor !== null && !validCursor(state.next_cursor)) ||
+      (state.status === 'pending' && (seen.length !== state.pages_read ||
+        (state.pages_read === 0 ? state.next_cursor !== null : state.next_cursor === null || seen.at(-1) !== cursorHash(state.next_cursor)))) ||
+      (state.status === 'complete' && (state.next_cursor !== null || state.pages_read < 1 || seen.length !== state.pages_read - 1))) {
+    throw new ReplySyncBlockedError('저장된 댓글 수집 위치가 올바르지 않습니다. 수집 위치를 초기화하세요.')
+  }
+  if (state.status === 'pending' && state.pages_read >= MAX_REPLY_SYNC_PAGES) {
+    throw new ReplySyncBlockedError('댓글 수집 안전 상한에 도달했습니다. 수집 기록을 확인하세요.')
+  }
+  return seen
+}
+
+// The client validates provider data; validate the commit boundary too (including mock mode).
+const ReplyPage = z.object({
+  replies: z.array(z.object({
+    id: z.string().min(1), text: z.string().optional(), username: z.string().nullable().optional(),
+    permalink: z.string().nullable().optional(), timestamp: z.string().optional(),
+    replied_to: z.object({ id: z.string().min(1) }).optional(),
+    root_post: z.object({ id: z.string().min(1) }).optional(),
+    is_reply_owned_by_me: z.boolean().optional(),
+    hide_status: z.enum(['NOT_HUSHED', 'UNHUSHED', 'HIDDEN', 'COVERED', 'BLOCKED', 'RESTRICTED']).optional(),
+  })).max(50),
+  nextCursor: z.string().refine(validCursor).nullable(),
+})
+
+/** Must run in the same transaction as ingestion and checkpoint advancement. */
+function reconcileOwnedAnswers(rootId: number | null): void {
+  const db = getDb()
+  const answered = db.prepare(`SELECT DISTINCT target.id,target.threads_reply_id
+    FROM incoming_replies child JOIN incoming_replies target
+      ON target.threads_reply_id=child.parent_reply_id AND target.root_post_id=child.root_post_id
+    WHERE child.is_reply_owned_by_me=1 AND target.is_reply_owned_by_me=0
+      AND (? IS NULL OR target.root_post_id=?)`).all(rootId, rootId) as { id: number; threads_reply_id: string }[]
+  for (const target of answered) {
+    // Explicit ignores still stop descendants; only cancel drafts directly answering this target.
+    db.prepare("UPDATE incoming_replies SET status='responded' WHERE id=? AND status NOT IN ('responded','ignored')").run(target.id)
+    const drafts = db.prepare("SELECT id FROM posts WHERE type='reply' AND reply_to_threads_id=? AND status NOT IN ('published','rejected')")
+      .all(target.threads_reply_id) as { id: number }[]
+    for (const draft of drafts) cancelReplyDrafts(target.threads_reply_id, 'Threads에서 이미 답변한 댓글의 예약 답글을 취소했습니다.', draft.id)
+  }
+}
+
+let inflightPromise: Promise<FetchResult> | undefined
+
+export function fetchNewReplies(): Promise<FetchResult> {
+  if (!inflightPromise) inflightPromise = collectReplies().finally(() => { inflightPromise = undefined })
+  return inflightPromise
+}
+
+async function collectReplies(): Promise<FetchResult> {
+  const started = Date.now()
+  const result: FetchResult = { postsChecked: 0, added: 0, duplicates: 0, spam: 0, errors: [], pagesFetched: 0, completedRoots: 0, remainingRoots: 0 }
+  const db = getDb()
+  const credential: ConversationCredential = captureReplyCredential()
+  const fingerprint = replyCredentialFingerprint(credential)
+  const { eligible, posts } = db.transaction(() => {
+    const eligible = (db.prepare(`SELECT COUNT(*) AS count FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id
+      WHERE ${ELIGIBLE_ROOT_SQL}`).get() as { count: number }).count
+    const posts = db.prepare(`SELECT p.* FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id
+      WHERE ${ELIGIBLE_ROOT_SQL}
+        AND (s.status IS NULL OR s.status<>'blocked' OR s.media_id<>p.threads_media_id OR s.credential_fingerprint<>?)
+      ORDER BY s.last_checked_at IS NOT NULL, s.last_checked_at, p.id LIMIT 30`).all(fingerprint) as PostRow[]
+    return { eligible, posts }
+  })()
+  result.remainingRoots = eligible
   const pause = apiPause('replies')
   if (pause) return { ...result, errors: [pause.message] }
-  const posts = recentRootPosts()
-  if (posts.length === 0) return result
+  const completed = new Map<PostRow, number>()
+  let attempts = 0
+  let stop = false
 
-  const db = getDb()
   const insert = db.prepare(
     `INSERT INTO incoming_replies
        (threads_reply_id, root_post_id, parent_reply_id, author_username, text,
@@ -271,74 +345,174 @@ export async function fetchNewReplies(): Promise<FetchResult> {
     WHERE threads_reply_id=@id`)
 
   for (const post of posts) {
+    if (stop || attempts >= 30 || Date.now() - started >= 120_000) break
     const pause = apiPause('replies')
     if (pause) { result.errors.push(pause.message); break }
-    let replies: ThreadsReply[]
-    try {
-      replies = await getConversation(post.threads_media_id!)
-      result.postsChecked++
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      // 답글이 하나도 없는 글에서 오류가 나는 경우가 있다 — 잡 전체를 멈추지 않는다
-      result.errors.push(`#${post.id}: ${msg}`)
-      if (e instanceof ThreadsApiError && (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError)) break
-      continue
-    }
-
-    for (const r of replies) {
-      const res = insert.run({
-        threads_reply_id: r.id,
-        root_post_id: post.id,
-        parent_reply_id: r.replied_to?.id ?? null,
-        // 비공개 계정은 username/permalink 가 null 로 온다 → 그대로 저장하고 UI 에서 표기
-        author_username: r.username ?? null,
-        text: r.text ?? null,
-        permalink: r.permalink ?? null,
-        timestamp: r.timestamp ?? null,
-        hide_status: r.hide_status ?? null,
-        is_reply_owned_by_me: r.is_reply_owned_by_me ? 1 : 0,
-      })
-
-      if (res.changes === 0) {
-        result.duplicates++
-        db.transaction(() => {
-          const previous = db.prepare('SELECT text FROM incoming_replies WHERE threads_reply_id=?').get(r.id) as { text: string | null }
-          if (typeof r.text === 'string' && previous.text !== r.text) {
-            db.prepare(`UPDATE incoming_replies SET text=?, spam_score=NULL, spam_reason=NULL,
-              status=CASE WHEN status='drafted' THEN 'ignored' ELSE status END WHERE threads_reply_id=?`).run(r.text, r.id)
-            cancelReplyDrafts(r.id, '상대 댓글 내용이 바뀌어 기존 답글을 취소했습니다. 내용을 다시 확인하세요.')
-          }
-          if (r.hide_status) {
-            const hidden = !['NOT_HUSHED', 'UNHUSHED'].includes(r.hide_status)
-            refresh.run({ hide: r.hide_status, id: r.id, hidden: hidden ? 1 : 0 })
-            if (hidden) cancelReplyDrafts(r.id, 'Threads에서 숨겨진 댓글의 예약 답글을 취소했습니다.')
-          }
-        })()
-        continue
+    let state: ReplySyncRow | undefined
+    let observedRevision: number | undefined
+    let seen: string[] = []
+    let checked = false
+    const assertScope = () => {
+      if (!replyScopeCurrent(post, credential)) throw new Error('조회 중 계정 또는 원글이 변경돼 페이지를 저장하지 않았습니다.')
+      if (state) {
+        const current = getReplySync(post.id)
+        if (!current || current.revision !== state.revision || current.status !== 'pending' ||
+            current.media_id !== post.threads_media_id || current.credential_fingerprint !== fingerprint) {
+          throw new Error('다른 작업에서 수집 위치가 변경돼 페이지를 저장하지 않았습니다.')
+        }
       }
-      if (r.is_reply_owned_by_me) continue // 내 답글은 대응 대상이 아니다
+    }
+    try {
+      // Claim even a resumed scan: another process or an actor reset fences this worker by revision.
+      state = db.transaction(() => {
+        assertScope()
+        const previous = getReplySync(post.id)
+        observedRevision = previous?.revision
+        const changedScope = previous && (previous.media_id !== post.threads_media_id || previous.credential_fingerprint !== fingerprint)
+        if (previous?.status === 'blocked' && !changedScope) return undefined
+        const restart = !previous || changedScope || previous.status === 'complete'
+        if (previous && !changedScope) checkpointCursors(previous)
+        db.prepare(`INSERT INTO reply_sync_state(post_id,media_id,credential_fingerprint,last_checked_at,revision)
+          VALUES (?,?,?,${SQL_NOW},1)
+          ON CONFLICT(post_id) DO UPDATE SET media_id=excluded.media_id,credential_fingerprint=excluded.credential_fingerprint,
+            next_cursor=CASE WHEN @restart THEN NULL ELSE next_cursor END,
+            seen_cursors=CASE WHEN @restart THEN '[]' ELSE seen_cursors END,
+            pages_read=CASE WHEN @restart THEN 0 ELSE pages_read END,
+            last_completed_at=CASE WHEN @restart THEN NULL ELSE last_completed_at END,
+            status='pending',error=NULL,last_checked_at=${SQL_NOW},revision=revision+1`)
+          .run({ restart: restart ? 1 : 0 }, post.id, post.threads_media_id, fingerprint)
+        return getReplySync(post.id)!
+      }).immediate()
+      if (!state) continue
+      seen = checkpointCursors(state)
+      for (let pageIndex = 0; pageIndex < 3 && attempts < 30 && Date.now() - started < 120_000; pageIndex++) {
+        const pause = apiPause('replies')
+        if (pause) { result.errors.push(pause.message); stop = true; break }
+        assertScope()
+        attempts++
+        if (!checked) { result.postsChecked++; checked = true }
+        const raw = await getConversation(post.threads_media_id!, { after: state.next_cursor, limit: 50, expectedCredential: credential })
+        assertScope()
+        const parsed = ReplyPage.safeParse(raw)
+        if (!parsed.success || parsed.data.replies.some(r => r.root_post && r.root_post.id !== post.threads_media_id)) {
+          throw new ReplySyncBlockedError('댓글 페이지 응답이 올바르지 않아 수집을 중단했습니다.')
+        }
+        const { replies, nextCursor } = parsed.data
+        if (nextCursor !== null && (seen.includes(cursorHash(nextCursor)) || state.pages_read + 1 >= MAX_REPLY_SYNC_PAGES)) {
+          throw new ReplySyncBlockedError('커서 반복 또는 전체 수집 안전 상한으로 중단했습니다. 수집 기록을 확인하세요.')
+        }
+        const nextSeen = nextCursor === null ? seen : [...seen, cursorHash(nextCursor)]
+        const committed = db.transaction(() => {
+          assertScope()
+          let added = 0
+          let duplicates = 0
+          for (const r of replies) {
+            const res = insert.run({
+              threads_reply_id: r.id,
+              root_post_id: post.id,
+              parent_reply_id: r.replied_to?.id ?? null,
+              author_username: r.username ?? null,
+              text: r.text ?? null,
+              permalink: r.permalink ?? null,
+              timestamp: r.timestamp ?? null,
+              hide_status: r.hide_status ?? null,
+              is_reply_owned_by_me: r.is_reply_owned_by_me ? 1 : 0,
+            })
 
-      result.added++
+            if (res.changes === 0) {
+              duplicates++
+              const previous = db.prepare('SELECT text,root_post_id FROM incoming_replies WHERE threads_reply_id=?').get(r.id) as { text: string | null; root_post_id: number | null }
+              if (previous.root_post_id !== post.id) throw new ReplySyncBlockedError('다른 원글에 연결된 댓글이 반환돼 수집을 중단했습니다.')
+              // Missing fields must not erase an earlier owned-answer observation.
+              db.prepare(`UPDATE incoming_replies SET
+                is_reply_owned_by_me=MAX(is_reply_owned_by_me,?),
+                parent_reply_id=COALESCE(?,parent_reply_id) WHERE threads_reply_id=?`)
+                .run(r.is_reply_owned_by_me ? 1 : 0, r.replied_to?.id ?? null, r.id)
+              if (typeof r.text === 'string' && previous.text !== r.text) {
+                db.prepare(`UPDATE incoming_replies SET text=?, spam_score=NULL, spam_reason=NULL,
+                  status=CASE WHEN status='drafted' THEN 'ignored' ELSE status END WHERE threads_reply_id=?`).run(r.text, r.id)
+                cancelReplyDrafts(r.id, '상대 댓글 내용이 바뀌어 기존 답글을 취소했습니다. 내용을 다시 확인하세요.')
+              }
+              if (r.hide_status) {
+                const hidden = !['NOT_HUSHED', 'UNHUSHED'].includes(r.hide_status)
+                refresh.run({ hide: r.hide_status, id: r.id, hidden: hidden ? 1 : 0 })
+                if (hidden) cancelReplyDrafts(r.id, 'Threads에서 숨겨진 댓글의 예약 답글을 취소했습니다.')
+              }
+            } else if (!r.is_reply_owned_by_me) {
+              added++
+            }
+          }
+          reconcileOwnedAnswers(post.id)
+          assertScope()
+          const updated = db.prepare(`UPDATE reply_sync_state SET next_cursor=?,seen_cursors=?,pages_read=pages_read+1,
+            status=?,revision=revision+1,error=NULL,last_checked_at=${SQL_NOW},
+            last_completed_at=CASE WHEN ? THEN ${SQL_NOW} ELSE last_completed_at END WHERE post_id=? AND revision=?`)
+            .run(nextCursor, JSON.stringify(nextSeen), nextCursor === null ? 'complete' : 'pending', nextCursor === null ? 1 : 0, post.id, state!.revision)
+          if (updated.changes !== 1) throw new Error('다른 작업에서 수집 위치가 변경돼 페이지를 저장하지 않았습니다.')
+          return { added, duplicates, state: getReplySync(post.id)! }
+        }).immediate()
+        result.added += committed.added
+        result.duplicates += committed.duplicates
+        result.pagesFetched++
+        state = committed.state
+        seen = nextSeen
+        if (state.status === 'complete') { completed.set(post, state.revision); break }
+      }
+    } catch (e) {
+      const msg = sanitizeText(e instanceof Error ? e.message : String(e), [credential.token, state?.next_cursor ?? ''])
+      result.errors.push(`#${post.id}: ${msg}`)
+      // Scope/CAS loss must not even annotate another actor's checkpoint.
+      db.transaction(() => {
+        if (!replyScopeCurrent(post, credential)) return
+        const current = getReplySync(post.id)
+        if (!current || current.revision !== (state?.revision ?? observedRevision)) return
+        if (!state && !(e instanceof ReplySyncBlockedError)) return
+        const blocked = e instanceof ReplySyncBlockedError || (e instanceof ThreadsApiError && [400, 404, 410].includes(e.status))
+        db.prepare(`UPDATE reply_sync_state SET status=?,error=?,revision=revision+1,last_checked_at=${SQL_NOW}
+          WHERE post_id=? AND revision=?`).run(blocked ? 'blocked' : 'pending', msg, post.id, current.revision)
+      }).immediate()
+      if (replyCredentialFingerprint(captureReplyCredential()) !== fingerprint || apiPause('replies') ||
+          (e instanceof ThreadsApiError && (e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError))) stop = true
     }
   }
 
+  // Legacy persisted observations can still be reconciled when there are no fetch candidates.
+  if (posts.length === 0) {
+    db.transaction(() => reconcileOwnedAnswers(null)).immediate()
+    return result
+  }
+
   // Retry a small unclassified backlog too, rather than treating failed classification as safe.
-  const fresh = db.prepare(`SELECT id,text,threads_reply_id FROM incoming_replies WHERE status='new'
+  const fresh = db.prepare(`SELECT id,text,threads_reply_id,root_post_id FROM incoming_replies i WHERE status='new'
     AND is_reply_owned_by_me=0 AND is_spam=0 AND spam_score IS NULL AND hidden_at IS NULL
     AND ${RECENT_REPLY_SQL}
     AND (hide_status IS NULL OR hide_status IN ('NOT_HUSHED','UNHUSHED')) AND trim(COALESCE(text,''))<>''
-    ORDER BY id LIMIT 5`).all() as { id: number; text: string; threads_reply_id: string }[]
+    AND EXISTS (SELECT 1 FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id WHERE p.id=i.root_post_id
+      AND p.type='post' AND p.status='published' AND p.publication_uncertain=0 AND p.threads_media_id IS NOT NULL
+      AND (s.post_id IS NULL OR (s.status='complete' AND s.media_id=p.threads_media_id AND s.credential_fingerprint=?)))
+    ORDER BY id LIMIT 5`).all(fingerprint) as { id: number; text: string; threads_reply_id: string; root_post_id: number }[]
   const update = db.prepare(
     "UPDATE incoming_replies SET is_spam=?, spam_score=?, spam_reason=? WHERE id=? AND status='new' AND spam_score IS NULL AND text=?",
   )
   for (const row of fresh) {
+    if (apiPause('replies')) break
+    const root = posts.find(post => post.id === row.root_post_id) ?? getPost(row.root_post_id)
+    const sync = getReplySync(row.root_post_id)
+    const current = () => root && replyScopeCurrent(root, credential) &&
+      getReplySync(root.id)?.revision === sync?.revision && !replySyncBlockReason(root.id)
+    if (!current()) continue
     const verdict = await scoreSpam(row.text)
-    db.transaction(() => {
+    const changed = db.transaction(() => {
+      if (!current()) return false
       const changed = update.run(verdict.is_spam ? 1 : 0, verdict.score, verdict.reason, row.id, row.text)
       if (changed.changes && verdict.is_spam) cancelReplyDrafts(row.threads_reply_id, '스팸 댓글의 예약 답글을 취소했습니다.')
-    })()
-    if (verdict.is_spam) result.spam++
+      return changed.changes > 0
+    }).immediate()
+    if (changed && verdict.is_spam) result.spam++
   }
+
+  result.completedRoots = [...completed].filter(([post, revision]) => replyScopeCurrent(post, credential) && getReplySync(post.id)?.revision === revision).length
+  result.remainingRoots = eligible - result.completedRoots
 
   if (result.added || result.errors.length) {
     logInfo('replies', `답글 수집: 신규 ${result.added}개 (스팸 의심 ${result.spam}개)`, {
@@ -399,7 +573,7 @@ export function conversationHistory(reply: IncomingReplyRow): { from: 'me' | 'th
 
 export type DraftReplyResult =
   | { ok: true; postId: number; text: string; mocked: boolean; reviewReason?: string }
-  | { ok: false; error: string; skipped?: boolean }
+  | { ok: false; error: string; skipped?: boolean; postId?: number }
 
 /** Human-authored responses still go to approval; editing never resumes a cancelled conversation. */
 export function saveManualReply(replyId: number, text: string, expected: {
@@ -409,7 +583,7 @@ export function saveManualReply(replyId: number, text: string, expected: {
     const reply = getReply(replyId)
     if (!reply || reply.is_reply_owned_by_me || reply.status === 'responded') return { ok: false, error: '이 댓글에는 답글을 쓸 수 없습니다.' }
     if ((reply.text ?? '') !== expected.text || reply.replied_post_id !== expected.draftId) return { ok: false, error: '댓글이나 연결된 초안이 변경됐습니다. 최신 내용을 다시 확인하세요.' }
-    const blocked = conversationBlockReason(reply.threads_reply_id)
+    const blocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
     if (blocked) return { ok: false, error: blocked }
     const root = reply.root_post_id ? getPost(reply.root_post_id) : undefined
     if (!root?.threads_media_id || root.status !== 'published') return { ok: false, error: '원글의 게시 정보를 확인할 수 없습니다.' }
@@ -457,7 +631,7 @@ export async function draftReplyFor(
     (reply.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(reply.hide_status))
   ) return { ok: false, error: '무시, 스팸 또는 숨김 처리된 답글에는 초안을 만들 수 없습니다.' }
   if (!reply.text?.trim()) return { ok: false, error: '본문이 없어 답할 내용이 없습니다.' }
-  const contextBlocked = conversationBlockReason(reply.threads_reply_id)
+  const contextBlocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
   if (contextBlocked) return { ok: false, error: contextBlocked }
   if (!opts.forceStatus && reply.spam_score === null) return { ok: false, error: '스팸 여부가 미확인인 댓글은 자동 응답하지 않습니다.' }
   if (!opts.forceStatus && !getDb().prepare(`SELECT 1 FROM incoming_replies WHERE id=? AND ${RECENT_REPLY_SQL}`).get(replyId)) {
@@ -480,13 +654,18 @@ export async function draftReplyFor(
     return { ok: false, error: '원글 정보가 없어 답글 대상을 지정할 수 없습니다.' }
   }
 
+  const history = conversationHistory(reply)
+  const persona = getPersona()
+  const contextSnapshot = JSON.stringify({ history, persona })
   const gen = await generateReplyText({
     rootText: root.text,
     replyText: reply.text,
     authorUsername: reply.author_username,
-    history: conversationHistory(reply),
+    history,
+    persona,
   })
-  if (!gen.ok) return { ok: false, error: gen.error }
+  if (!gen.ok && gen.outcome !== 'unknown' && gen.outcome !== 'invalid_output') return { ok: false, error: gen.error }
+  const inspectionError = gen.ok ? '' : `Claude ${gen.outcome}: ${gen.error} 자동 재시도를 중단했습니다. 비용이 발생했을 수 있습니다. 빈 답글을 직접 작성하거나 초기화한 뒤 다시 생성을 요청하세요.`
 
   // Generation yields to manual actions and other workers; recheck under the write lock.
   const db = getDb()
@@ -501,9 +680,10 @@ export async function draftReplyFor(
     if (
       !current || fields.some((key) => current[key] !== reply[key]) ||
       !currentRoot || currentRoot.threads_media_id !== root.threads_media_id ||
-      currentRoot.text !== root.text || currentRoot.status !== root.status
+      currentRoot.text !== root.text || currentRoot.status !== root.status ||
+      JSON.stringify({ history: conversationHistory(current), persona: getPersona() }) !== contextSnapshot
     ) return { ok: false, error: '생성 중 답글 상태가 변경되었습니다. 다시 확인해 주세요.' }
-    const contextBlocked = conversationBlockReason(current.threads_reply_id)
+    const contextBlocked = conversationBlockReason(current.threads_reply_id) ?? replySyncBlockReason(current.root_post_id)
     if (contextBlocked) return { ok: false, error: contextBlocked }
 
     if (current.replied_post_id) {
@@ -512,7 +692,7 @@ export async function draftReplyFor(
         return { ok: false, error: `이미 초안 #${existing.id} 이 있습니다.` }
       }
     }
-    if (gen.skip) {
+    if (gen.ok && gen.skip) {
       const reason = gen.reason || '추가 응답이 필요하지 않은 대화입니다.'
       db.prepare("UPDATE incoming_replies SET status='ignored' WHERE id=?").run(replyId)
       cancelReplyDrafts(reply.threads_reply_id, reason)
@@ -523,20 +703,22 @@ export async function draftReplyFor(
     // reply_to_id 에 **답글 ID** 를 넣는다 — 원글이 아니라 그 사람 답글에 붙어야 대화가 된다
     const draft = createDraft({
       type: 'reply',
-      text: gen.text,
+      text: gen.ok ? gen.text : '',
       media_type: 'TEXT',
       reply_to_threads_id: reply.threads_reply_id,
       parent_post_id: root.id,
-      generated_by: gen.mocked ? 'mock' : 'ai',
-    }, { forceStatus: gen.mocked || gen.reviewReason ? 'pending' : opts.forceStatus })
+      generated_by: gen.ok && gen.mocked ? 'mock' : 'ai',
+    }, { allowEmpty: !gen.ok, forceStatus: !gen.ok || gen.mocked || gen.reviewReason ? 'pending' : opts.forceStatus })
     if (!draft.ok) return draft
 
     db.prepare("UPDATE incoming_replies SET status='drafted', replied_post_id=? WHERE id=?")
       .run(draft.id, replyId)
-    if (gen.reviewReason) db.prepare('UPDATE posts SET error=? WHERE id=?').run(`검토 필요: ${gen.reviewReason}`, draft.id)
+    const review = gen.ok ? (gen.reviewReason ? `검토 필요: ${gen.reviewReason}` : '') : inspectionError
+    if (review) db.prepare('UPDATE posts SET error=? WHERE id=?').run(review, draft.id)
     return draft
   }).immediate()
   if (!created.ok) return created
+  if (!gen.ok) return { ok: false, postId: created.id, error: inspectionError }
 
   logInfo('replies', `답글 초안 #${created.id} (답글 ${replyId} 에 대한 답)`, {
     mocked: gen.mocked,
@@ -573,7 +755,7 @@ export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]
   const out: DraftReplyResult[] = []
   for (const t of targets) {
     if (out.length >= limit) break
-    if (conversationBlockReason(t.threads_reply_id)) continue
+    if (conversationBlockReason(t.threads_reply_id) || replySyncBlockReason(t.root_post_id)) continue
     const r = await draftReplyFor(t.id)
     out.push(r)
     if (!r.ok && !r.skipped) logWarn('replies', `답글 초안 실패 (답글 ${t.id}): ${r.error}`)
@@ -641,6 +823,7 @@ export function resetReply(replyId: number): { ok: boolean; message: string } {
   return getDb().transaction(() => {
   const reply = getReply(replyId)
   if (!reply || !['ignored', 'drafted'].includes(reply.status)) return { ok: false, message: '되돌릴 수 없는 상태입니다.' }
+  if (hasObservedOwnedAnswer(reply.threads_reply_id)) return { ok: false, message: 'Threads에서 이미 답변한 댓글은 되돌릴 수 없습니다.' }
   const sent = getDb().prepare("SELECT 1 FROM posts WHERE type='reply' AND reply_to_threads_id=? AND (status='published' OR publication_uncertain=1 OR (threads_container_id IS NOT NULL AND container_fingerprint IS NULL)) LIMIT 1").get(reply.threads_reply_id)
   if (sent) return { ok: false, message: '이미 게시했거나 결과 확인이 필요한 답글입니다. 새 답글을 만들기 전에 Threads에서 확인하세요.' }
   const cancelled = cancelReplyDrafts(reply.threads_reply_id, '다시 확인하기 위해 기존 답글 초안을 취소했습니다.')

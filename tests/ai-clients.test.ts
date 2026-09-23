@@ -9,6 +9,7 @@ const fake = vi.hoisted(() => {
   }
   return {
     APIError,
+    env: {} as Record<string, string>,
     backend: vi.fn<() => 'anthropic' | 'bedrock' | 'none'>(),
     anthropic: vi.fn(), bedrock: vi.fn(), create: vi.fn(),
     fetch: vi.fn<typeof fetch>(),
@@ -32,8 +33,9 @@ vi.mock('@anthropic-ai/bedrock-sdk', () => ({ default: class {
 } }))
 vi.mock('@/lib/env', () => ({
   claudeBackend: fake.backend,
-  optionalEnv: () => undefined,
+  optionalEnv: (key: string) => fake.env[key],
   requireEnv: (key: string) => {
+    if (key in fake.env) return fake.env[key]
     const values: Record<string, string> = {
       ANTHROPIC_API_KEY: 'synthetic-anthropic-secret',
       AWS_BEARER_TOKEN_BEDROCK: 'synthetic-bedrock-secret',
@@ -78,6 +80,7 @@ function hangingBody() {
 
 beforeEach(async () => {
   vi.resetModules()
+  fake.env = {}
   fake.backend.mockReturnValue('anthropic')
   fake.create.mockReset().mockResolvedValue(textBody)
   fake.fetch.mockReset().mockImplementation(async () => response(200))
@@ -95,6 +98,40 @@ afterEach(() => {
 })
 
 describe('Claude request bounds', () => {
+  it('passes configured application inference profiles unchanged for main and fast requests', async () => {
+    fake.backend.mockReturnValue('bedrock')
+    fake.env.BEDROCK_REGION = 'us-east-1'
+    for (const role of ['opus', 'sonnet', 'haiku', 'fable']) {
+      const profile = `arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-${role}`
+      fake.env.CLAUDE_MODEL = profile
+      await claude.generateText('Synthetic prompt')
+      expect(fake.create).toHaveBeenLastCalledWith(expect.objectContaining({ model: profile }), expect.anything())
+    }
+    fake.env.CLAUDE_FAST_MODEL = 'arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-fast'
+    fake.create.mockResolvedValueOnce({ ...textBody, content: [{ type: 'tool_use', name: 'respond', input: {} }] })
+    await claude.generateStructured('Synthetic prompt', { type: 'object' }, z.object({}), { tier: 'fast', think: false })
+    expect(fake.create).toHaveBeenLastCalledWith(expect.objectContaining({ model: fake.env.CLAUDE_FAST_MODEL }), expect.anything())
+    expect(fake.bedrock).toHaveBeenCalledWith(expect.objectContaining({ awsRegion: 'us-east-1' }))
+  })
+
+  it('uses the new image deployment and preserves source-photo edits with resource or generations URLs', async () => {
+    fake.env.AZURE_OPENAI_DEPLOYMENT = 'gpt-image-2.5-sunburst'
+    fake.env.AZURE_OPENAI_DEPLOYMENT_2 = 'gpt-image-2'
+    for (const endpoint of ['https://synthetic.services.ai.azure.com/', 'https://synthetic.services.ai.azure.com/openai/v1/images/generations']) {
+      fake.env.AZURE_OPENAI_ENDPOINT = endpoint
+      await azure.editImage(edit)
+      const [url, init] = fake.fetch.mock.calls.at(-1)!
+      expect(url).toBe('https://synthetic.services.ai.azure.com/openai/v1/images/edits?api-version=preview')
+      expect((init?.body as FormData).get('model')).toBe('gpt-image-2.5-sunburst')
+      expect((init?.body as FormData).has('input_fidelity')).toBe(false)
+      expect((init?.body as FormData).get('image')).toBeInstanceOf(Blob)
+      expect(init?.headers).toEqual({ 'api-key': 'synthetic-azure-secret' })
+    }
+    await azure.editImage({ ...edit, model: 'historical-deployment' })
+    expect((fake.fetch.mock.calls.at(-1)![1]?.body as FormData).get('model')).toBe('historical-deployment')
+    expect((fake.fetch.mock.calls.at(-1)![1]?.body as FormData).get('input_fidelity')).toBe('high')
+  })
+
   it.each(['anthropic', 'bedrock'] as const)('disables SDK retries and sets timeouts for %s', async (backend) => {
     fake.backend.mockReturnValue(backend)
     expect(await claude.generateText('Hello')).toBe('Hello')
@@ -120,14 +157,71 @@ describe('Claude request bounds', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it.each([400, 401, 403])('does not retry HTTP %s', async (status) => {
-    fake.create.mockRejectedValue(new fake.APIError('Rejected', status))
-    await expect(claude.withRetry(() => claude.generateText('Hello'))).rejects.toMatchObject({ status })
+  it.each(['text', 'structured'])('does not repay for %s after a response deadline, even if success arrives late', async (kind) => {
+    const pending = deferred<unknown>()
+    fake.create.mockReturnValueOnce(pending.promise)
+    const result = claude.withRetry<unknown>(() => kind === 'text'
+      ? claude.generateText('Hello')
+      : claude.generateStructured('Hello', { type: 'object' }, z.object({}))).catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(120_000)
+    pending.resolve(kind === 'text' ? textBody : {
+      ...textBody, content: [{ type: 'tool_use', name: 'respond', input: {} }],
+    })
+    await vi.runAllTimersAsync()
+    expect(await result).toMatchObject({
+      name: 'ClaudeError', status: 0, outcome: 'unknown', retryable: false,
+    })
+    expect(fake.create).toHaveBeenCalledTimes(1)
+    expect(fake.create.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(fake.logInfo).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['text', 'structured'])('does not repay for %s when the SDK loses the response', async (kind) => {
+    // SDK connection/timeout errors inherit APIError with no HTTP status.
+    for (const error of [
+      new fake.APIError('Connection error', undefined, new Headers({ 'x-should-retry': 'true' })),
+      new fake.APIError('Request timed out'),
+      new TypeError('Response body connection lost'),
+    ]) {
+      fake.create.mockReset().mockRejectedValueOnce(error).mockResolvedValue(textBody)
+      const result = claude.withRetry<unknown>(() => kind === 'text'
+        ? claude.generateText('Hello')
+        : claude.generateStructured('Hello', { type: 'object' }, z.object({}))).catch((error: unknown) => error)
+      await vi.runAllTimersAsync()
+      expect(await result).toMatchObject({ name: 'ClaudeError', outcome: 'unknown', retryable: false })
+      expect(fake.create).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  })
+
+  it.each([
+    ['empty text', 'text', []],
+    ['blank text', 'text', [{ type: 'text', text: '  ' }]],
+    ['missing tool', 'structured', textBody.content],
+    ['wrong tool', 'structured', [{ type: 'tool_use', name: 'other', input: { text: 'Hello' } }]],
+    ['invalid schema', 'structured', [{ type: 'tool_use', name: 'respond', input: { text: 123 } }]],
+  ])('does not silently repair paid output: %s', async (_label, kind, content) => {
+    fake.create.mockResolvedValue({ ...textBody, content })
+    const result = claude.withRetry<unknown>(() => kind === 'text'
+      ? claude.generateText('Hello')
+      : claude.generateStructured('Hello', { type: 'object' }, z.object({ text: z.string() }))).catch((error: unknown) => error)
+    await vi.runAllTimersAsync()
+    expect(await result).toMatchObject({ name: 'ClaudeError', status: 0, outcome: 'invalid_output', retryable: false })
     expect(fake.create).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it.each([408, 409])('recovers from transient HTTP %s with bounded wrapper retries', async (status) => {
+  it.each([400, 401, 403])('does not retry HTTP %s', async (status) => {
+    fake.create.mockRejectedValue(new fake.APIError('Rejected', status))
+    await expect(claude.withRetry(() => claude.generateText('Hello'))).rejects.toMatchObject({
+      status, outcome: 'http_rejection', retryable: false,
+    })
+    expect(fake.create).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([408, 409, 429, 500, 503, 599])('recovers from transient HTTP %s with bounded wrapper retries', async (status) => {
     fake.create.mockRejectedValueOnce(new fake.APIError('Transient', status))
     const result = claude.withRetry(() => claude.generateText('Hello'))
     await vi.advanceTimersByTimeAsync(999)
@@ -149,9 +243,11 @@ describe('Claude request bounds', () => {
     class PermanentError extends claude.ClaudeError {
       get retryable() { return false }
     }
-    for (const error of [new PermanentError('No', 429), new Error('Local'), new claude.ClaudeNotConfiguredError()]) {
+    for (const error of [new PermanentError('No', 429), new claude.ClaudeError('Unclassified', 0), new Error('Local'), new claude.ClaudeNotConfiguredError()]) {
       const fn = vi.fn().mockRejectedValue(error)
-      await expect(claude.withRetry(fn)).rejects.toThrow()
+      const result = claude.withRetry(fn).catch((error: unknown) => error)
+      await vi.runAllTimersAsync()
+      expect(await result).toBeInstanceOf(claude.ClaudeError)
       expect(fn).toHaveBeenCalledTimes(1)
     }
     fake.create.mockRejectedValue(new TypeError('SDK decoding failed'))

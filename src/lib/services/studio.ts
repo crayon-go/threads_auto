@@ -15,6 +15,9 @@ export const MIN_COUNT = 1
 export const MAX_COUNT = 8
 export const DOWNLOAD_TTL_SEC = 12 * 60 * 60
 const WORKFLOW_MS = 20 * 60_000
+const SOURCE_VALIDATION_MS = 60_000
+const MAX_SOURCE_OPERATIONS = 2
+let activeSources = 0
 const INTERRUPTED = '생성이 중단되었거나 시간초과되었습니다. 확인 후 명시적으로 다시 시도해 주세요.'
 const DELETE_PENDING = '삭제가 중단되었거나 완료되지 않았습니다. 생성 재시도나 전송 대신 삭제를 다시 시도해 주세요.'
 const REQUEST_DELETED = '이미 삭제된 생성 요청입니다. 새 요청 ID로 원본을 다시 업로드해 주세요.'
@@ -54,7 +57,8 @@ export function getImage(id: number): StudioImageRow | undefined {
   return getDb().prepare('SELECT * FROM studio_images WHERE id=?').get(id) as StudioImageRow | undefined
 }
 export function jobCostUsd(job: StudioJobRow): number | null {
-  return job.output_tokens === null ? null : job.output_tokens * 30 / 1_000_000
+  // The historical rate is not a verified price for newer deployments.
+  return job.model !== 'gpt-image-2' || job.output_tokens === null ? null : job.output_tokens * 30 / 1_000_000
 }
 export function studioDownloadMessage(jobId: number): string { return `studio-job:${jobId}` }
 export function studioDownloadToken(jobId: number): { expires: number; token: string } {
@@ -107,19 +111,45 @@ async function writeExclusive(file: string, bytes: Buffer, onCreated: () => void
 }
 
 export async function saveSource(originalName: string, bytes: Buffer): Promise<{ path: string; name: string; sha256: string }> {
-  await fs.mkdir(STUDIO_SRC_DIR, { recursive: true })
-  const dest = path.join(STUDIO_SRC_DIR, `${randomUUID()}${path.extname(originalName).toLowerCase()}`)
-  let owned = false
-  try {
-    await writeExclusive(dest, bytes, () => { owned = true })
-    await verifyImage(dest)
-    const sha256 = digest(bytes)
-    await verifyFile(dest, sha256)
-    return { path: dest, name: path.basename(originalName), sha256 }
-  } catch (error) {
-    if (owned) await removeOwn(dest)
-    throw error
+  if (activeSources >= MAX_SOURCE_OPERATIONS) {
+    throw Object.assign(new Error('원본 검사 작업이 진행 중입니다. 완료된 뒤 다시 시도하세요.'), { code: 'STUDIO_SOURCE_BUSY' })
   }
+  activeSources++
+  const dest = path.join(STUDIO_SRC_DIR, `${randomUUID()}${path.extname(originalName).toLowerCase()}`)
+  const deadline = Date.now() + SOURCE_VALIDATION_MS
+  let expired = false
+  const timeoutError = () => Object.assign(new Error('원본 검사 제한 시간을 초과했습니다. 남은 파일 처리가 끝난 뒤 다시 시도하세요.'), { code: 'STUDIO_SOURCE_TIMEOUT' })
+  const check = () => {
+    if (expired || Date.now() >= deadline) throw timeoutError()
+  }
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { expired = true; reject(timeoutError()) }, SOURCE_VALIDATION_MS)
+  })
+  const work = (async () => {
+    let owned = false
+    try {
+      check()
+      await fs.mkdir(STUDIO_SRC_DIR, { recursive: true })
+      check()
+      await writeExclusive(dest, bytes, () => { owned = true }, check)
+      check()
+      await verifyImage(dest)
+      check()
+      const sha256 = digest(bytes)
+      await verifyFile(dest, sha256, check)
+      check()
+      return { path: dest, name: path.basename(originalName), sha256 }
+    } catch (error) {
+      // A timed-out caller must not remove a file while its writer/decoder is still using it.
+      if (owned) await removeOwn(dest)
+      throw error
+    }
+  })()
+  const settled = () => { clearTimeout(timer); activeSources-- }
+  void work.then(settled, settled)
+  // Admission stays occupied until actual work and cleanup settle, not merely until this response ends.
+  return Promise.race([work, timeout])
 }
 
 export type CreateJobInput = {
@@ -138,6 +168,10 @@ export function createJob(input: CreateJobInput): number {
         if (!existing.ok) throw new Error(existing.error)
         return existing.jobId
       }
+    }
+    if (db.prepare(`SELECT 1 FROM studio_jobs WHERE source_path=?
+      AND (delete_started_at IS NOT NULL OR run_token LIKE 'delete:%') LIMIT 1`).get(input.sourcePath)) {
+      throw new Error(DELETE_PENDING)
     }
     const res = db.prepare(`INSERT INTO studio_jobs
       (status, source_path, source_name, prompt, model, quality, count, out_dir, created_at,
@@ -196,7 +230,10 @@ export async function submitGeneration(input: Omit<CreateJobInput, 'sourcePath' 
     }
     startJob(jobId)
     return { ok: true, jobId }
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'STUDIO_SOURCE_TIMEOUT') return { ok: false, error: '원본 검사 제한 시간을 초과했습니다. 생성은 시작하지 않았습니다. 남은 처리가 끝난 뒤 다시 시도하세요.' }
+    if (code === 'STUDIO_SOURCE_BUSY' || code === 'IMAGE_PREP_BUSY') return { ok: false, error: '이미지 검사 작업이 진행 중입니다. 완료된 뒤 같은 요청으로 다시 시도하세요.' }
     return { ok: false, error: '원본 검증 또는 생성 요청 저장에 실패했습니다. 파일과 설정을 확인하세요.' }
   } finally {
     if (source) try {
@@ -398,7 +435,11 @@ export async function deleteJob(jobId: number): Promise<DeleteJobResult> {
   const token = `delete:${randomUUID()}`
   try {
     if (db.prepare(`UPDATE studio_jobs SET run_token=?, delete_started_at=?
-      WHERE id=? AND status IN ('done','failed') AND run_token IS NULL`)
+      WHERE id=? AND status IN ('done','failed') AND run_token IS NULL
+        AND NOT EXISTS (SELECT 1 FROM studio_jobs sibling
+          WHERE sibling.source_path=studio_jobs.source_path AND sibling.id<>studio_jobs.id
+            AND (sibling.run_token LIKE 'delete:%' OR (sibling.delete_started_at IS NOT NULL
+              AND (sibling.run_token IS NOT NULL OR studio_jobs.delete_started_at IS NULL OR sibling.id<studio_jobs.id))))`)
       .run(token, nowIso(), jobId).changes !== 1) return { ok: false, error: '생성 또는 다른 작업 중이거나 이미 삭제된 생성입니다.' }
     const check = () => {
       const current = getJob(jobId)

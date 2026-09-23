@@ -8,16 +8,15 @@ import { Field, Input, Select, Textarea } from '@/components/form'
 import { AXIS_LABELS, randomVariationPrompt } from '@/lib/services/studio-prompt'
 import { BROWSER_UPLOAD_MAX_FILE_BYTES, BROWSER_UPLOAD_MAX_TOTAL_BYTES, validateBrowserUploads } from '@/lib/media/upload-rules'
 import { FilePreview } from './source-preview'
-import { formatDuration } from './job-panel'
 import { startGeneration, type StartResult } from './actions'
 
 /** Configured deployments, not a live Azure model lookup. */
 export type ModelOption = { deployment: string; model: string }
 
 const QUALITY = [
-  { value: 'low', label: '저품질 · 빠름', perImageUsd: 0.006, secPerBatch: 45 },
-  { value: 'medium', label: '중간', perImageUsd: 0.06, secPerBatch: 80 },
-  { value: 'high', label: '고품질 · 얼굴 보존', perImageUsd: 0.211, secPerBatch: 65 },
+  { value: 'low', label: '저품질 · 빠름' },
+  { value: 'medium', label: '중간' },
+  { value: 'high', label: '고품질' },
 ] as const
 const COUNTS = [1, 2, 3, 4, 5, 6, 7, 8]
 
@@ -34,7 +33,7 @@ export function StudioForm({ models, disabled, onCreated }: {
   const [file, setFile] = useState<File | null>(null)
   const [prompt, setPrompt] = useState('')
   const [folder, setFolder] = useState('')
-  const [model, setModel] = useState(() => models.find((item) => item.deployment === 'gpt-image-2')?.deployment ?? models[0]?.deployment ?? '')
+  const [model, setModel] = useState(() => models[0]?.deployment ?? '')
   const [concept, setConcept] = useState<string | null>(null)
   const requestId = useRef<string | null>(null)
   const busy = useRef(false)
@@ -90,10 +89,6 @@ export function StudioForm({ models, disabled, onCreated }: {
     }
   }
 
-  const q = QUALITY.find((item) => item.value === quality) ?? QUALITY[2]
-  const estSec = Math.round(q.secPerBatch * (1 + (count - 1) * 0.55))
-  const estUsd = q.perImageUsd * count
-
   return (
     <div className="flex flex-col gap-3">
       <form onSubmit={submit} aria-busy={pending}>
@@ -147,8 +142,7 @@ export function StudioForm({ models, disabled, onCreated }: {
             </Field>
           </div>
           <Alert tone="info">
-            예상 <strong className="tnum font-mono">약 {formatDuration(estSec)}</strong> · 출력 토큰 기준 추정{' '}
-            <strong className="tnum font-mono">약 ${estUsd.toFixed(2)}</strong> ({count}장 × ${q.perImageUsd.toFixed(3)}). 입력 토큰 등은 별도이며 실제 청구액과 다를 수 있습니다.
+            이미지 생성은 유료입니다. 비용과 소요 시간은 선택한 배포, 품질, 장수에 따라 달라지며 실제 청구액은 Azure에서 확인하세요.
           </Alert>
           {unknownResponse ? <p className="text-xs text-muted-foreground">입력을 바꾸면 새 요청이 됩니다. 기존 요청 상태를 먼저 확인하세요.</p> : null}
           {state?.ok ? <p className="text-xs text-muted-foreground">입력은 그대로 유지했습니다. 아래 버튼을 다시 누르면 같은 설정으로 새 유료 작업을 만듭니다.</p> : null}

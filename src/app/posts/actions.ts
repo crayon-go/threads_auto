@@ -3,14 +3,14 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { logInfo } from '@/lib/activity-log'
-import { approvePost, createDraft, createSelfThread, deleteDraft, rejectPost, updateDraft, withdrawApproval } from '@/lib/services/composer'
+import { approvePost, createManualDraft, createSelfThread, deleteDraft, rejectPost, updateDraft, withdrawApproval } from '@/lib/services/composer'
 import { recoverPublication } from '@/lib/services/publication-recovery'
 import { publishPost } from '@/lib/services/publisher'
 import { getPost } from '@/lib/services/queue'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { isSchedulerRunning } from '@/lib/scheduler'
-import { TEXT_LIMIT } from '@/lib/status'
+import { STATUS_META, TEXT_LIMIT } from '@/lib/status'
 import { verifyPostMedia } from '@/lib/services/media-integrity'
 
 export type ActionResult = { ok: boolean; message: string; postId?: number }
@@ -23,6 +23,7 @@ function revalidateAll() {
 }
 
 const composeSchema = z.object({
+  request_id: z.uuid('작성 요청 번호가 없습니다. 화면을 새로고침하고 다시 작성하세요.'),
   text: z.string().trim().min(1, '본문을 입력하세요.').max(TEXT_LIMIT, `본문은 ${TEXT_LIMIT}자 이하여야 합니다.`),
   topic_tag: z.string().trim().max(50).nullable(),
   link_attachment: z.string().trim().nullable(),
@@ -35,6 +36,7 @@ export async function createPostAction(
   formData: FormData,
 ): Promise<ActionResult> {
   const parsed = composeSchema.safeParse({
+    request_id: formData.get('request_id'),
     text: formData.get('text') ?? '',
     topic_tag: emptyToNull(formData.get('topic_tag')),
     link_attachment: emptyToNull(formData.get('link_attachment')),
@@ -52,19 +54,24 @@ export async function createPostAction(
     }
   }
 
-  const created = createDraft(
+  const created = createManualDraft(
+    data.request_id,
     {
-      type: 'post',
       text: data.text,
-      media_type: 'TEXT',
       topic_tag: data.topic_tag,
       link_attachment: data.link_attachment,
     },
-    { immediate: data.publish_now, forceStatus: data.publish_now ? 'approved' : 'pending' },
+    data.publish_now,
   )
   if (!created.ok) return { ok: false, message: created.error }
 
   revalidateAll()
+
+  if (created.reused) {
+    const existing = getPost(created.id)!
+    return { ok: !existing.publication_uncertain && !['failed', 'rejected'].includes(existing.status), postId: created.id,
+      message: `이미 저장된 글 #${created.id}을 확인했습니다. 현재 상태: ${existing.publication_uncertain ? '게시 결과 확인 필요' : STATUS_META[existing.status].label}. 새 글을 만들거나 다시 게시하지 않았습니다. 게시물 기록에서 확인하세요.` }
+  }
 
   if (!data.publish_now) {
     return { ok: true, postId: created.id, message: `승인 큐에 저장했습니다. (#${created.id})` }

@@ -23,6 +23,10 @@ import { isClaudeConfigured } from '@/lib/clients/claude'
 import { logInfo } from '@/lib/activity-log'
 import { VOICES, type VoiceKey } from '@/lib/services/voice'
 import { setSettings } from '@/lib/settings'
+import { getDb } from '@/lib/db'
+import { getPost } from '@/lib/services/queue'
+import { getPersona } from '@/lib/services/persona'
+import { reviewDraft } from '@/lib/services/content-quality'
 
 export type ActionResult = { ok: boolean; message: string; postId?: number }
 
@@ -98,7 +102,7 @@ export async function generatePostAction(
   })
   revalidateAll()
 
-  if (!result.ok) return { ok: false, message: `생성 실패: ${result.error}` }
+  if (!result.ok) return { ok: false, postId: result.postId, message: `생성 실패: ${result.error}` }
   if (result.reviewReasons?.length) return { ok: true, message: `초안을 만들었지만 확인이 필요해 승인 대기로 남겼습니다. ${result.reviewReasons.join(' / ')} (#${result.postId})` }
   return {
     ok: true,
@@ -136,7 +140,22 @@ export async function generateSelfThreadAction(parentPostId: number): Promise<Ac
   const gen = await generateSelfThreadText(parentPostId)
   if (!gen.ok) return { ok: false, message: `생성 실패: ${gen.error}` }
 
-  const created = createSelfThread(parentPostId, gen.text, gen.mocked ? 'mock' : 'ai')
+  const created = getDb().transaction(() => {
+    const parent = getPost(parentPostId)
+    const persona = getPersona()
+    if (!parent || JSON.stringify([parent, persona]) !== gen.context) {
+      return { ok: false as const, error: '생성 후 원글 또는 인물 설정이 변경됐습니다. 최신 내용을 확인해 주세요.' }
+    }
+    const recent = (getDb().prepare(`SELECT text FROM posts WHERE (id=? OR parent_post_id=?)
+      AND type IN ('post','self_thread') AND text<>'' AND status<>'rejected' AND generated_by IS NOT 'mock'
+      ORDER BY id DESC LIMIT 21`).all(parentPostId, parentPostId) as { text: string }[]).map((post) => post.text)
+    const reviewReasons = [...new Set([...gen.reviewReasons, ...reviewDraft(gen.text, recent,
+      [parent.text, persona.job, persona.bio].filter(Boolean).join('\n'), { needsReview: false })])]
+    const saved = createSelfThread(parentPostId, gen.text, gen.mocked ? 'mock' : 'ai')
+    if (!saved.ok) return saved
+    if (reviewReasons.length) getDb().prepare('UPDATE posts SET error=? WHERE id=?').run(`검토 필요: ${reviewReasons.join(' / ')}`, saved.id)
+    return { ...saved, reviewReasons }
+  }).immediate()
   if (!created.ok) return { ok: false, message: created.error }
 
   logInfo('generator', `이어쓰기 초안 생성 #${created.id}`, { parent: parentPostId })
@@ -146,7 +165,9 @@ export async function generateSelfThreadAction(parentPostId: number): Promise<Ac
     postId: created.id,
     message: gen.mocked
       ? `목업 이어쓰기 초안을 만들었습니다 (#${created.id}).`
-      : `이어쓰기 초안을 만들었습니다. 승인 큐에서 확인하세요. (#${created.id})`,
+      : created.reviewReasons.length
+        ? `이어쓰기 초안을 만들었지만 확인이 필요합니다: ${created.reviewReasons.join(' / ')} (#${created.id})`
+        : `이어쓰기 초안을 만들었습니다. 승인 큐에서 확인하세요. (#${created.id})`,
   }
 }
 

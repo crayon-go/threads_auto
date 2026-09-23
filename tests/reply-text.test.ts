@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { ZodType } from 'zod'
 import { generateReplyText, type ReplyDraftInput } from '../src/lib/services/content-generator'
 import { VOICE_BANS, VOICES } from '../src/lib/services/voice'
+import { getPersona } from '@/lib/services/persona'
 
 const fake = vi.hoisted(() => ({
   configured: vi.fn(() => true),
@@ -17,7 +18,7 @@ vi.mock('@/lib/clients/claude', () => ({
 }))
 vi.mock('@/lib/services/persona', () => ({
   getPersona: () => ({ name: 'Synthetic persona' }),
-  personaPrompt: () => '이름: Synthetic persona\n관심사: 산책',
+  personaPrompt: (persona: { name: string }) => `이름: ${persona.name}\n관심사: 산책`,
 }))
 
 const input: ReplyDraftInput = {
@@ -52,6 +53,15 @@ it('returns a model skip with empty text in one call, including short emoji comm
   expect(await generateReplyText({ ...input, replyText: '👍' })).toEqual({
     ok: true, text: '', mocked: false, skip: true, reason: '대화가 끝났습니다.',
   })
+  expect(fake.ai).toHaveBeenCalledTimes(1)
+})
+
+it('uses the captured persona in the system prompt rather than reading the current persona', async () => {
+  const persona = { ...getPersona(), name: 'Captured persona' }
+  expect(await generateReplyText({ ...input, persona })).toMatchObject({ ok: true })
+  const options = fake.ai.mock.calls[0][3] as { system: string }
+  expect(options.system).toContain('Captured persona')
+  expect(options.system).not.toContain('Synthetic persona')
   expect(fake.ai).toHaveBeenCalledTimes(1)
 })
 
@@ -97,4 +107,14 @@ it('uses a question-free zero-call mock and preserves the error contract', async
   fake.configured.mockReturnValue(true)
   fake.ai.mockRejectedValueOnce(new Error('synthetic failure'))
   expect(await generateReplyText(input)).toEqual({ ok: false, error: 'synthetic failure' })
+})
+
+it('propagates reply failure outcomes and identifies empty non-skip output without retrying', async () => {
+  for (const outcome of ['unknown', 'invalid_output', 'http_rejection'] as const) {
+    fake.ai.mockRejectedValueOnce(Object.assign(new Error('Synthetic output failure'), { outcome }))
+    expect(await generateReplyText(input)).toEqual({ ok: false, error: 'Synthetic output failure', outcome })
+  }
+  fake.result = { ...valid, text: ' ' }
+  expect(await generateReplyText(input)).toMatchObject({ ok: false, outcome: 'invalid_output' })
+  expect(fake.ai).toHaveBeenCalledTimes(4)
 })

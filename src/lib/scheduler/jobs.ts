@@ -22,13 +22,14 @@ import { isMockMode } from '@/lib/env'
 import { generateNewPost } from '@/lib/services/content-generator'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
+import { GENERATION_WINDOW, generationSlotTiming } from '@/lib/scheduler/generation-window'
 export { planToday } from '@/lib/scheduler/planner'
 import { scanInbox } from '@/lib/services/media-manager'
 import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
-import type { PostRow } from '@/lib/services/queue'
+import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
 import { refreshTokenNow } from '@/lib/services/token-manager'
 import { getSettings, hasToken, setSetting } from '@/lib/settings'
@@ -37,6 +38,7 @@ import {
   formatSeoul,
   parseDbTime,
   nowIso,
+  sqlTime,
   toIso,
 } from '@/lib/time'
 
@@ -57,11 +59,11 @@ export type JobDef = {
  */
 const GEN_LEAD_MINUTES = PLAN_BUFFER_MINUTES
 /** 예정 시각을 이만큼 넘긴 슬롯은 포기한다 — 계획과 다른 시간대에 올리는 건 의미가 없다 */
-const SLOT_STALE_MINUTES = 120
+const SLOT_STALE_MINUTES = GENERATION_WINDOW.staleMinutes
 /** 한 주기에 생성할 슬롯 수 — 1개에 30~60초라 주기(5분)를 넘기지 않게 제한한다 */
 const MAX_GEN_PER_CYCLE = 2
 /** 생성 실패 재시도 한도. posts.attempt_count 를 같이 쓴다 */
-const MAX_GEN_ATTEMPTS = 3
+const MAX_GEN_ATTEMPTS = GENERATION_WINDOW.maxAttempts
 /** 한 주기에 게시를 시도할 최대 개수 (1건에 30초~5분) */
 const MAX_PUBLISH_PER_CYCLE = 3
 /** 'publishing' 에 이만큼 머물러 있으면 프로세스가 중단된 것으로 본다 */
@@ -77,12 +79,15 @@ const MAX_REPLY_DRAFTS_PER_CYCLE = 3
 
 /** 채울 수 없게 된 슬롯을 닫는다 (승인 큐에서 사라지고 이력에는 사유가 남는다) */
 function dropSlot(slot: PostRow, reason: string): void {
-  getDb()
+  const changed = getDb()
     .prepare(
-      `UPDATE posts SET status='rejected', error=?, updated_at=${SQL_NOW}
-        WHERE id=? AND status='draft' AND generation_token IS NULL`,
+      `UPDATE posts SET status='rejected', error=?, content_revision=content_revision+1, updated_at=${SQL_NOW}
+        WHERE id=? AND type='post' AND status='draft' AND text='' AND generation_token IS NULL
+          AND publication_uncertain=0 AND threads_container_id IS NULL AND content_revision=? AND scheduled_at IS ?
+          AND NOT EXISTS (SELECT 1 FROM post_media WHERE post_id=posts.id)`,
     )
-    .run(reason, slot.id)
+    .run(reason, slot.id, slot.content_revision, slot.scheduled_at)
+  if (changed.changes !== 1) return
   logWarn('scheduler', `예약 슬롯 #${slot.id} 을 닫았습니다: ${reason}`, {
     scheduledAt: slot.scheduled_at,
   })
@@ -99,25 +104,27 @@ export async function generateDueSlots(): Promise<void> {
   // A failed boot plan must be retried today, not only at tomorrow's 00:05 tick.
   await planToday()
   const nowMs = Date.now()
-  const cutoff = toIso(new Date(nowMs + GEN_LEAD_MINUTES * 60_000))
+  const cutoff = new Date(nowMs + GEN_LEAD_MINUTES * 60_000).toISOString()
   const slots = getDb()
     .prepare(
       `SELECT * FROM posts
         WHERE type='post' AND status='draft' AND text=''
           AND generation_token IS NULL AND publication_uncertain=0
-          AND scheduled_at IS NOT NULL AND scheduled_at <= ?
+          AND threads_container_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM post_media WHERE post_id=posts.id)
+          AND scheduled_at IS NOT NULL AND (${sqlTime('scheduled_at')} IS NULL OR ${sqlTime('scheduled_at')} <= julianday(?))
           AND attempt_count < ?
-        ORDER BY scheduled_at
+        ORDER BY ${sqlTime('scheduled_at')},id
         LIMIT ?`,
     )
     .all(cutoff, MAX_GEN_ATTEMPTS, MAX_GEN_PER_CYCLE) as PostRow[]
   if (slots.length === 0) return
 
   // 예정 시각을 한참 넘긴 슬롯은 지금 채워도 의미가 없다 (맥이 자고 있었던 경우 등)
-  const staleBefore = toIso(new Date(nowMs - SLOT_STALE_MINUTES * 60_000))
   const fresh = slots.filter((s) => {
-    if (s.scheduled_at! >= staleBefore) return true
-    dropSlot(s, `예정 시각이 ${SLOT_STALE_MINUTES}분 넘게 지나 건너뜁니다.`)
+    const timing = generationSlotTiming(s.scheduled_at, nowMs)
+    if (timing === 'ready') return true
+    if (timing !== 'future') dropSlot(s, timing === 'invalid' ? '예약 시각이 올바르지 않아 생성하지 않습니다.' : `예정 시각이 ${SLOT_STALE_MINUTES}분 넘게 지나 건너뜁니다.`)
     return false
   })
   if (fresh.length === 0) return
@@ -149,9 +156,25 @@ export async function generateDueSlots(): Promise<void> {
   }
 
   for (const slot of fresh) {
-    const result = await generateNewPost({ media: 'auto', slotPostId: slot.id })
+    if (!isClaudeConfigured() || (!hasToken() && !isMockMode()) || apiPause('publish')) break
+    const current = getPost(slot.id)
+    if (!current || current.content_revision !== slot.content_revision || current.scheduled_at !== slot.scheduled_at ||
+        current.status !== 'draft' || current.type !== 'post' || current.text || current.generation_token ||
+        current.publication_uncertain || current.threads_container_id || current.attempt_count >= MAX_GEN_ATTEMPTS) continue
+    const timing = generationSlotTiming(current.scheduled_at)
+    if (timing !== 'ready') {
+      if (timing !== 'future') dropSlot(current, timing === 'invalid' ? '예약 시각이 올바르지 않아 생성하지 않습니다.' : `예정 시각이 ${SLOT_STALE_MINUTES}분 넘게 지나 건너뜁니다.`)
+      continue
+    }
+    const result = await generateNewPost({ media: 'auto', slotPostId: slot.id,
+      schedulerSlot: { revision: slot.content_revision, scheduledAt: slot.scheduled_at } })
 
     if (result.ok || result.skipped) continue
+    // The generator persisted a pending inspection row before releasing its lease.
+    if (result.outcome === 'unknown' || result.outcome === 'invalid_output') {
+      logWarn('scheduler', `예약 슬롯 #${slot.id} 본문 생성을 수동 확인 대기로 중단했습니다: ${result.error}`)
+      continue
+    }
 
     const attempts = slot.attempt_count + 1
     const giveUp = attempts >= MAX_GEN_ATTEMPTS
@@ -188,15 +211,15 @@ export async function generateDueSlots(): Promise<void> {
  * 일반 승인 버튼으로 이 보호를 풀 수 없도록 게시 결과 불명 표시도 남긴다.
  */
 export function recoverStuckPublishing(olderThanMinutes = STUCK_PUBLISH_MINUTES): number {
-  const cutoff = toIso(new Date(Date.now() - olderThanMinutes * 60_000))
+  const cutoff = new Date(Date.now() - olderThanMinutes * 60_000).toISOString()
   const rows = getDb()
-    .prepare("SELECT id FROM posts WHERE status='publishing' AND updated_at <= ?")
+    .prepare(`SELECT id FROM posts WHERE status='publishing' AND (${sqlTime('updated_at')} IS NULL OR ${sqlTime('updated_at')} <= julianday(?))`)
     .all(cutoff) as { id: number }[]
   if (rows.length === 0) return 0
 
   const stmt = getDb().prepare(
     `UPDATE posts SET status='failed', publication_uncertain=1, error=?, updated_at=${SQL_NOW}
-      WHERE id=? AND status='publishing' AND updated_at <= ?`,
+      WHERE id=? AND status='publishing' AND (${sqlTime('updated_at')} IS NULL OR ${sqlTime('updated_at')} <= julianday(?))`,
   )
   const reason =
     '게시 작업이 오래 완료되지 않아 재시도를 중단했습니다. Threads에서 실제 게시 여부 확인이 필요합니다.'
@@ -221,7 +244,7 @@ export async function publishDue(): Promise<void> {
   if (!hasToken() && !isMockMode()) return
   if (apiPause('publish')) return
 
-  const due = dueForPublish(toIso(new Date()), MAX_PUBLISH_PER_CYCLE)
+  const due = dueForPublish(new Date().toISOString(), MAX_PUBLISH_PER_CYCLE)
   if (due.length === 0) return
 
   for (const post of due) {

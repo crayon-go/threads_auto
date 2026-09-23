@@ -82,6 +82,7 @@ vi.mock('sharp', () => ({ default: (bytes: Buffer) => {
   if (!Buffer.isBuffer(bytes)) throw new Error('Decoder accepts in-memory bytes only')
   const image = {
     metadata: async () => ({ format: 'png', width: 640, height: 480 }),
+    stats: async () => ({}),
     rotate: () => image,
     raw: () => image,
     toBuffer: async () => ({ data: bytes, info: { width: 640, height: 480 } }),
@@ -267,6 +268,7 @@ describe('publisher with real binding and byte verification', () => {
     const publishing = publishPost(id)
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fake.cleanup).toHaveBeenCalledTimes(1)
+    expect(getPost(id)).toMatchObject({ threads_container_id: null, container_fingerprint: null })
     expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 0 })
     expect(asset(owned)).toMatchObject({ status: 'inbox', used_by_post_id: null })
     const media = getPostMedia(id)

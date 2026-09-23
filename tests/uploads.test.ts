@@ -270,11 +270,21 @@ describe('exclusive, immutable upload storage', () => {
 
   it('preserves distinct user intent with different keys and normal three-argument calls', async () => {
     const bytes = await image()
-    const results = await Promise.all([
-      saveUpload('same.png', bytes, 'person', { importKey: randomUUID() }),
-      saveUpload('same.png', bytes, 'scene', { importKey: randomUUID() }),
-      saveUpload('same.png', bytes, null), saveUpload('same.png', bytes),
-    ])
+    const keys = [randomUUID(), randomUUID()]
+    const attempts = [
+      () => saveUpload('same.png', bytes, 'person', { importKey: keys[0] }),
+      () => saveUpload('same.png', bytes, 'scene', { importKey: keys[1] }),
+      () => saveUpload('same.png', bytes, null), () => saveUpload('same.png', bytes),
+    ]
+    const results = await Promise.all(attempts.map((attempt) => attempt()))
+    // Excess concurrent decodes defer safely; retry the same intent once the admitted work settles.
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i]
+      if (!result.ok) {
+        expect(result.error).toContain('이미지 처리 중')
+        results[i] = await attempts[i]()
+      }
+    }
     expect(results.every((result) => result.ok)).toBe(true)
     expect(rows()).toHaveLength(4)
     expect(new Set(rows().map((row) => row.path)).size).toBe(4)

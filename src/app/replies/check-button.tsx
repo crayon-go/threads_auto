@@ -23,7 +23,10 @@ export function CheckButton({ canCallApi }: { canCallApi: boolean }) {
         loading={pending}
         disabled={!canCallApi}
         title={canCallApi ? '주기를 기다리지 않고 지금 답글을 가져옵니다' : '토큰을 먼저 등록하세요'}
-        onClick={() => startTransition(async () => setResult(await checkNow()))}
+        onClick={() => startTransition(async () => {
+          try { setResult(await checkNow()) }
+          catch { setResult({ ok: false, message: '수집 응답을 확인하지 못했습니다. 저장된 수집 상태를 확인하고 바로 반복 호출하지 마세요.' }) }
+        })}
       >
         지금 확인
       </Button>

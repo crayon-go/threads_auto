@@ -38,7 +38,7 @@ vi.mock('sharp', () => ({ default: (p: string | Buffer) => {
   if (typeof p === 'string' && !fake.bytes.has(p)) throw new Error('Unexpected image path')
   const image = {
     metadata: async () => ({ width: 640, height: 480, format: 'jpeg' }),
-    stats: async () => ({}),
+    stats: async () => { fake.onDecode(); return {} },
     rotate: () => image, resize: () => image, jpeg: () => image, raw: () => image,
     toBuffer: async (options?: { resolveWithObject: boolean }) => {
       if (options?.resolveWithObject) {

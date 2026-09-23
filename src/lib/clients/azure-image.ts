@@ -1,12 +1,12 @@
 /**
- * Azure OpenAI gpt-image-2 이미지 편집 클라이언트.
+ * Azure OpenAI 이미지 편집 클라이언트. 배포명은 환경 설정에서 선택한다.
  *
  * 설계 근거 (공식 문서 확인 사항)
  * - **v1 preview 경로**를 쓴다: `POST {endpoint}/openai/v1/images/edits?api-version=preview`.
  *   구식 `deployments/{d}/images/edits` 경로는 size 가 고정 enum(1024x1024 등)이라
- *   gpt-image-2 의 임의 해상도를 못 쓴다. 배포명은 body 의 `model` 로 넘긴다.
- * - **`input_fidelity: "high"` 가 핵심**이다. 문서: "faces are preserved more accurately
- *   than in standard mode". 사용자 본인 사진의 얼굴이 바뀌면 안 되므로 항상 high 로 보낸다.
+ *   배포명은 body 의 `model` 로 넘긴다. 새 배포의 파라미터 지원은 별도 확인이 필요하다.
+ * - 기존 배포에는 `input_fidelity: "high"`를 보낸다. Sunburst는 이 필드를 거부하므로 제외한다.
+ *   원본 보존은 프롬프트와 결과 검토가 필요하며 파라미터만으로 보장하지 않는다.
  * - multipart/form-data 지만 **Content-Type 헤더를 직접 세팅하지 않는다** — FormData 가
  *   boundary 를 만들어야 한다. 헤더는 api-key 만 넣는다.
  * - 응답은 항상 base64(`data[0].b64_json`). gpt-image 계열은 URL 을 주지 않는다.
@@ -58,14 +58,24 @@ function deploymentName(): string {
   return (
     optionalEnv('AZURE_OPENAI_DEPLOYMENT') ??
     optionalEnv('AZURE_OPENAI_DEPLOYMENT_2') ??
-    'gpt-image-2'
+    'gpt-image-2.5-sunburst'
   )
 }
 
+function resourceEndpoint(): string {
+  const endpoint = new URL(requireEnv('AZURE_OPENAI_ENDPOINT'))
+  const pathname = endpoint.pathname.replace(/\/+$/, '')
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+      !['', '/openai/v1', '/openai/v1/images/generations', '/openai/v1/images/edits'].includes(pathname)) {
+    throw new AzureImageError('Azure endpoint must be an HTTPS resource or v1 image API URL without credentials or query parameters.', 400)
+  }
+  return endpoint.origin
+}
+
 function editsUrl(): string {
-  const endpoint = requireEnv('AZURE_OPENAI_ENDPOINT').replace(/\/+$/, '')
   // api-version 은 v1 경로에서 'preview' 고정이다. 예전 날짜 버전이 들어와도 무시한다.
-  return `${endpoint}/openai/v1/images/edits?api-version=preview`
+  // Generations URLs identify the resource; source-photo workflows must still use edits.
+  return `${resourceEndpoint()}/openai/v1/images/edits?api-version=preview`
 }
 
 type EditResponse = {
@@ -259,9 +269,10 @@ async function editImageOnce(opts: EditImageOptions, deadline: number, checkActi
   // Node 의 Blob 은 Uint8Array 를 받는다. 파일명을 넘겨야 Azure 가 형식을 인식한다.
   form.set('image', new Blob([new Uint8Array(bytes)], { type: mime }), path.basename(opts.imagePath))
   form.set('prompt', opts.prompt)
-  form.set('model', opts.model?.trim() || deploymentName())
-  // 얼굴 보존의 핵심 파라미터
-  form.set('input_fidelity', 'high')
+  const model = opts.model?.trim() || deploymentName()
+  form.set('model', model)
+  // Sunburst rejects this field with invalid_input_fidelity_model; retain it for existing deployments.
+  if (model !== 'gpt-image-2.5-sunburst') form.set('input_fidelity', 'high')
   form.set('quality', opts.quality ?? 'high')
   // 상한 8은 API 제한이 아니라 이 앱의 UI 상한이다 (1~8 선택)
   const count = Math.min(8, Math.max(1, Math.trunc(opts.n ?? 1)))
@@ -366,7 +377,7 @@ export type ImageModel = { deployment: string; model: string }
  * 이 경로만 구식 `2023-03-15-preview` api-version 을 쓴다 (v1 에는 대응 경로가 없다).
  */
 export async function listImageModels(): Promise<ImageModel[]> {
-  const endpoint = requireEnv('AZURE_OPENAI_ENDPOINT').replace(/\/+$/, '')
+  const endpoint = resourceEndpoint()
   const apiKey = requireEnv('AZURE_OPENAI_API_KEY')
   const { res, raw } = await request(`${endpoint}/openai/deployments?api-version=2023-03-15-preview`, {
     headers: { 'api-key': apiKey },

@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { draftNow, writeReplyAction } from '../src/app/replies/actions'
-import { draftPendingReplies, draftReplyFor, getReply, listRepliesForView } from '../src/lib/services/reply-monitor'
-import { createDraft } from '@/lib/services/composer'
+import { draftPendingReplies, draftReplyFor, getReply, ignoreReply, listRepliesForView, resetReply } from '../src/lib/services/reply-monitor'
+import { approvePost, createDraft } from '@/lib/services/composer'
 import { generateReplyText } from '@/lib/services/content-generator'
 import { getPost, listPosts } from '@/lib/services/queue'
 import { setSetting } from '@/lib/settings'
-import { db } from './setup'
+import { getPersona } from '@/lib/services/persona'
+import { api, db } from './setup'
 
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
 vi.mock('@/lib/services/content-generator', () => ({ generateReplyText: vi.fn() }))
@@ -55,6 +56,59 @@ describe('manual reply approval protection', () => {
       draft_id: draft ? String(draft.id) : '', revision: draft ? String(draft.content_revision) : '' })) data.set(key, value)
     return data
   }
+
+  it('holds unknown reply output across two automatic ticks until an explicit reset and retry', async () => {
+    setSetting('auto_publish', true)
+    const id = incoming()
+    generate.mockResolvedValueOnce({ ok: false, error: 'Synthetic lost output', outcome: 'unknown' })
+    const first = await draftPendingReplies()
+    const postId = getReply(id)!.replied_post_id!
+    expect(first).toEqual([expect.objectContaining({ ok: false, postId: expect.any(Number), error: expect.stringContaining('unknown') })])
+    expect(getReply(id)).toMatchObject({ status: 'drafted', replied_post_id: postId })
+    expect(getPost(postId)).toMatchObject({ text: '', status: 'pending', type: 'reply', publication_uncertain: 0,
+      threads_container_id: null, error: expect.stringContaining('자동 재시도') })
+    expect(approvePost(postId)).toMatchObject({ ok: false })
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(await draftPendingReplies()).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(api.publishContainer).not.toHaveBeenCalled()
+
+    expect(resetReply(id)).toMatchObject({ ok: true })
+    expect(getPost(postId)?.status).toBe('rejected')
+    expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null })
+    expect(await draftReplyFor(id, { forceStatus: 'pending' })).toMatchObject({ ok: true })
+    expect(generate).toHaveBeenCalledTimes(2)
+  })
+
+  it('surfaces an invalid-output inspection hold that a human can fill without another AI call', async () => {
+    setSetting('auto_publish', true)
+    const id = incoming()
+    generate.mockResolvedValueOnce({ ok: false, error: 'Synthetic invalid output', outcome: 'invalid_output' })
+    const result = await draftNow(id)
+    expect(result).toMatchObject({ ok: false, postId: expect.any(Number), message: expect.stringContaining('invalid_output') })
+    expect(getPost(result.postId!)).toMatchObject({ text: '', status: 'pending', publication_uncertain: 0 })
+    expect(await draftPendingReplies()).toEqual([])
+    expect(await writeReplyAction(null, form(id, 'Human replacement'))).toMatchObject({ ok: true, postId: result.postId })
+    expect(getPost(result.postId!)).toMatchObject({ text: 'Human replacement', status: 'pending', generated_by: null, error: null })
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(api.publishContainer).not.toHaveBeenCalled()
+  })
+
+  it('does not create an unknown-output inspection hold after a concurrent ignore', async () => {
+    const id = incoming()
+    let finish!: () => void
+    generate.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ ok: false, error: 'Synthetic lost output', outcome: 'unknown' })
+    }))
+    const pending = draftReplyFor(id)
+    expect(ignoreReply(id)).toMatchObject({ ok: true })
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(getReply(id)).toMatchObject({ status: 'ignored', replied_post_id: null })
+    expect(replies()).toEqual([])
+    expect(await draftPendingReplies()).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
 
   it('stores human replies pending without AI and rejects replay of an outdated new-draft form', async () => {
     setSetting('auto_publish', true)
@@ -216,6 +270,50 @@ describe('manual reply approval protection', () => {
     finish()
     expect(await pending).toMatchObject({ ok: false })
     expect(replies()).toEqual([])
+  })
+
+  it.each(['text', 'ownership', 'parent', 'deleted', 'local-text', 'missing-arrives'])('discards changed ancestor history during generation: %s', async (change) => {
+    const id = incoming()
+    const rootId = getReply(id)!.root_post_id
+    db.prepare("UPDATE incoming_replies SET parent_reply_id='ancestor' WHERE id=?").run(id)
+    if (change === 'local-text') {
+      db.prepare(`INSERT INTO posts(type,text,status,threads_media_id,reply_to_threads_id)
+        VALUES ('reply','Earlier answer','published','ancestor','synthetic-root')`).run()
+    } else if (change !== 'missing-arrives') {
+      db.prepare(`INSERT INTO incoming_replies(threads_reply_id,root_post_id,parent_reply_id,text)
+        VALUES ('ancestor',?,'synthetic-root','Earlier question')`).run(rootId)
+    }
+    const finish = deferredGeneration()
+    const pending = draftReplyFor(id)
+    const history = generate.mock.calls[0][0].history
+    expect(history).toEqual(change === 'missing-arrives' ? [] : [{ from: change === 'local-text' ? 'me' : 'them', text: change === 'local-text' ? 'Earlier answer' : 'Earlier question' }])
+    if (change === 'text') db.prepare("UPDATE incoming_replies SET text='Changed ancestor' WHERE threads_reply_id='ancestor'").run()
+    if (change === 'ownership') db.prepare("UPDATE incoming_replies SET is_reply_owned_by_me=1 WHERE threads_reply_id='ancestor'").run()
+    if (change === 'parent') {
+      db.prepare("INSERT INTO incoming_replies(threads_reply_id,root_post_id,text) VALUES ('older',?,'Older context')").run(rootId)
+      db.prepare("UPDATE incoming_replies SET parent_reply_id='older' WHERE threads_reply_id='ancestor'").run()
+    }
+    if (change === 'deleted') db.prepare("DELETE FROM incoming_replies WHERE threads_reply_id='ancestor'").run()
+    if (change === 'local-text') db.prepare("UPDATE posts SET text='Changed local answer' WHERE threads_media_id='ancestor'").run()
+    if (change === 'missing-arrives') db.prepare("INSERT INTO incoming_replies(threads_reply_id,root_post_id,text) VALUES ('ancestor',?,'Late context')").run(rootId)
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(replies().filter((post) => post.status !== 'published')).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes the captured persona and discards a result after persona changes', async () => {
+    const id = incoming()
+    db.prepare("INSERT INTO personas(name,bio) VALUES ('Original persona','Original facts')").run()
+    const persona = getPersona()
+    const finish = deferredGeneration()
+    const pending = draftReplyFor(id)
+    expect(generate.mock.calls[0][0]).toMatchObject({ persona })
+    db.prepare("UPDATE personas SET bio='Changed facts'").run()
+    finish()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(replies()).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
   })
 
   it('rechecks an existing rejected draft that was approved during generation', async () => {

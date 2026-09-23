@@ -23,11 +23,12 @@ import {
   getMediaInsights,
   getUserInsights,
   type InsightMap,
+  type InsightsCredential,
 } from '@/lib/clients/threads'
 import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
-import { hasToken } from '@/lib/settings'
-import { SQL_NOW } from '@/lib/time'
+import { getSettings } from '@/lib/settings'
+import { SQL_NOW, sqlTime } from '@/lib/time'
 import { apiPause } from '@/lib/api-block'
 
 /** 게시물 지표를 갱신할 기간. 이보다 오래된 글의 수치는 사실상 움직이지 않는다. */
@@ -87,6 +88,8 @@ export type CollectResult = {
    * 토큰을 의심하게 된다. 이 경우만은 무엇을 해야 하는지 따로 안내해야 한다.
    */
   blocked: boolean
+  /** Stop feedback must not present an old account's completed work as the new account's data. */
+  connectionChanged?: boolean
 }
 
 /* ── 조회 ─────────────────────────────────────────────────── */
@@ -141,14 +144,17 @@ function hasAnyValue(map: InsightMap): boolean {
  * 특히 `clicks` 는 링크를 한 번도 붙이지 않은 계정에서 빈 응답이 오는데, 그것 때문에
  * 팔로워 추이가 끊기면 대시보드의 가장 중요한 선이 사라진다.
  */
-async function collectAccountSnapshot(errors: string[]): Promise<{ snapshot: boolean; halted?: ThreadsApiError }> {
+async function collectAccountSnapshot(errors: string[], credential: InsightsCredential, assertCurrent: () => void): Promise<{ snapshot: boolean; halted?: ThreadsApiError }> {
   let totals: InsightMap = {}
   let followers: InsightMap = {}
   let halted: ThreadsApiError | undefined
 
   try {
-    totals = await getUserInsights(USER_TOTAL_METRICS)
+    assertCurrent()
+    totals = await getUserInsights(USER_TOTAL_METRICS, { expectedCredential: credential })
+    assertCurrent()
   } catch (e) {
+    assertCurrent()
     const msg = e instanceof Error ? e.message : String(e)
     errors.push(`계정 지표: ${msg}`)
     // 계정 차단은 모든 엔드포인트가 같은 오류를 준다 → 팔로워 호출도 낭비다
@@ -161,8 +167,11 @@ async function collectAccountSnapshot(errors: string[]): Promise<{ snapshot: boo
   }
 
   try {
-    followers = await getUserInsights(['followers_count'])
+    assertCurrent()
+    followers = await getUserInsights(['followers_count'], { expectedCredential: credential })
+    assertCurrent()
   } catch (e) {
+    assertCurrent()
     const msg = e instanceof Error ? e.message : String(e)
     errors.push(`팔로워 수: ${msg}`)
     if (e instanceof ThreadsApiError && (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError)) halted = e
@@ -174,7 +183,9 @@ async function collectAccountSnapshot(errors: string[]): Promise<{ snapshot: boo
     return { snapshot: false, halted }
   }
 
-  getDb()
+  getDb().transaction(() => {
+    assertCurrent()
+    getDb()
     .prepare(
       `INSERT INTO metrics_snapshots
          (taken_at, followers_count, views, likes, replies, reposts, quotes, clicks)
@@ -189,6 +200,8 @@ async function collectAccountSnapshot(errors: string[]): Promise<{ snapshot: boo
       quotes: merged.quotes ?? null,
       clicks: merged.clicks ?? null,
     })
+    assertCurrent()
+  }).immediate()
   return { snapshot: true, halted }
 }
 
@@ -199,9 +212,9 @@ function recentPublishedPosts(): TargetPost[] {
   return getDb()
     .prepare(
       `SELECT id, threads_media_id FROM posts
-        WHERE status='published' AND threads_media_id IS NOT NULL
-          AND published_at >= datetime('now', ?)
-        ORDER BY published_at DESC
+        WHERE status='published' AND publication_uncertain=0 AND threads_media_id IS NOT NULL
+          AND ${sqlTime('published_at')} >= julianday('now', ?)
+        ORDER BY ${sqlTime('published_at')} DESC,id DESC
         LIMIT ?`,
     )
     .all(`-${POST_LOOKBACK_DAYS} days`, POST_LIMIT) as TargetPost[]
@@ -221,13 +234,25 @@ export async function collectMetrics(): Promise<CollectResult> {
     errors: [],
     blocked: false,
   }
-  if (!hasToken() && !isMockMode()) return result
+  const settings = getSettings({ strict: true })
+  const credential: InsightsCredential = Object.freeze({ token: settings.threads_access_token,
+    revision: settings.token_credential_revision, userId: settings.threads_user_id })
+  const assertCurrent = () => {
+    const current = getSettings({ strict: true })
+    if (current.threads_access_token !== credential.token || current.token_credential_revision !== credential.revision ||
+        current.threads_user_id !== credential.userId) {
+      result.connectionChanged = true
+      throw new Error('수집 중 계정 연결이 변경돼 새 요청과 미완료 결과 저장을 중단했습니다.')
+    }
+  }
+  if (!credential.token && !isMockMode()) return result
   const pause = apiPause('insights')
   if (pause) return { ...result, blocked: pause.reason === 'access', errors: [pause.message] }
 
   try {
-    const collected = await collectAccountSnapshot(result.errors)
+    const collected = await collectAccountSnapshot(result.errors, credential, assertCurrent)
     result.snapshot = collected.snapshot
+    assertCurrent()
     if (collected.halted) {
       result.blocked = collected.halted.isAccessBlocked
       return result
@@ -252,41 +277,56 @@ export async function collectMetrics(): Promise<CollectResult> {
   )
 
   for (const post of posts) {
-    const pause = apiPause('insights')
-    if (pause) { result.errors.push(pause.message); result.blocked = pause.reason === 'access'; break }
-    let insights: InsightMap
+    let fetched = false
     try {
-      insights = await getMediaInsights(post.threads_media_id)
+      assertCurrent()
+      const pause = apiPause('insights')
+      if (pause) { result.errors.push(pause.message); result.blocked = pause.reason === 'access'; break }
+      const insights = await getMediaInsights(post.threads_media_id, { expectedCredential: credential })
+      fetched = true
+      assertCurrent()
+
+      // REPOST_FACADE can return no values; do not record missing metrics as zero.
+      if (!hasAnyValue(insights)) {
+        result.postsSkipped++
+        continue
+      }
+      const stored = getDb().transaction(() => {
+        assertCurrent()
+        const current = getDb().prepare("SELECT threads_media_id FROM posts WHERE id=? AND status='published' AND publication_uncertain=0")
+          .get(post.id) as { threads_media_id: string } | undefined
+        if (current?.threads_media_id !== post.threads_media_id) return false
+        insert.run({
+          post_id: post.id,
+          views: insights.views ?? null,
+          likes: insights.likes ?? null,
+          replies: insights.replies ?? null,
+          reposts: insights.reposts ?? null,
+          quotes: insights.quotes ?? null,
+          shares: insights.shares ?? null,
+        })
+        assertCurrent()
+        return true
+      }).immediate()
+      if (stored) result.postsUpdated++
+      else result.errors.push(`#${post.id}: 게시물 연결이 변경돼 지표를 저장하지 않았습니다.`)
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
+      let failure = e
+      let scopeUnavailable = false
+      try { assertCurrent() } catch (changed) { failure = changed; scopeUnavailable = true }
+      const msg = failure instanceof Error ? failure.message : String(failure)
       result.errors.push(`#${post.id}: ${msg}`)
+      // A storage/local failure is not permission to spend more API calls on later posts.
+      if (scopeUnavailable || fetched || !(e instanceof ThreadsApiError)) break
       // 토큰이 죽었거나 쿼터를 넘겼거나 차단됐으면 나머지 게시물도 전부 실패한다 → 즉시 중단
       if (e instanceof ThreadsApiError) {
         if (e.isAccessBlocked) result.blocked = true
         if (e.requestSent === false || e.isAuthError || e.isRateLimited || e.isAccessBlocked || e.isPermissionError) break
       }
-      continue
     }
-
-    // REPOST_FACADE 게시물은 빈 배열이 온다 → 0 으로 저장하면 성과가 0 인 글로 오해된다
-    if (!hasAnyValue(insights)) {
-      result.postsSkipped++
-      continue
-    }
-
-    insert.run({
-      post_id: post.id,
-      views: insights.views ?? null,
-      likes: insights.likes ?? null,
-      replies: insights.replies ?? null,
-      reposts: insights.reposts ?? null,
-      quotes: insights.quotes ?? null,
-      shares: insights.shares ?? null,
-    })
-    result.postsUpdated++
   }
 
-  const summary = `지표 수집 완료 — 게시물 ${result.postsUpdated}건${
+  const summary = `${result.connectionChanged ? '지표 수집 중단' : '지표 수집 완료'} — 게시물 ${result.postsUpdated}건${
     result.postsSkipped > 0 ? `, 값 없음 ${result.postsSkipped}건` : ''
   }`
   if (result.errors.length > 0) {

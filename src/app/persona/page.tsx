@@ -1,6 +1,7 @@
 import { PageHeader } from '@/components/ui'
 import { PersonaForm } from './persona-form'
 import { getPersona } from '@/lib/services/persona'
+import { personaEditVersion } from '@/lib/services/edit-versions'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,7 +23,7 @@ export default async function PersonaPage() {
       />
 
       <div className="flex flex-col gap-3">
-        <PersonaForm persona={persona} />
+        <PersonaForm persona={persona} version={personaEditVersion(persona)} />
       </div>
     </>
   )

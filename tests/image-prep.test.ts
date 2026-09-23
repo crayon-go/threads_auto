@@ -51,14 +51,18 @@ describe('image preparation with synthetic buffers and a mocked filesystem', () 
     expect(checkImage({ width: 320, height: 1000, format: 'jpeg', bytes: 100 })).toBeNull()
   })
 
-  it('normalizes EXIF even when size and byte limits already fit', async () => {
-    const original = await image(800, 400, 'jpeg', 6)
+  it.each([2, 3, 4, 5, 6, 7, 8])('normalizes EXIF orientation %i even when size and byte limits already fit', async (orientation) => {
+    const original = await image(800, 400, 'jpeg', orientation)
+    const width = orientation >= 5 ? 400 : 800
+    const height = orientation >= 5 ? 800 : 400
     disk.files.set('/synthetic/exif.jpg', original)
+    expect(await readImageInfo('/synthetic/exif.jpg')).toMatchObject({ width, height })
     const prepared = await prepareImage('/synthetic/exif.jpg', '/synthetic/output')
-    expect(prepared).toMatchObject({ created: true, info: { width: 400, height: 800, format: 'jpeg' } })
+    expect(prepared).toMatchObject({ created: true, info: { width, height, format: 'jpeg' } })
     const meta = await sharp(disk.files.get(prepared.path)!).metadata()
     expect(meta.orientation).toBeUndefined()
-    expect(meta.width).toBe(400)
+    expect(meta.width).toBe(width)
+    expect(meta.height).toBe(height)
     expect(disk.files.get('/synthetic/exif.jpg')).toEqual(original)
   })
 
@@ -94,6 +98,22 @@ describe('image preparation with synthetic buffers and a mocked filesystem', () 
     const result = await prepareImage('/synthetic/wrong.png', '/synthetic/output')
     expect(result.created).toBe(true)
     expect(result.path).toMatch(/\.jpg$/)
+  })
+
+  it('finishes five parallel preparations of a small synthetic source without discarding outputs', async () => {
+    const source = '/synthetic/parallel.png'
+    disk.files.set(source, await image(640, 480))
+    const outcomes = await Promise.allSettled(Array.from({ length: 5 }, () => prepareForImageEdit(source, '/synthetic/output')))
+    const results = outcomes.map((outcome) => {
+      if (outcome.status === 'rejected') throw outcome.reason
+      return outcome.value
+    })
+    expect(new Set(results.map((result) => result.path)).size).toBe(5)
+    for (const result of results) {
+      expect(result).toMatchObject({ created: true, info: { width: 640, height: 480, format: 'jpeg' } })
+      expect(disk.files.has(result.path)).toBe(true)
+    }
+    expect(disk.writeFile).toHaveBeenCalledTimes(5)
   })
 
   it('rejects unachievable byte caps without leaving an oversized output', async () => {

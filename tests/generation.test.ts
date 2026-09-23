@@ -214,7 +214,7 @@ describe('generation ownership', () => {
     },
   )
 
-  it('leaves a newer worker lock, content, attachments, and reservations untouched on old failure', async () => {
+  it.each(['local', 'unknown'])('leaves a newer worker lock, content, attachments, and reservations untouched on old %s failure', async (outcome) => {
     const id = draft('', 'draft')
     asset('old.jpg')
     const ai = deferred<typeof generated>()
@@ -226,7 +226,7 @@ describe('generation ownership', () => {
       text='NEWER' WHERE id=?`).run(id)
     image(id)
     const attachments = getPostMedia(id)
-    ai.reject(new Error('Old worker failed'))
+    ai.reject(Object.assign(new Error('Old worker failed'), { outcome }))
     expect(await operation).toMatchObject({ ok: false, skipped: true })
     expect(getPost(id)).toMatchObject({ text: 'NEWER', generation_token: 'new-worker' })
     expect(getPostMedia(id)).toEqual(attachments)
@@ -276,6 +276,27 @@ describe('generation ownership', () => {
     } else {
       expect(db.prepare('SELECT id FROM posts').all()).toEqual([{ id: other }])
     }
+    expect(getPost(other)).toEqual(otherPost)
+    expect(getPostMedia(other)).toEqual(otherMedia)
+    expect(db.prepare('SELECT * FROM media_assets WHERE used_by_post_id=?').get(other)).toEqual(otherAsset)
+  })
+
+  it.each([false, true])('retains held paid generation and releases only its unbound reservations (slot=%s)', async (slot) => {
+    const id = slot ? draft('', 'draft') : undefined
+    const other = draft()
+    image(other)
+    const otherPost = getPost(other)
+    const otherMedia = getPostMedia(other)
+    const otherAsset = db.prepare('SELECT * FROM media_assets WHERE used_by_post_id=?').get(other)
+    const { assetId } = asset('held.jpg')
+    fake.ai.mockRejectedValueOnce(Object.assign(new Error('Paid response lost'), { outcome: 'unknown' }))
+    const result = await generateNewPost({ slotPostId: id, media: 1 })
+    expect(result).toMatchObject({ ok: false, outcome: 'unknown', postId: id ?? expect.any(Number) })
+    if (result.ok || result.postId === undefined) throw new Error('Expected retained failed generation')
+    expect(getPost(result.postId)).toMatchObject({ status: 'pending', text: '', generation_token: null, generation_started_at: null })
+    expect(getPostMedia(result.postId)).toEqual([])
+    expect(db.prepare('SELECT status, used_by_post_id FROM media_assets WHERE id=?').get(assetId))
+      .toEqual({ status: 'inbox', used_by_post_id: null })
     expect(getPost(other)).toEqual(otherPost)
     expect(getPostMedia(other)).toEqual(otherMedia)
     expect(db.prepare('SELECT * FROM media_assets WHERE used_by_post_id=?').get(other)).toEqual(otherAsset)
@@ -339,6 +360,22 @@ describe('regeneration snapshots', () => {
     fake.ai.mockRejectedValueOnce(new Error('Synthetic AI failure'))
     expect(await regeneratePost(id)).toMatchObject({ ok: false, error: 'Synthetic AI failure' })
     expect(getPost(id)).toMatchObject({ text: 'OLD', status: 'pending', generation_token: null, generation_started_at: null })
+  })
+
+  it('holds invalid paid regeneration and releases only newly acquired reservations', async () => {
+    const id = draft('OLD', 'approved')
+    image(id)
+    image(id, 1)
+    db.prepare("UPDATE posts SET media_type='CAROUSEL' WHERE id=?").run(id)
+    const attachments = getPostMedia(id)
+    db.prepare("UPDATE media_assets SET status='inbox', used_by_post_id=NULL WHERE id=?").run(attachments[1].asset_id)
+    fake.ai.mockRejectedValueOnce(Object.assign(new Error('Invalid paid output'), { outcome: 'invalid_output' }))
+    expect(await regeneratePost(id)).toMatchObject({ ok: false, postId: id, outcome: 'invalid_output' })
+    expect(getPost(id)).toMatchObject({ text: 'OLD', status: 'pending', generation_token: null, generation_started_at: null })
+    expect(getPostMedia(id)).toEqual(attachments)
+    expect(db.prepare('SELECT status, used_by_post_id FROM media_assets ORDER BY id').all()).toEqual([
+      { status: 'reserved', used_by_post_id: id }, { status: 'inbox', used_by_post_id: null },
+    ])
   })
 
   it.each(['revision', 'legacy-container', 'uncertain', 'reply', 'self_thread'])(

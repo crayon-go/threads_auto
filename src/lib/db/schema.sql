@@ -52,13 +52,22 @@ CREATE TABLE IF NOT EXISTS posts (
   container_fingerprint TEXT,
   publication_uncertain INTEGER NOT NULL DEFAULT 0,
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
-  publish_checked_at   TEXT,              -- 대기열 순환 및 실제 게시 요청 시작 시각
+  publish_checked_at   TEXT,              -- 대기열에서 마지막으로 확인한 시각
+  publish_dispatched_at TEXT,             -- 실제 전송 직전 기록. 대기열 확인 시각과 구분
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_posts_status       ON posts(status);
 CREATE INDEX IF NOT EXISTS idx_posts_scheduled_at ON posts(scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
+
+-- Retain receipts after post deletion; never recreate an old composition automatically.
+CREATE TABLE IF NOT EXISTS compose_requests (
+  request_key TEXT PRIMARY KEY,
+  request_fingerprint TEXT NOT NULL,
+  post_id INTEGER NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
 
 -- 게시물에 첨부된 미디어 (캐러셀은 position 0..2)
 CREATE TABLE IF NOT EXISTS post_media (
@@ -77,6 +86,14 @@ CREATE TABLE IF NOT EXISTS post_media (
   position       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_post_media_post ON post_media(post_id);
+
+-- A changed attachment must not erase the keys of uploads retained by an earlier attempt.
+CREATE TABLE IF NOT EXISTS post_hosted_objects (
+  object_key TEXT PRIMARY KEY,
+  post_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hosted_objects_post ON post_hosted_objects(post_id);
 
 -- 내 게시물에 달린 남의 답글
 CREATE TABLE IF NOT EXISTS incoming_replies (
@@ -100,6 +117,21 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
 );
 CREATE INDEX IF NOT EXISTS idx_incoming_status ON incoming_replies(status);
 CREATE INDEX IF NOT EXISTS idx_incoming_root   ON incoming_replies(root_post_id);
+
+CREATE TABLE IF NOT EXISTS reply_sync_state (
+  post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  media_id TEXT NOT NULL,
+  credential_fingerprint TEXT NOT NULL,
+  next_cursor TEXT,
+  seen_cursors TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','complete','blocked')),
+  pages_read INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 0,
+  last_checked_at TEXT,
+  last_completed_at TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_reply_sync_status ON reply_sync_state(status,last_checked_at);
 
 -- [사용 안 함] 키워드 소통 기능의 흔적. 기능은 2026-09 에 제거했다 (앱 심사에 비즈니스 인증이
 -- 필요해 개인 계정으로는 받을 수 없었다). 마이그레이션 1 이 이 표를 UPDATE 하므로 정의는 남긴다.

@@ -9,7 +9,7 @@ import { mediaBindingError } from './media-bindings'
 import { getPostMedia } from './queue'
 
 export class MediaIntegrityError extends Error {
-  constructor(message: string, readonly code: 'invalid' | 'variant-missing' = 'invalid') {
+  constructor(message: string, readonly code: 'invalid' | 'variant-missing' | 'busy' = 'invalid') {
     super(message)
     this.name = 'MediaIntegrityError'
   }
@@ -106,6 +106,9 @@ export async function verifyMediaSnapshot(snapshot: MediaSnapshot, postId?: numb
     assertMediaSnapshotCurrent(snapshot, postId, requireActive)
   } catch (error) {
     if (error instanceof MediaIntegrityError) throw error
+    if (error instanceof Error && 'code' in error && error.code === 'IMAGE_PREP_BUSY') {
+      throw new MediaIntegrityError(error.message, 'busy')
+    }
     throw new MediaIntegrityError('첨부 파일을 읽거나 확인할 수 없습니다. 파일이 손상되거나 삭제되지 않았는지 확인해 주세요.')
   }
 }

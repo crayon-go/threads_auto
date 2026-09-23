@@ -4,6 +4,7 @@ import { ScheduleForm } from './schedule-form'
 import { TokenForm } from './token-form'
 import type { ActionResult } from './actions'
 import { getSettings, publicSettings } from '@/lib/settings'
+import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { tokenStatus } from '@/lib/services/token-status'
 import {
   claudeBackend,
@@ -34,6 +35,7 @@ export default async function SettingsPage({
   const claudeModel =
     optionalEnv('CLAUDE_MODEL') ??
     (backend === 'bedrock' ? 'global.anthropic.claude-opus-5' : 'claude-opus-5')
+  const azureDeployment = optionalEnv('AZURE_OPENAI_DEPLOYMENT') ?? optionalEnv('AZURE_OPENAI_DEPLOYMENT_2')
   // 이 프로세스에서 실제로 등록됐는지 — ENABLE_SCHEDULER 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
@@ -84,8 +86,8 @@ export default async function SettingsPage({
             />
             <ReadyRow
               ok={ready.azureImage}
-              label="Azure OpenAI (gpt-image-2)"
-              hint="AZURE_OPENAI_API_KEY — 사진 변형"
+              label="Azure OpenAI 이미지"
+              hint={azureDeployment ? `${azureDeployment} · 사진 변형` : 'AZURE_OPENAI_API_KEY · 사진 변형'}
             />
             <ReadyRow
               ok={ready.metaApp}
@@ -239,7 +241,7 @@ export default async function SettingsPage({
         </Card>
 
         {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
-        <ScheduleForm settings={publicSettings(settings)} />
+        <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />
       </div>
     </>
   )

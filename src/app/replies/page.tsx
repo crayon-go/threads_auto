@@ -3,11 +3,13 @@ import { Alert, Card, EmptyState, LinkButton, PageHeader, Stat } from '@/compone
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
 import { countRepliesByStatus, listRepliesForView } from '@/lib/services/reply-monitor'
+import { listReplySyncForView } from '@/lib/services/reply-sync'
 import { getSettings, hasToken } from '@/lib/settings'
 import { STATUS_META } from '@/lib/status'
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { CheckButton } from './check-button'
 import { ReplyCard } from './reply-card'
+import { SyncProgress } from './sync-progress'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,6 +18,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
   const replyId = typeof query.reply === 'string' && /^\d+$/.test(query.reply) && Number.isSafeInteger(Number(query.reply)) && Number(query.reply) > 0 ? Number(query.reply) : undefined
   const replies = query.reply !== undefined && !replyId ? [] : listRepliesForView(100, replyId)
   const counts = countRepliesByStatus()
+  const syncProgress = listReplySyncForView()
   const settings = getSettings()
   const canCallApi = hasToken() || isMockMode()
   const claudeReady = isClaudeConfigured()
@@ -41,8 +44,8 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
         ) : null}
         {!canCallApi ? (
           <Alert tone="warn" title="토큰이 없어 답글을 가져올 수 없습니다">
-            설정 화면에서 Threads 액세스 토큰을 등록하면 {settings.reply_check_interval_min}분마다
-            자동으로 답글을 확인합니다.
+            설정 화면에서 Threads 액세스 토큰을 등록하세요. 자동 확인은 스케줄러가 실행 중일 때
+            {settings.reply_check_interval_min}분 주기로 동작합니다.
           </Alert>
         ) : null}
 
@@ -56,6 +59,8 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
             sub={`마지막 자동 확인 ${lastCheck}`}
           />
         </div>
+
+        <SyncProgress rows={syncProgress} />
 
         {replies.length === 0 ? (
           <Card>

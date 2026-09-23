@@ -155,6 +155,71 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs() })
 
 describe('Studio browser request identity', () => {
+  it('stops a timed-out source inspection without dispatching late paid work', async () => {
+    const blocked = deferred<{ width: number; height: number; format: string; bytes: number }>()
+    fake.info.mockReturnValueOnce(blocked.promise)
+    let result: Awaited<ReturnType<typeof startGeneration>> | undefined
+    const submission = startGeneration(null, form()).then((value) => { result = value })
+    try {
+      await flush()
+      await vi.advanceTimersByTimeAsync(60_001)
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining('시간') })
+      expect(fake.edit).not.toHaveBeenCalled()
+      expect(rows('studio_jobs')).toHaveLength(0)
+    } finally {
+      blocked.resolve({ width: 640, height: 480, format: 'jpeg', bytes: sourceBytes.length })
+      await submission
+      await flush()
+    }
+    expect(fake.edit).not.toHaveBeenCalled()
+    expect(rows('studio_jobs')).toHaveLength(0)
+    expect([...fake.files.keys()]).toEqual([sourcePath])
+  })
+
+  it('keeps source admission occupied until timed-out native work really settles', async () => {
+    const one = deferred<{ width: number; height: number; format: string; bytes: number }>()
+    const two = deferred<{ width: number; height: number; format: string; bytes: number }>()
+    fake.info.mockReturnValueOnce(one.promise).mockReturnValueOnce(two.promise)
+    const first = startGeneration(null, form())
+    const second = startGeneration(null, form())
+    try {
+      await flush()
+      expect(await startGeneration(null, form())).toMatchObject({ ok: false })
+      expect(fake.write).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(60_001)
+      expect(await startGeneration(null, form())).toMatchObject({ ok: false })
+      expect(fake.write).toHaveBeenCalledTimes(2)
+    } finally {
+      const info = { width: 640, height: 480, format: 'jpeg', bytes: sourceBytes.length }
+      one.resolve(info); two.resolve(info)
+      await Promise.all([first, second])
+      await flush()
+    }
+    expect(fake.edit).not.toHaveBeenCalled()
+    expect(await startGeneration(null, form())).toMatchObject({ ok: true })
+    await flush()
+    expect(fake.edit).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not write after an exclusive source open finishes beyond the submission deadline', async () => {
+    const blocked = deferred<void>()
+    const ordinaryOpen = fake.open.getMockImplementation()!
+    fake.open.mockImplementationOnce(async (...args: unknown[]) => { await blocked.promise; return ordinaryOpen(...args) })
+    let result: Awaited<ReturnType<typeof startGeneration>> | undefined
+    const submission = startGeneration(null, form()).then((value) => { result = value })
+    try {
+      await flush()
+      await vi.advanceTimersByTimeAsync(60_001)
+      expect(result).toMatchObject({ ok: false })
+    } finally {
+      blocked.resolve()
+      await submission
+      await flush()
+    }
+    expect(fake.write).not.toHaveBeenCalled()
+    expect(fake.edit).not.toHaveBeenCalled()
+    expect([...fake.files.keys()]).toEqual([sourcePath])
+  })
   it('requires a stable UUID before any buffering or source IO', async () => {
     const data = form()
     data.delete('request_id')
@@ -601,6 +666,48 @@ describe('Explicit retries and safe deletion', () => {
     expect(await studio.deleteJob(parent.jobId)).toMatchObject({ ok: true, source: false })
     expect(fake.files.get(sourcePath)).toEqual(sourceBytes)
     expect(studio.getJob(child)?.retry_of).toBeNull()
+  })
+
+  it('serializes deletion of different jobs sharing a source, then deletes the final source', async () => {
+    const parent = completed()
+    const child = completed()
+    db.prepare('UPDATE studio_jobs SET retry_of=? WHERE id=?').run(parent.jobId, child.jobId)
+    const paused = deferred<void>()
+    fake.unlink.mockImplementationOnce(async (file: string) => { await paused.promise; fake.files.delete(file) })
+    const deleting = studio.deleteJob(child.jobId)
+    try {
+      expect(await studio.deleteJob(parent.jobId)).toMatchObject({ ok: false })
+      expect(studio.getJob(parent.jobId)?.delete_started_at).toBeNull()
+      expect(fake.files.get(sourcePath)).toEqual(sourceBytes)
+    } finally { paused.resolve(); await deleting }
+    expect(await studio.deleteJob(parent.jobId)).toMatchObject({ ok: true, source: true })
+    expect(fake.files.has(sourcePath)).toBe(false)
+    expect(rows('studio_jobs')).toHaveLength(0)
+  })
+
+  it('blocks new source-sharing jobs while a sibling deletion has pending intent', async () => {
+    const parent = completed()
+    const child = completed()
+    db.prepare("UPDATE studio_jobs SET status='failed' WHERE id=?").run(parent.jobId)
+    fake.unlink.mockRejectedValueOnce(new Error('Synthetic deletion failure'))
+    expect(await studio.deleteJob(child.jobId)).toMatchObject({ ok: false })
+    expect(() => job({ retryOf: parent.jobId })).toThrow('삭제')
+    expect(await studio.retryJob(parent.jobId)).toMatchObject({ ok: false })
+    expect(await studio.deleteJob(parent.jobId)).toMatchObject({ ok: false })
+    expect(fake.files.get(sourcePath)).toEqual(sourceBytes)
+    expect(fake.edit).not.toHaveBeenCalled()
+    expect(await studio.deleteJob(child.jobId)).toMatchObject({ ok: true, source: false })
+    expect(await studio.deleteJob(parent.jobId)).toMatchObject({ ok: true, source: true })
+  })
+
+  it('resumes the oldest interrupted deletion when legacy siblings both retain idle intent', async () => {
+    const first = completed()
+    const second = completed()
+    db.prepare('UPDATE studio_jobs SET delete_started_at=?').run(new Date().toISOString())
+    expect(await studio.deleteJob(second.jobId)).toMatchObject({ ok: false })
+    expect(await studio.deleteJob(first.jobId)).toMatchObject({ ok: true, source: false })
+    expect(await studio.deleteJob(second.jobId)).toMatchObject({ ok: true, source: true })
+    expect(fake.files.has(sourcePath)).toBe(false)
   })
 
   it('keeps the record on IO failure, releases delete lease, and supports retry after partial deletion', async () => {

@@ -33,8 +33,9 @@ const refreshed = { accessToken: NEW, obtainedAt: '2026-01-15T12:00:00.000Z', ex
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((yes) => { resolve = yes })
-  return { promise, resolve }
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
 }
 
 function unchangedExceptRevision(before: ReturnType<typeof getSettings>) {
@@ -45,6 +46,20 @@ function pendingCandidate(before: ReturnType<typeof getSettings>) {
   expect(getSettings()).toEqual({ ...before, token_refresh_candidate: expect.any(String) })
   expect(JSON.parse(getSettings().token_refresh_candidate)).toEqual({
     token: NEW, account: 'user-1', credentialRevision: before.token_credential_revision,
+  })
+}
+
+function failSettingsRead(at = 1) {
+  const prepare = db.prepare.bind(db)
+  let reads = 0
+  return vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+    const statement = prepare(sql)
+    if (sql === 'SELECT key, value FROM settings' && ++reads === at) {
+      vi.spyOn(statement, 'all').mockImplementation(() => {
+        throw new Error(`Synthetic SELECT failure ${OLD} ${NEW}`)
+      })
+    }
+    return statement
   })
 }
 
@@ -66,6 +81,139 @@ beforeEach(() => {
     token_obtained_at: issued, token_expires_at: expiry, token_revision: 0,
     token_credential_revision: 0, token_refresh_candidate: '',
     api_pause_state: 'synthetic-pause', api_blocked_at: issued })
+})
+
+it('does not report an old-token validation failure as a failure of an already installed replacement', async () => {
+  const oldProfile = deferred<{ id: string; username: string }>()
+  fake.profile.mockReturnValueOnce(oldProfile.promise)
+  const profile = refreshProfileInfo()
+  expect(await refreshTokenNow()).toMatchObject({ ok: true })
+  const installed = getSettings()
+  expect(installed.threads_access_token).toBe(NEW)
+  oldProfile.reject(new Error(`Old token rejected ${OLD}`))
+  expect(await profile).toMatchObject({ ok: false, error: expect.stringContaining('새로운 토큰 작업') })
+  expect(getSettings()).toEqual(installed)
+  expect(fake.refresh).toHaveBeenCalledTimes(1)
+})
+
+describe('strict token state reads', () => {
+  const readFailure = { ok: false, error: '토큰 설정을 읽지 못했습니다. 잠시 후 다시 시도하세요.' }
+
+  it.each([
+    ['save reservation', () => saveToken(NEW), 1],
+    ['rejected save reservation', () => saveToken(''), 1],
+    ['OAuth save reservation', () => saveExchangedToken(refreshed), 1],
+    ['profile entry', refreshProfileInfo, 1],
+    ['profile reservation', refreshProfileInfo, 2],
+    ['refresh entry', refreshTokenNow, 1],
+  ] as const)('fails closed before dispatch on %s read failure', async (_, operation, at) => {
+    setSettings({ token_revision: 41, token_credential_revision: 17 })
+    const rows = db.prepare('SELECT * FROM settings ORDER BY key').all()
+    const spy = failSettingsRead(at)
+    try {
+      const result = await operation()
+      expect(db.prepare('SELECT * FROM settings ORDER BY key').all()).toEqual(rows)
+      expect(fake.profile).not.toHaveBeenCalled()
+      expect(fake.debug).not.toHaveBeenCalled()
+      expect(fake.refresh).not.toHaveBeenCalled()
+      expect(fake.exchange).not.toHaveBeenCalled()
+      expect(result).toEqual(readFailure)
+    } finally { spy.mockRestore() }
+  })
+
+  it('aborts clear without guessing revisions or changing rows', () => {
+    setSettings({ token_revision: 41, token_credential_revision: 17 })
+    const rows = db.prepare('SELECT * FROM settings ORDER BY key').all()
+    const spy = failSettingsRead()
+    try {
+      expect(clearToken).toThrow(readFailure.error)
+      expect(db.prepare('SELECT * FROM settings ORDER BY key').all()).toEqual(rows)
+      expect(db.inTransaction).toBe(false)
+    } finally { spy.mockRestore() }
+  })
+
+  it.each([
+    ['save CAS', () => saveToken(NEW), 2],
+    ['profile post-validation', refreshProfileInfo, 3],
+    ['profile CAS', refreshProfileInfo, 4],
+    ['failed profile join check', refreshProfileInfo, 3],
+  ] as const)('keeps stored credentials and pause on %s read failure', async (stage, operation, at) => {
+    setSettings({ token_revision: 41, token_credential_revision: 17 })
+    if (stage === 'failed profile join check') fake.debug.mockResolvedValueOnce({ ...metadata, isValid: false })
+    const before = getSettings()
+    const spy = failSettingsRead(at)
+    try {
+      expect(await operation()).toEqual(readFailure)
+      expect(getSettings({ strict: true })).toEqual({ ...before, token_revision: 42 })
+      expect(fake.refresh).not.toHaveBeenCalled()
+    } finally { spy.mockRestore() }
+  })
+
+  it('does not persist a candidate using guessed scope after its refresh response', async () => {
+    const before = getSettings()
+    const spy = failSettingsRead(2)
+    try {
+      expect(await refreshTokenNow()).toEqual(readFailure)
+      expect(getSettings({ strict: true })).toEqual(before)
+      expect(fake.refresh).toHaveBeenCalledTimes(1)
+      expect(fake.profile).not.toHaveBeenCalled()
+      expect(fake.debug).not.toHaveBeenCalled()
+    } finally { spy.mockRestore() }
+    // The failed owner must not leave a settled promise in the refresh map.
+    expect(await refreshTokenNow()).toMatchObject({ ok: true })
+    expect(fake.refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([3, 4])('keeps the durable candidate and cleans up its owner after refresh read %s fails', async (at) => {
+    const before = getSettings()
+    const spy = failSettingsRead(at)
+    try {
+      expect(await refreshTokenNow()).toEqual(readFailure)
+      pendingCandidate(before)
+      expect(fake.profile).toHaveBeenCalledTimes(at === 3 ? 0 : 1)
+    } finally { spy.mockRestore() }
+    expect(await refreshProfileInfo()).toMatchObject({ ok: true })
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+    expect(getSettings()).toMatchObject({ threads_access_token: NEW, token_refresh_candidate: '', token_credential_revision: 1 })
+  })
+
+  it.each([['profile', refreshProfileInfo], ['refresh', refreshTokenNow]] as const)('does not dispatch candidate validation after an entry read fails (%s)', async (_, operation) => {
+    setSettings({ token_revision: 41, token_credential_revision: 17, token_refresh_candidate: JSON.stringify({
+      token: NEW, account: 'user-1', credentialRevision: 17,
+    }) })
+    const rows = db.prepare('SELECT * FROM settings ORDER BY key').all()
+    const spy = failSettingsRead()
+    try {
+      expect(await operation()).toEqual(readFailure)
+      expect(db.prepare('SELECT * FROM settings ORDER BY key').all()).toEqual(rows)
+      expect(fake.refresh).not.toHaveBeenCalled()
+      expect(fake.profile).not.toHaveBeenCalled()
+      expect(fake.debug).not.toHaveBeenCalled()
+    } finally { spy.mockRestore() }
+    expect(await operation()).toMatchObject({ ok: true })
+    expect(fake.refresh).not.toHaveBeenCalled()
+  })
+
+  it.each([['profile', refreshProfileInfo], ['refresh', refreshTokenNow]] as const)('retains the candidate when a newer-intent join read fails (%s)', async (_, operation) => {
+    const response = deferred<typeof refreshed>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const owner = refreshTokenNow()
+    expect(await saveToken('')).toMatchObject({ ok: false })
+    const before = getSettings()
+    const joining = operation()
+    // Candidate persistence and the owner's stale check succeed; the join's read fails.
+    const spy = failSettingsRead(3)
+    response.resolve(refreshed)
+    try {
+      const [ownerResult, joinedResult] = await Promise.all([owner, joining])
+      expect(ownerResult).toMatchObject({ ok: false })
+      expect(joinedResult).toEqual(readFailure)
+      pendingCandidate(before)
+      expect(fake.profile).not.toHaveBeenCalled()
+    } finally { spy.mockRestore() }
+    expect(await operation()).toMatchObject({ ok: true })
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('verified metadata', () => {
@@ -339,6 +487,169 @@ describe('durable refresh candidates', () => {
   })
 })
 
+describe('profile and token refresh joins', () => {
+  it.each([false, true])('joins before the candidate exists (newer rejected intent: %s)', async (newerIntent) => {
+    const response = deferred<typeof refreshed>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const refreshing = refreshTokenNow()
+    if (newerIntent) expect(await saveToken('')).toMatchObject({ ok: false })
+    const before = getSettings()
+    const profile = refreshProfileInfo()
+    const afterStart = getSettings()
+    response.resolve(refreshed)
+    const [refreshResult, profileResult] = await Promise.all([refreshing, profile])
+    expect(afterStart).toEqual(before)
+    expect(refreshResult).toMatchObject({ ok: !newerIntent })
+    expect(profileResult).toMatchObject({ ok: true, userId: 'user-1', username: 'synthetic-user', expiresAt: expiry })
+    expect(getSettings()).toMatchObject({ threads_access_token: NEW, token_refresh_candidate: '',
+      token_revision: before.token_revision + 1, token_credential_revision: 1, api_pause_state: '', api_blocked_at: '' })
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+    expect(fake.profile).toHaveBeenCalledExactlyOnceWith(NEW)
+    expect(fake.debug).toHaveBeenCalledExactlyOnceWith(NEW)
+  })
+
+  it.each([
+    ['before-candidate', 'valid'], ['candidate', 'valid'],
+    ['before-candidate', 'invalid-debug'], ['candidate', 'invalid-debug'],
+    ['before-candidate', 'failed-profile'], ['candidate', 'failed-profile'],
+  ] as const)('joins a later refresh at %s after %s old-token validation', async (stage, validation) => {
+    const oldMetadata = deferred<typeof metadata>()
+    const oldProfile = deferred<{ id: string; username: string }>()
+    const newMetadata = deferred<typeof metadata>()
+    const response = deferred<typeof refreshed>()
+    if (validation === 'failed-profile') fake.profile.mockReturnValueOnce(oldProfile.promise)
+    else fake.debug.mockReturnValueOnce(oldMetadata.promise)
+    const profile = refreshProfileInfo()
+    await Promise.resolve()
+    fake.debug.mockReturnValueOnce(newMetadata.promise)
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const refreshing = refreshTokenNow()
+    const before = getSettings()
+    if (stage === 'candidate') {
+      response.resolve(refreshed)
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    if (validation === 'failed-profile') oldProfile.reject(new Error(`Invalidated ${OLD}`))
+    else oldMetadata.resolve({ ...metadata, isValid: validation === 'valid' })
+    // Let profile validation finish while the refresh owner is still pending.
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    const afterValidation = getSettings()
+    response.resolve(refreshed)
+    newMetadata.resolve({ ...metadata, expiresAt: refreshed.expiresAt })
+    const results = await Promise.all([profile, refreshing])
+    expect(afterValidation).toMatchObject({ threads_access_token: OLD,
+      token_revision: before.token_revision, token_credential_revision: before.token_credential_revision,
+      api_pause_state: before.api_pause_state, api_blocked_at: before.api_blocked_at })
+    for (const result of results) expect(result).toMatchObject({ ok: true, expiresAt: refreshed.expiresAt })
+    expect(getSettings()).toMatchObject({ threads_access_token: NEW, token_refresh_candidate: '',
+      token_revision: 2, token_credential_revision: 1, token_expires_at: refreshed.expiresAt })
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+    expect(fake.profile.mock.calls).toEqual([[OLD], [NEW]])
+  })
+
+  it.each(['same-intent', 'newer-intent', 'profile-first', 'invalid-profile-first'] as const)('returns refresh failure without retrying (%s)', async (order) => {
+    const response = deferred<typeof refreshed>()
+    const oldMetadata = deferred<typeof metadata>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const profileFirst = order === 'profile-first' || order === 'invalid-profile-first'
+    if (profileFirst) fake.debug.mockReturnValueOnce(oldMetadata.promise)
+    const earlyProfile = profileFirst ? refreshProfileInfo() : null
+    await Promise.resolve()
+    const refreshing = refreshTokenNow()
+    if (order === 'newer-intent') expect(await saveToken('')).toMatchObject({ ok: false })
+    const before = getSettings()
+    const profile = earlyProfile ?? refreshProfileInfo()
+    oldMetadata.resolve({ ...metadata, isValid: order !== 'invalid-profile-first' })
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    response.reject(new Error(`Refresh rejected ${OLD}`))
+    const results = await Promise.all([refreshing, profile])
+    for (const result of results) expect(result).toEqual({ ok: false, error: 'Refresh rejected [REDACTED]' })
+    expect(getSettings()).toEqual(before)
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a failed joined candidate for explicit recovery without another refresh', async () => {
+    const response = deferred<typeof refreshed>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    fake.debug.mockRejectedValueOnce(new Error(`Invalid candidate ${NEW}`))
+    const before = getSettings()
+    const refreshing = refreshTokenNow()
+    const profile = refreshProfileInfo()
+    response.resolve(refreshed)
+    const results = await Promise.all([refreshing, profile])
+    for (const result of results) expect(result).toEqual({ ok: false, error: 'Invalid candidate [REDACTED]' })
+    pendingCandidate(before)
+    expect(fake.debug).toHaveBeenCalledTimes(1)
+    expect(await refreshProfileInfo()).toMatchObject({ ok: true })
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+    expect(getSettings()).toMatchObject({ threads_access_token: NEW, token_refresh_candidate: '' })
+  })
+
+  it.each(['clear', 'save', 'ABA'] as const)('keeps %s newer than an already joined profile', async (intent) => {
+    const response = deferred<typeof refreshed>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const refreshing = refreshTokenNow()
+    const profile = refreshProfileInfo()
+    if (intent !== 'save') clearToken()
+    if (intent !== 'clear') expect(await saveToken(intent === 'ABA' ? OLD : OTHER)).toMatchObject({ ok: true })
+    const current = getSettings()
+    response.resolve(refreshed)
+    for (const result of await Promise.all([refreshing, profile])) expect(result).toMatchObject({ ok: false })
+    expect(getSettings()).toEqual(current)
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['clear and new save', true], ['clear and new save', false],
+    ['rejected save', true], ['rejected save', false],
+  ] as const)('does not let an old profile join after %s (old validation valid: %s)', async (intent, valid) => {
+    const oldMetadata = deferred<typeof metadata>()
+    fake.debug.mockReturnValueOnce(oldMetadata.promise)
+    const profile = refreshProfileInfo()
+    await Promise.resolve()
+    if (intent === 'clear and new save') {
+      clearToken()
+      expect(await saveToken(OLD)).toMatchObject({ ok: true })
+    } else expect(await saveToken('')).toMatchObject({ ok: false })
+    const response = deferred<typeof refreshed>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const refreshing = refreshTokenNow()
+    const current = getSettings()
+    oldMetadata.resolve({ ...metadata, isValid: valid })
+    expect(await profile).toMatchObject({ ok: false })
+    expect(getSettings()).toEqual(current)
+    response.resolve(refreshed)
+    expect(await refreshing).toMatchObject({ ok: true })
+    expect(getSettings()).toMatchObject({ threads_access_token: NEW,
+      token_credential_revision: current.token_credential_revision + 1 })
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { token_credential_revision: 1 }, { threads_access_token: OTHER }, { threads_user_id: 'other-account' },
+  ])('does not join a different credential scope %j', async (patch) => {
+    const response = deferred<typeof refreshed>()
+    fake.refresh.mockReturnValueOnce(response.promise)
+    const refreshing = refreshTokenNow()
+    setSettings(patch)
+    const current = getSettings()
+    fake.profile.mockResolvedValue({ id: current.threads_user_id, username: 'synthetic-user' })
+    fake.debug.mockResolvedValue({ ...metadata, userId: current.threads_user_id })
+    expect(await refreshProfileInfo()).toMatchObject({ ok: true, userId: current.threads_user_id })
+    const saved = getSettings()
+    response.resolve(refreshed)
+    expect(await refreshing).toMatchObject({ ok: false })
+    expect(getSettings()).toEqual(saved)
+    expect(fake.profile).toHaveBeenCalledExactlyOnceWith(current.threads_access_token)
+    expect(fake.refresh).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('token revision races', () => {
   it('coalesces duplicate refresh calls into a single API refresh', async () => {
     const pending = deferred<typeof refreshed>()
@@ -352,14 +663,13 @@ describe('token revision races', () => {
     expect(fake.debug).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['clear', 'save', 'profile', 'ABA'] as const)('discards a deferred refresh after %s', async (intent) => {
+  it.each(['clear', 'save', 'ABA'] as const)('discards a deferred refresh after %s', async (intent) => {
     const pending = deferred<typeof refreshed>()
     fake.refresh.mockReturnValueOnce(pending.promise)
     const oldRefresh = refreshTokenNow()
     if (intent === 'clear' || intent === 'ABA') clearToken()
     if (intent === 'save') expect(await saveToken(OTHER)).toMatchObject({ ok: true })
     if (intent === 'ABA') expect(await saveToken(OLD)).toMatchObject({ ok: true })
-    if (intent === 'profile') expect(await refreshProfileInfo()).toMatchObject({ ok: true })
     const current = getSettings()
     pending.resolve(refreshed)
     expect(await oldRefresh).toMatchObject({ ok: false })

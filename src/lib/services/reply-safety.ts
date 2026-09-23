@@ -2,6 +2,7 @@ import { getDb } from '@/lib/db'
 import { releasePostAssets } from '@/lib/services/media-bindings'
 import type { PostRow } from '@/lib/services/queue'
 import { nowIso } from '@/lib/time'
+import { replySyncBlockReason } from '@/lib/services/reply-sync'
 
 type Target = {
   threads_reply_id: string; parent_reply_id: string | null; root_post_id: number | null
@@ -9,7 +10,15 @@ type Target = {
   is_reply_owned_by_me: number; replied_post_id: number | null
 }
 
-export function replyPublishBlockReason(post: PostRow): string | null {
+/** Incoming owned children are evidence even if the local target status was reset. */
+export function hasObservedOwnedAnswer(threadId: string): boolean {
+  return !!getDb().prepare(`SELECT 1 FROM incoming_replies child
+    JOIN incoming_replies target ON target.threads_reply_id=child.parent_reply_id
+      AND target.root_post_id=child.root_post_id
+    WHERE target.threads_reply_id=? AND child.is_reply_owned_by_me=1 LIMIT 1`).get(threadId)
+}
+
+export function replyPublishBlockReason(post: PostRow, opts: { checkCollection?: boolean } = {}): string | null {
   if (post.type !== 'reply') return null
   const db = getDb()
   const target = db.prepare('SELECT * FROM incoming_replies WHERE threads_reply_id=?').get(post.reply_to_threads_id) as Target | undefined
@@ -19,11 +28,14 @@ export function replyPublishBlockReason(post: PostRow): string | null {
   }
   const root = db.prepare("SELECT threads_media_id FROM posts WHERE id=? AND status='published'").get(target.root_post_id) as { threads_media_id: string } | undefined
   if (!root?.threads_media_id) return '원글의 게시 정보를 확인할 수 없어 답글을 중단했습니다.'
-  return conversationBlockReason(target.threads_reply_id)
+  return conversationBlockReason(target.threads_reply_id) ??
+    (opts.checkCollection === false ? null : replySyncBlockReason(target.root_post_id))
 }
 
 export function conversationBlockReason(threadId: string): string | null {
   const db = getDb()
+  // An answered ancestor is normal in a continuing conversation; only block this target.
+  if (hasObservedOwnedAnswer(threadId)) return 'Threads에서 이미 답변한 댓글입니다. 추가 답글은 게시하지 않습니다.'
   const seen = new Set<string>()
   let cursor: string | null = threadId
   while (cursor) {

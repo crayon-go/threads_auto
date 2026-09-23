@@ -20,24 +20,90 @@ import {
 
 export type ImageInfo = { width: number; height: number; format: string; bytes: number }
 
-async function inspectImage(bytes: Buffer): Promise<{ info: ImageInfo; orientation: number }> {
-  const meta = await sharp(bytes, { failOn: 'warning' }).metadata()
-  if ((meta.pages ?? 1) !== 1) throw new Error('여러 장이 포함된 이미지 파일은 지원하지 않습니다.')
-  // Metadata alone accepts truncated images. Decode every pixel and apply EXIF first.
-  const decoded = await sharp(bytes, { failOn: 'warning' }).rotate().raw().toBuffer({ resolveWithObject: true })
-  return {
-    info: {
-      width: decoded.info.width,
-      height: decoded.info.height,
-      format: meta.format ?? 'unknown',
-      bytes: bytes.length,
-    },
-    orientation: meta.orientation ?? 1,
+/** Allows 48 MP phone photos, but caps decoded pixels independently of compressed bytes. */
+export const IMAGE_MAX_DECODE_PIXELS = 50_000_000
+/** Shared per-process admission for inspection and preparation. */
+export const IMAGE_MAX_CONCURRENT_OPERATIONS = 2
+/** Waiters retain only paths/options, with no file reads, buffers or native work before admission. */
+export const IMAGE_MAX_WAITING_OPERATIONS = 8
+/** Deadline for waiting only; active operations must settle before their slots are released. */
+export const IMAGE_ADMISSION_WAIT_MS = 30_000
+/** Native evaluation timeout per conversion attempt, not an end-to-end deadline. */
+export const IMAGE_TRANSFORM_TIMEOUT_SECONDS = 30
+
+const SHARP_INPUT_OPTIONS = { failOn: 'warning', limitInputPixels: IMAGE_MAX_DECODE_PIXELS } as const
+let activeImageOperations = 0
+const waitingImageOperations: Array<() => void> = []
+
+function imageBusyError(): Error & { code: string } {
+  return Object.assign(new Error('이미지 처리 중입니다. 잠시 후 다시 시도해 주세요.'), { code: 'IMAGE_PREP_BUSY' })
+}
+
+async function withImageSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeImageOperations >= IMAGE_MAX_CONCURRENT_OPERATIONS) {
+    if (waitingImageOperations.length >= IMAGE_MAX_WAITING_OPERATIONS) throw imageBusyError()
+    await new Promise<void>((resolve, reject) => {
+      const expiresAt = Date.now() + IMAGE_ADMISSION_WAIT_MS
+      const admit = () => {
+        clearTimeout(timer)
+        // A delayed timer callback must not allow expired work to start during slot handoff.
+        if (Date.now() >= expiresAt) { reject(imageBusyError()); return }
+        activeImageOperations++
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        const index = waitingImageOperations.indexOf(admit)
+        if (index !== -1) {
+          waitingImageOperations.splice(index, 1)
+          reject(imageBusyError())
+        }
+      }, IMAGE_ADMISSION_WAIT_MS)
+      waitingImageOperations.push(admit)
+    })
+  } else {
+    activeImageOperations++
+  }
+  try {
+    // Never race work against a timer: native work, writes and cleanup must settle first.
+    return await work()
+  } finally {
+    activeImageOperations--
+    while (activeImageOperations < IMAGE_MAX_CONCURRENT_OPERATIONS && waitingImageOperations.length) {
+      waitingImageOperations.shift()!()
+    }
   }
 }
 
+async function inspectImage(bytes: Buffer, forPreparation = false): Promise<{ info: ImageInfo; orientation: number }> {
+  const meta = await sharp(bytes, SHARP_INPUT_OPTIONS).metadata()
+  if ((meta.pages ?? 1) !== 1) throw new Error('여러 장이 포함된 이미지 파일은 지원하지 않습니다.')
+  const { width, height } = meta
+  if (!width || !height || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    throw new Error('이미지 크기가 올바르지 않습니다.')
+  }
+  if (width > IMAGE_MAX_DECODE_PIXELS / height) {
+    throw new Error(`이미지는 ${IMAGE_MAX_DECODE_PIXELS.toLocaleString('en-US')} 픽셀 이하여야 합니다.`)
+  }
+  const orientation = meta.orientation ?? 1
+  const swapAxes = orientation >= 5 && orientation <= 8
+  const info = {
+    width: swapAxes ? height : width,
+    height: swapAxes ? width : height,
+    format: meta.format ?? 'unknown',
+    bytes: bytes.length,
+  }
+  if (forPreparation) {
+    const violation = checkImage(info)
+    if (violation) throw new Error(violation)
+  }
+  // Metadata accepts truncation. stats() decodes every pixel without returning a raw buffer.
+  // Sharp 0.35 does not apply timeout() to metadata()/stats(); admission stays held throughout.
+  await sharp(bytes, SHARP_INPUT_OPTIONS).stats()
+  return { info, orientation }
+}
+
 export async function readImageInfo(filePath: string): Promise<ImageInfo> {
-  return (await inspectImage(await fs.readFile(filePath))).info
+  return withImageSlot(async () => (await inspectImage(await fs.readFile(filePath))).info)
 }
 
 /**
@@ -81,52 +147,52 @@ export async function prepareImage(
     throw new Error('이미지 크기나 용량 제한이 올바르지 않습니다.')
   }
 
-  const input = await fs.readFile(filePath)
-  const { info, orientation } = await inspectImage(input)
-  const violation = checkImage(info)
-  if (violation) throw new Error(violation)
+  return withImageSlot(async () => {
+    const input = await fs.readFile(filePath)
+    const { info, orientation } = await inspectImage(input, true)
 
-  const needsResize = info.width > maxWidth
-  const needsRecompress = info.bytes > maxBytes
-  const isJpegOrPng = info.format === 'jpeg' || info.format === 'png'
-  const ext = path.extname(filePath).toLowerCase()
-  const correctExtension = info.format === 'jpeg' ? ['.jpg', '.jpeg'].includes(ext) : ext === '.png'
+    const needsResize = info.width > maxWidth
+    const needsRecompress = info.bytes > maxBytes
+    const isJpegOrPng = info.format === 'jpeg' || info.format === 'png'
+    const ext = path.extname(filePath).toLowerCase()
+    const correctExtension = info.format === 'jpeg' ? ['.jpg', '.jpeg'].includes(ext) : ext === '.png'
 
-  if (!needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
-    return { path: filePath, created: false, info }
-  }
-
-  // JPEG 로 통일한다 — PNG 는 사진에서 용량이 커서 8MB 를 넘기기 쉽다.
-  let output: Buffer | undefined
-  for (const quality of [90, 75, 60, 45]) {
-    const candidate = await sharp(input, { failOn: 'warning' })
-      .rotate() // EXIF 회전을 실제 픽셀에 반영 (Threads 는 EXIF 를 안 본다)
-      .resize({ width: Math.min(info.width, maxWidth), withoutEnlargement: true })
-      .jpeg({ quality, mozjpeg: true })
-      .toBuffer()
-    if (candidate.length <= maxBytes) {
-      output = candidate
-      break
+    if (!needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
+      return { path: filePath, created: false, info }
     }
-  }
 
-  if (!output) throw new Error(`이미지를 ${formatBytes(maxBytes)} 이하로 줄이지 못했습니다.`)
-  const result = (await inspectImage(output)).info
-  const resultViolation = checkImage(result)
-  if (resultViolation || result.width > maxWidth || result.bytes > maxBytes) {
-    throw new Error(resultViolation ?? '이미지가 크기나 용량 제한을 초과했습니다.')
-  }
+    // JPEG 로 통일한다 — PNG 는 사진에서 용량이 커서 8MB 를 넘기기 쉽다.
+    let output: Buffer | undefined
+    for (const quality of [90, 75, 60, 45]) {
+      const candidate = await sharp(input, SHARP_INPUT_OPTIONS)
+        .rotate() // EXIF 회전을 실제 픽셀에 반영 (Threads 는 EXIF 를 안 본다)
+        .resize({ width: Math.min(info.width, maxWidth), withoutEnlargement: true })
+        .jpeg({ quality, mozjpeg: true })
+        .timeout({ seconds: IMAGE_TRANSFORM_TIMEOUT_SECONDS })
+        .toBuffer()
+      if (candidate.length <= maxBytes) {
+        output = candidate
+        break
+      }
+    }
 
-  await fs.mkdir(outDir, { recursive: true })
-  const outPath = path.join(outDir, `fit-${randomUUID()}.jpg`)
-  try {
-    await fs.writeFile(outPath, output, { flag: 'wx' })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await fs.unlink(outPath).catch(() => {})
-    throw error
-  }
+    if (!output) throw new Error(`이미지를 ${formatBytes(maxBytes)} 이하로 줄이지 못했습니다.`)
+    const result = (await inspectImage(output, true)).info
+    if (result.width > maxWidth || result.bytes > maxBytes) {
+      throw new Error('이미지가 크기나 용량 제한을 초과했습니다.')
+    }
 
-  return { path: outPath, created: true, info: result }
+    await fs.mkdir(outDir, { recursive: true })
+    const outPath = path.join(outDir, `fit-${randomUUID()}.jpg`)
+    try {
+      await fs.writeFile(outPath, output, { flag: 'wx' })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await fs.unlink(outPath).catch(() => {})
+      throw error
+    }
+
+    return { path: outPath, created: true, info: result }
+  })
 }
 
 /**

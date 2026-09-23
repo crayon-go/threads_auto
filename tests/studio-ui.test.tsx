@@ -80,12 +80,13 @@ describe('Studio selection and restored progress', () => {
 })
 
 describe('Studio server-rendered UI', () => {
-  it('shows actual saved count, partial feedback, and output-token estimates', () => {
+  it('shows actual saved count, partial feedback, and usage without an unverified model price', () => {
     const html = panel()
     expect(html).toContain('완료 2장')
     expect(html).not.toContain('완료 4장')
     expect(html).toContain('요청 4장 중 2장이 저장되었습니다.')
-    expect(html).toContain('출력 토큰 기준 추정')
+    expect(html).toContain('요금은 Azure 사용량에서 확인')
+    expect(html).not.toContain('출력 토큰 기준 추정')
     expect(html).not.toContain('실제 $')
   })
 

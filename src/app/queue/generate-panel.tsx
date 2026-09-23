@@ -12,6 +12,7 @@
  * "생성 중 표시가 안 보인다" 는 제보가 있었고, 컨텍스트 의존을 없애는 쪽이 확실하다.
  */
 import { useActionState, useState } from 'react'
+import Link from 'next/link'
 import { ChevronDown, Loader2, Sparkles, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
@@ -197,7 +198,10 @@ export function GeneratePanel({
         {pending ? <Progress sec={sec} /> : null}
 
         {state && !pending ? (
-          <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert>
+          <Alert tone={state.ok ? 'success' : 'danger'}>
+            {state.message}
+            {state.postId ? <Link className="ml-2 underline" href={`/queue?post=${state.postId}#post-${state.postId}`}>초안 #{state.postId} 확인</Link> : null}
+          </Alert>
         ) : null}
       </form>
     </Card>

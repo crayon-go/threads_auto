@@ -1,5 +1,78 @@
 # Stage 12 Preparation Checks
 
+## Token and Metrics Follow-Up
+
+Token/profile joining and cycle-wide insights contexts pass **1,940 tests in 56 files**,
+full lint and typecheck. Coverage includes pre-candidate/reverse-order joins, strict
+state reads, account changes between endpoints and before inserts, media remapping,
+same-credential partial success and interruption feedback. No live token/provider
+operation is part of these tests. See [Token and Metrics Safety](../docs/TOKEN_METRICS_SAFETY.md).
+
+## Scheduling Accuracy Follow-Up
+
+The scheduling pass passes **1,763 tests in 55 files**, full lint and typecheck.
+It covers chronological/normalized timestamp selection, millisecond boundaries,
+atomic scheduler-selected slot guards, stale-selection closure, and from-scratch
+feasible fallback without moving committed reservations. See [Scheduling Accuracy](../docs/SCHEDULE_ACCURACY.md).
+
+After stopped backup, the production build was applied with scheduling OFF. Queue and
+settings returned HTTP 200; all 16 business tables matched the backup. Schema remains
+19 and no real planning, generation or publishing job was executed for validation.
+
+## Reply Collection Follow-Up
+
+Resumable collection passes **1,704 tests in 54 files**, full lint and typecheck.
+The new page/checkpoint contract covers >150 replies, per-page atomic persistence,
+restart/reset/race handling, fixed-endpoint requests, partial-result UI, and waiting
+without cancelling approved replies. Migration 19 is tested without inferring legacy
+completion. See [Reply Collection Safety](../docs/REPLY_COLLECTION_SAFETY.md).
+
+After a stopped backup, the production build and schema 19 were applied with scheduling
+OFF. Existing business tables matched the backup and the new checkpoint table was
+empty; `/replies` returned HTTP 200 without starting a real collection.
+
+## Content Review Follow-Up
+
+The content-quality subset passes **1,553 tests in 52 files**, full lint and typecheck.
+New checks cover actual self-thread chronology, captured context, optional review
+metadata, 200-codepoint fitting, atomic warning persistence, and body-dependent
+summary/provenance/classification invalidation through real action/card/analytics
+paths. All provider responses are synthetic. See [Content Review Safety](../docs/CONTENT_REVIEW_SAFETY.md).
+
+The code was built and applied after a stopped backup, with scheduling OFF. Posts/queue
+returned HTTP 200 and all 15 business tables matched the backup. Schema remains 18;
+no real generation or historical metadata backfill was performed.
+
+## Image and Studio Follow-Up
+
+The next image/Studio reliability subset passes **1,526 tests in 50 files**, full lint
+and typecheck. Coverage adds bounded decoded pixels/admission, Studio pre-job deadlines
+with late-work fencing, complete hash-verified downloads, shared-source deletion,
+and R2 key retention across repeated failures/restarts. Migration 18 adds a durable
+upload-history ledger; no live object deletion is part of the tests. Details and
+remaining limits are in [Image and Studio Safety](../docs/MEDIA_STUDIO_SAFETY.md).
+
+After a cold backup, the build and schema 18 were applied to the local scheduler-OFF
+server. Existing business tables matched the backup and Studio/media returned HTTP 200;
+this maintenance did not perform a live image generation, post, or R2 deletion.
+
+## First Follow-Up Pass
+
+The first approved reassessment fixes pass the full isolated suite: **1,406 tests in
+47 files**, plus full lint and typecheck. New coverage targets composition replay,
+settings/persona conflicts, observed external answers and stale conversation context,
+dispatch-only recovery evidence, and unknown/invalid Claude generation holds across
+scheduler ticks. Migration 17 is exercised in memory, including NULL legacy dispatch
+times and receipts surviving deletion. See [scope and limits](../docs/FOLLOWUP_SAFETY.md).
+
+After stopped backup, migration 17 and the production build were applied locally with
+scheduling OFF. Existing business rows matched the backup; only additive schema and
+boot records were expected to change. No paid requests or live publication were used
+for this follow-up verification.
+
+The historical stage results below are retained; their smaller counts describe those
+earlier snapshots, not the current suite.
+
 On 2026-09-21, after an approved cold backup and real `npm ci`, the patched installation
 (Next 15.5.25, sharp 0.35.4) passed all **1,238 tests in 42 files**, full lint, typecheck,
 production build, and an audit with zero known findings. The scheduler-OFF production

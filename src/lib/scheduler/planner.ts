@@ -1,10 +1,11 @@
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
+import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { createDraft } from '@/lib/services/composer'
 import { getSettings, setSetting } from '@/lib/settings'
-import { parseDbTime, seoulDateKey, seoulToUtc, toIso } from '@/lib/time'
+import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/time'
 
-export const PLAN_BUFFER_MINUTES = 30
+export const PLAN_BUFFER_MINUTES = GENERATION_WINDOW.leadMinutes
 
 function randInt(min: number, max: number): number {
   return min + Math.floor(Math.random() * (max - min + 1))
@@ -31,6 +32,9 @@ function pickSlotMinutes(opts: {
     const minute = randInt(startMin, endMin)
     if (fits(minute)) chosen.push(minute)
   }
+  // Interior random choices can block a feasible draw. Restart earliest-first,
+  // preserving fixed reservations, to fit as many slots as possible.
+  if (chosen.length < count) chosen.length = 0
   for (let minute = startMin; minute <= endMin && chosen.length < count; minute++) {
     if (fits(minute)) chosen.push(minute)
   }
@@ -68,8 +72,8 @@ export async function planToday(): Promise<void> {
     const rows = db.prepare(
       `SELECT scheduled_at, published_at FROM posts
        WHERE type='post' AND status <> 'rejected'
-         AND ((julianday(scheduled_at) >= julianday(@start) AND julianday(scheduled_at) < julianday(@end))
-           OR (julianday(published_at) >= julianday(@lookback) AND julianday(published_at) < julianday(@end)))`,
+          AND ((${sqlTime('scheduled_at')} >= julianday(@start) AND ${sqlTime('scheduled_at')} < julianday(@end))
+            OR (${sqlTime('published_at')} >= julianday(@lookback) AND ${sqlTime('published_at')} < julianday(@end)))`,
     ).all({
       start: toIso(new Date(dayStart)),
       end: toIso(new Date(dayEnd)),

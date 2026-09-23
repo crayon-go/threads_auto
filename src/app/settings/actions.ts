@@ -2,26 +2,32 @@
 
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { setSettings } from '@/lib/settings'
+import { getSettings, setSettings } from '@/lib/settings'
+import { getDb } from '@/lib/db'
+import { hasCompleteEditForm, SCHEDULE_EDIT_FIELDS, scheduleEditVersion } from '@/lib/services/edit-versions'
 import { logInfo, logWarn } from '@/lib/activity-log'
 
-export type ActionResult = { ok: boolean; message: string }
+export type ActionResult = { ok: boolean; message: string; version?: string }
+
+const integer = (min: number, max: number) =>
+  z.string().trim().min(1).transform(Number).pipe(z.number().int().min(min).max(max))
+const checkbox = z.enum(['on', 'off']).transform((value) => value === 'on')
 
 const scheduleSchema = z
   .object({
-    posts_per_day_min: z.coerce.number().int().min(0).max(10),
-    posts_per_day_max: z.coerce.number().int().min(0).max(10),
-    active_hours_start: z.coerce.number().int().min(0).max(23),
-    active_hours_end: z.coerce.number().int().min(1).max(24),
-    min_gap_minutes: z.coerce.number().int().min(0).max(720),
-    reply_check_interval_min: z.coerce.number().int().min(10).max(1440),
+    posts_per_day_min: integer(0, 10),
+    posts_per_day_max: integer(0, 10),
+    active_hours_start: integer(0, 23),
+    active_hours_end: integer(1, 24),
+    min_gap_minutes: integer(0, 720),
+    reply_check_interval_min: integer(10, 1440),
     // 화면에서는 퍼센트(0~100)로 받고 저장은 0~1 비율로 한다
-    question_post_ratio: z.coerce.number().int().min(0).max(100),
-    media_post_ratio: z.coerce.number().int().min(0).max(100),
-    auto_publish: z.boolean(),
-    image_variation_enabled: z.boolean(),
+    question_post_ratio: integer(0, 100),
+    media_post_ratio: integer(0, 100),
+    auto_publish: checkbox,
+    image_variation_enabled: checkbox,
     image_variation_prompt: z.string().trim().max(4000),
-    media_screen_enabled: z.boolean(),
+    media_screen_enabled: checkbox,
     media_screen_extra_rules: z.string().trim().max(2000),
   })
   .refine((v) => v.posts_per_day_min <= v.posts_per_day_max, {
@@ -35,21 +41,12 @@ export async function saveSchedule(
   _prev: ActionResult | null,
   formData: FormData,
 ): Promise<ActionResult> {
-  const parsed = scheduleSchema.safeParse({
-    posts_per_day_min: formData.get('posts_per_day_min'),
-    posts_per_day_max: formData.get('posts_per_day_max'),
-    active_hours_start: formData.get('active_hours_start'),
-    active_hours_end: formData.get('active_hours_end'),
-    min_gap_minutes: formData.get('min_gap_minutes'),
-    reply_check_interval_min: formData.get('reply_check_interval_min'),
-    question_post_ratio: formData.get('question_post_ratio'),
-    media_post_ratio: formData.get('media_post_ratio'),
-    auto_publish: formData.get('auto_publish') === 'on',
-    image_variation_enabled: formData.get('image_variation_enabled') === 'on',
-    image_variation_prompt: formData.get('image_variation_prompt') ?? '',
-    media_screen_enabled: formData.get('media_screen_enabled') === 'on',
-    media_screen_extra_rules: formData.get('media_screen_extra_rules') ?? '',
-  })
+  if (!hasCompleteEditForm(formData, SCHEDULE_EDIT_FIELDS)) {
+    return { ok: false, message: '설정 입력 또는 편집 버전이 누락되었거나 잘못되었습니다. 입력을 보관한 뒤 페이지를 다시 여세요.' }
+  }
+  const parsed = scheduleSchema.safeParse(Object.fromEntries(
+    SCHEDULE_EDIT_FIELDS.map((key) => [key, formData.get(key)]),
+  ))
 
   if (!parsed.success) {
     const first = parsed.error.issues[0]
@@ -73,12 +70,19 @@ export async function saveSchedule(
     }
   }
 
-  // 퍼센트로 받은 두 값만 0~1 비율로 바꿔 저장한다
-  setSettings({
-    ...data,
-    question_post_ratio: data.question_post_ratio / 100,
-    media_post_ratio: data.media_post_ratio / 100,
-  })
+  const version = getDb().transaction(() => {
+    if (scheduleEditVersion(getSettings({ strict: true })) !== formData.get('version')) return null
+    // 퍼센트로 받은 두 값만 0~1 비율로 바꿔 저장한다
+    setSettings({
+      ...data,
+      question_post_ratio: data.question_post_ratio / 100,
+      media_post_ratio: data.media_post_ratio / 100,
+    })
+    return scheduleEditVersion(getSettings({ strict: true }))
+  }).immediate()
+  if (!version) {
+    return { ok: false, message: '다른 곳에서 게시 설정을 변경했습니다. 입력은 유지했습니다. 입력을 보관한 뒤 페이지를 다시 열어 최신 설정과 비교하세요.' }
+  }
   if (data.auto_publish) {
     logWarn('settings', '자동 게시 모드가 켜졌습니다. 이후 생성된 글은 승인 없이 게시됩니다.')
   }
@@ -92,5 +96,5 @@ export async function saveSchedule(
   })
   revalidatePath('/settings')
   revalidatePath('/')
-  return { ok: true, message: '저장했습니다. 게시 제한은 즉시 적용하고, 오늘의 기존 예약은 유지합니다. 새 하루 계획은 다음 날부터 적용합니다.' }
+  return { ok: true, version, message: '저장했습니다. 게시 제한은 즉시 적용하고, 오늘의 기존 예약은 유지합니다. 새 하루 계획은 다음 날부터 적용합니다.' }
 }

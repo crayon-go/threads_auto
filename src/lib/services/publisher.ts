@@ -30,12 +30,13 @@ import { releasePostAssets } from '@/lib/services/media-bindings'
 import { blockedAttachmentReason } from '@/lib/services/media-screener'
 import { getPost, getPostMedia, type PostMediaRow, type PostRow } from '@/lib/services/queue'
 import { TEXT_LIMIT, validateTopicTag } from '@/lib/status'
-import { SQL_NOW, nowIso } from '@/lib/time'
+import { SQL_NOW, nowIso, parseDbTime, sqlTime } from '@/lib/time'
 import { contentFingerprint, mutationBlocked, UNCERTAIN_PUBLICATION } from '@/lib/services/post-safety'
 import { apiPause } from '@/lib/api-block'
 import { getSettings } from '@/lib/settings'
 import { publicationGate, type PublicationGate } from '@/lib/services/publication-policy'
 import { MediaIntegrityError, verifyPostMedia } from '@/lib/services/media-integrity'
+import { replySyncBlockReason } from '@/lib/services/reply-sync'
 import { cancelReplyDrafts, replyPublishBlockReason } from '@/lib/services/reply-safety'
 
 export const MAX_ATTEMPTS = 3
@@ -70,7 +71,7 @@ function claimForPublishing(postId: number, revision: number, fingerprint: strin
         .run('게시 준비 중 내용이 변경됐습니다. 새 내용을 확인하고 다시 승인하세요.', postId, revision)
       return false
     }
-    const gate = publicationGate(current)
+    const gate = replyCollectionWait(current) ?? publicationGate(current)
     if (gate) return gate
     const res = getDb()
       .prepare(
@@ -84,6 +85,11 @@ function claimForPublishing(postId: number, revision: number, fingerprint: strin
       .run(postId, revision)
     return res.changes === 1
   }).immediate()
+}
+
+function replyCollectionWait(post: PostRow): PublicationGate | null {
+  const reason = post.type === 'reply' ? replySyncBlockReason(post.parent_post_id) : null
+  return reason ? { kind: 'wait', message: reason } : null
 }
 
 function deferPublication(post: PostRow, gate: PublicationGate, claimed = false): PublishOutcome {
@@ -119,7 +125,11 @@ function releaseWithError(postId: number, error: string, retryable: boolean): bo
     )
     .run(canRetry ? 'approved' : 'failed', error, postId)
   if (changed.changes !== 1) return false
-  if (!canRetry) releasePostAssets(postId)
+  if (!canRetry) {
+    // Cleanup may overlap an explicit reapproval: media must be hosted into a fresh container next time.
+    getDb().prepare("UPDATE posts SET threads_container_id=NULL,container_fingerprint=NULL WHERE id=? AND media_type<>'TEXT'").run(postId)
+    releasePostAssets(postId)
+  }
 
   if (canRetry) {
     logWarn('publisher', `게시 실패 — ${attempts}/${MAX_ATTEMPTS}회, 다음 주기에 재시도합니다`, {
@@ -262,6 +272,15 @@ export function setMediaUrlResolver(fn: MediaUrlResolver): void {
   resolveMediaUrls = fn
 }
 
+function recordHostedKeys(postId: number, keys: string[]): void {
+  if (keys.length === 0) return
+  const stmt = getDb().prepare(`INSERT INTO post_hosted_objects (object_key, post_id, created_at)
+    VALUES (?, ?, ?) ON CONFLICT(object_key) DO NOTHING`)
+  for (const key of keys) {
+    if (key) stmt.run(key, postId, nowIso())
+  }
+}
+
 /**
  * Meta 에 넘긴 공개 URL(과 R2 키)을 post_media 에 기록한다.
  *
@@ -277,17 +296,19 @@ function recordHostedMedia(
   const rows = getPostMedia(postId)
   const stmt = getDb().prepare('UPDATE post_media SET r2_key=?, r2_url=? WHERE id=?')
   getDb().transaction(() => {
+    recordHostedKeys(postId, keys)
     rows.forEach((row, i) => {
       const url = urls[i]?.url
       if (!url) return
       stmt.run(keys[i] ?? null, url, row.id)
     })
-  })()
+  }).immediate()
 }
 
 async function buildContainerInput(
   post: PostRow,
-): Promise<{ input: CreateContainerInput; cleanup: () => Promise<void> }> {
+  registerCleanup: (cleanup: () => Promise<void>) => void,
+): Promise<CreateContainerInput> {
   const base: CreateContainerInput = {
     media_type: post.media_type,
     text: post.text || undefined,
@@ -297,15 +318,22 @@ async function buildContainerInput(
   }
 
   if (post.media_type === 'TEXT') {
-    return { input: base, cleanup: async () => {} }
+    return base
   }
 
   const { urls, keys, cleanup } = await resolveMediaUrls(post.id)
-  if (urls.length === 0) throw new Error('첨부할 미디어가 없습니다.')
-  // presigned URL 은 6시간 뒤 만료되므로 값 자체는 디버깅용이다. 어떤 객체를 올렸는지
-  // 남겨 두면 게시가 실패했을 때 R2 에 남은 고아 객체를 사람이 찾을 수 있다.
-  // keys 가 비어도(터널 모드) 호출한다 — URL 기록은 두 모드 모두 필요하다.
-  recordHostedMedia(post.id, keys ?? [], urls)
+  let registered = false
+  registerCleanup(async () => { if (registered) await cleanup() })
+  try {
+    if (urls.length === 0) throw new Error('첨부할 미디어가 없습니다.')
+    // Commit the durable key history and current bindings before any container can reference them.
+    recordHostedMedia(post.id, keys ?? [], urls)
+    registered = true
+  } catch (error) {
+    // This fresh batch has never reached Meta; do not retain untracked uploads on a DB retry.
+    await cleanup().catch((cleanupError) => logWarn('publisher', 'Unregistered media cleanup failed', { postId: post.id, error: cleanupError }))
+    throw error
+  }
   if (post.media_type === 'CAROUSEL') {
     // 캐러셀은 자식 컨테이너를 먼저 만들고 부모에 묶는다
     const children: string[] = []
@@ -320,18 +348,15 @@ async function buildContainerInput(
         }),
       )
     }
-    return { input: { ...base, children }, cleanup }
+    return { ...base, children }
   }
 
   const only = urls[0]
   return {
-    input: {
-      ...base,
-      image_url: only.kind === 'image' ? only.url : undefined,
-      video_url: only.kind === 'video' ? only.url : undefined,
-      alt_text: only.altText,
-    },
-    cleanup,
+    ...base,
+    image_url: only.kind === 'image' ? only.url : undefined,
+    video_url: only.kind === 'video' ? only.url : undefined,
+    alt_text: only.altText,
   }
 }
 
@@ -398,12 +423,12 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
     logError('publisher', `게시 전 검증 실패: ${invalid}`, { postId })
     return { ok: false, error: invalid, retryable: false }
   }
-  const replyBlocked = replyPublishBlockReason(before)
+  const replyBlocked = replyPublishBlockReason(before, { checkCollection: false })
   if (replyBlocked) {
     cancelReplyDrafts(before.reply_to_threads_id!, replyBlocked, before.id)
     return { ok: false, error: replyBlocked, retryable: false }
   }
-  const gate = publicationGate(before)
+  const gate = replyCollectionWait(before) ?? publicationGate(before)
   if (gate) return deferPublication(before, gate)
 
   // 사진은 변형본만 올린다. 원본은 어떤 경우에도 올라가지 않는다 — 운영 규칙이다.
@@ -417,7 +442,8 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
   try {
     await verifyPostMedia(postId)
   } catch (error) {
-    return deferPublication(before, { kind: 'review', message: error instanceof Error ? error.message : '첨부 파일의 재확인이 필요합니다.' })
+    return deferPublication(before, { kind: error instanceof MediaIntegrityError && error.code === 'busy' ? 'wait' : 'review',
+      message: error instanceof Error ? error.message : '첨부 파일의 재확인이 필요합니다.' })
   }
 
   // self_thread 도 reply_to_id 로 만들어지므로 Meta 는 답글 쿼터(1,000)로 센다.
@@ -448,11 +474,25 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
   }
 
   const post = getPost(postId)!
-  let cleanup: () => Promise<void> = async () => {}
+  const cleanups: (() => Promise<void>)[] = []
+  const cleanup = async () => { await Promise.all(cleanups.map((fn) => fn())) }
   let publishRequested = false
   let mediaId: string
 
   try {
+    // Preserve legacy bindings before overwrite, and recover every earlier batch across restarts.
+    const retainedKeys = getDb().transaction(() => {
+      recordHostedKeys(postId, getPostMedia(postId).map((row) => row.r2_key)
+        .filter((key): key is string => Boolean(key)))
+      return (getDb().prepare('SELECT object_key FROM post_hosted_objects WHERE post_id=?').all(postId) as
+        { object_key: string }[]).map((row) => row.object_key)
+    }).immediate()
+    cleanups.push(async () => {
+      if (retainedKeys.length === 0) return
+      const { deleteObject } = await import('@/lib/clients/r2')
+      await Promise.all(retainedKeys.map((key) => deleteObject(key)))
+      // Keep history: deleteObject logs and swallows failures, so it cannot confirm deletion.
+    })
     // 1) 컨테이너 — 24시간 유효하므로 살아있는 것이 있으면 재사용한다
     let containerId = post.threads_container_id
     if (containerId) {
@@ -472,9 +512,8 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
     }
 
     if (!containerId) {
-      const built = await buildContainerInput(post)
-      cleanup = built.cleanup
-      containerId = await createContainer(built.input)
+      const input = await buildContainerInput(post, (fn) => { cleanups.push(fn) })
+      containerId = await createContainer(input)
       getDb()
         .prepare(
           `UPDATE posts SET threads_container_id=?, container_fingerprint=?, updated_at=${SQL_NOW}
@@ -501,11 +540,11 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
       if (current?.publication_uncertain) throw new UncertainPublicationError(UNCERTAIN_PUBLICATION)
       if (current?.status !== 'publishing' || current.content_revision !== post.content_revision || current.generation_token) throw new ContentChangedError()
       if (!current || credentialChanged() || contentFingerprint(current, getPostMedia(postId)) !== fingerprint) throw new ContentChangedError()
-      const replyBlocked = replyPublishBlockReason(current)
+      const replyBlocked = replyPublishBlockReason(current, { checkCollection: false })
       if (replyBlocked) throw new ReplyCancelledError(replyBlocked)
-      const gate = publicationGate(current)
+      const gate = replyCollectionWait(current) ?? publicationGate(current)
       if (gate) throw new PublicationDeferred(gate)
-      return getDb().prepare(`UPDATE posts SET publication_uncertain=1, updated_at=@now, publish_checked_at=@now
+      return getDb().prepare(`UPDATE posts SET publication_uncertain=1, updated_at=@now, publish_dispatched_at=@now
         WHERE id=@id AND status='publishing' AND content_revision=@revision AND generation_token IS NULL
           AND publication_uncertain=0 AND threads_container_id=@container AND container_fingerprint=@fingerprint`)
         .run({ id: postId, revision: post.content_revision, container: containerId, fingerprint, now: nowIso() }).changes === 1
@@ -542,7 +581,7 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
       return { ok: false, error: e.message, retryable: false }
     }
     if (e instanceof MediaIntegrityError && !publishRequested) {
-      return deferPublication(post, { kind: 'review', message: e.message }, true)
+      return deferPublication(post, { kind: e.code === 'busy' ? 'wait' : 'review', message: e.message }, true)
     }
     if (e instanceof PublicationDeferred) return deferPublication(post, e.gate, true)
     // Only a definite API rejection proves that a publish request did not succeed.
@@ -556,7 +595,7 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
     }
     if (rejected) getDb().prepare("UPDATE posts SET publication_uncertain=0 WHERE id=? AND status='publishing'").run(postId)
     if (rejected && post.type === 'reply') {
-      const reason = replyPublishBlockReason(post)
+      const reason = replyPublishBlockReason(post, { checkCollection: false })
       if (reason) {
         cancelReplyDrafts(post.reply_to_threads_id!, reason, postId)
         return { ok: false, error: reason, retryable: false }
@@ -632,15 +671,19 @@ function scheduleCleanup(cleanup: () => Promise<void>, postId: number) {
 
 /** 미확인 글을 먼저, 확인한 글은 오래 확인한 순서로 순환한다. 미래 예약은 제외한다. */
 export function dueForPublish(nowIso: string, limit = 5): PostRow[] {
+  const now = parseDbTime(nowIso)
+  if (!now) throw new Error('게시 조회 기준 시각이 올바르지 않습니다.')
   return getDb()
     .prepare(
       `SELECT * FROM posts
         WHERE status = 'approved'
           AND generation_token IS NULL AND publication_uncertain=0
-          AND (scheduled_at IS NULL OR scheduled_at <= ?)
+          -- Invalid schedules must reach the publication review gate, not disappear from the queue.
+          AND (scheduled_at IS NULL OR ${sqlTime('scheduled_at')} IS NULL OR ${sqlTime('scheduled_at')} <= julianday(?))
           AND attempt_count < ?
-        ORDER BY publish_checked_at IS NOT NULL, publish_checked_at, COALESCE(scheduled_at, created_at), id
+        ORDER BY publish_checked_at IS NOT NULL, ${sqlTime('publish_checked_at')},
+          CASE WHEN scheduled_at IS NULL THEN ${sqlTime('created_at')} ELSE ${sqlTime('scheduled_at')} END, id
         LIMIT ?`,
     )
-    .all(nowIso, MAX_ATTEMPTS, limit) as PostRow[]
+    .all(now.toISOString(), MAX_ATTEMPTS, limit) as PostRow[]
 }

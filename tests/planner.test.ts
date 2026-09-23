@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { generateDueSlots } from '@/lib/scheduler/jobs'
+import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
 import { createDraft } from '@/lib/services/composer'
 import { getSettings, setSetting, setSettings, type Settings } from '@/lib/settings'
@@ -256,6 +257,68 @@ describe('daily cap and spacing', () => {
   })
 })
 
+describe('random underfill fallback', () => {
+  beforeEach(() => {
+    vi.mocked(Math.random).mockReturnValue(0.5)
+    setSettings({
+      posts_per_day_min: 2,
+      posts_per_day_max: 2,
+      active_hours_start: 8,
+      active_hours_end: 9,
+      min_gap_minutes: 59,
+    })
+  })
+
+  it('replaces the interior draw with both feasible endpoints', async () => {
+    await planToday()
+    expect(slots()).toEqual([at(8), at(8, 59)].map((scheduled_at) => ({ scheduled_at })))
+    expect(console.warn).not.toHaveBeenCalled()
+    expect(getSettings().last_planned_date).toBe(day)
+  })
+
+  it('recomputes around fixed taken intervals without rounding or moving reservations', async () => {
+    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_end: 13 })
+    seed({ scheduled: toIso(new Date(new Date(at(9)).getTime() + 30_000)) })
+    seed({ scheduled: at(12, 59) })
+    const reservations = db.prepare("SELECT * FROM posts WHERE text<>'' ORDER BY id").all()
+
+    await planToday()
+
+    expect(slots()).toEqual([at(8), at(10), at(10, 59), at(11, 58)]
+      .map((scheduled_at) => ({ scheduled_at })))
+    expect(db.prepare("SELECT * FROM posts WHERE text<>'' ORDER BY id").all()).toEqual(reservations)
+    expect(console.warn).not.toHaveBeenCalled()
+  })
+
+  it('commits the earliest maximal partial plan when the target truly cannot fit', async () => {
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3 })
+    await planToday()
+    expect(slots()).toEqual([at(8), at(8, 59)].map((scheduled_at) => ({ scheduled_at })))
+    expect(console.warn).toHaveBeenCalledTimes(1)
+    expect(getSettings().last_planned_date).toBe(day)
+    const posts = db.prepare('SELECT * FROM posts ORDER BY id').all()
+    const logs = db.prepare('SELECT * FROM activity_log ORDER BY id').all()
+
+    setSetting('min_gap_minutes', 0)
+    vi.mocked(Math.random).mockClear()
+    await planToday()
+    expect(db.prepare('SELECT * FROM posts ORDER BY id').all()).toEqual(posts)
+    expect(db.prepare('SELECT * FROM activity_log ORDER BY id').all()).toEqual(logs)
+    expect(Math.random).not.toHaveBeenCalled()
+  })
+
+  it('restarts at the earliest free minute without duplicates when the gap is zero', async () => {
+    setSettings({ posts_per_day_min: 4, posts_per_day_max: 4, min_gap_minutes: 0 })
+    seed({ scheduled: at(8) })
+    await planToday()
+    expect(slots()).toEqual([1, 2, 3].map((minute) => ({ scheduled_at: at(8, minute) })))
+    const times = db.prepare('SELECT scheduled_at FROM posts').all()
+      .map((row) => (row as { scheduled_at: string }).scheduled_at)
+    expect(new Set(times).size).toBe(4)
+    expect(console.warn).not.toHaveBeenCalled()
+  })
+})
+
 describe('KST and activity boundaries', () => {
   it.each([
     '2026-01-14T15:00:00Z',
@@ -332,6 +395,7 @@ describe('KST and activity boundaries', () => {
   })
 
   it('late boot plans only today and preserves a full 30 minute lead including seconds', async () => {
+    expect(PLAN_BUFFER_MINUTES).toBe(GENERATION_WINDOW.leadMinutes)
     setSetting('last_planned_date', '2026-01-01')
     vi.setSystemTime(new Date('2026-01-15T09:00:30.500Z')) // KST 18:00:30.500
     await planToday()

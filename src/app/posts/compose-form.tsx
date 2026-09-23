@@ -1,6 +1,6 @@
 'use client'
 
-import { useActionState, useState, useTransition } from 'react'
+import { useActionState, useRef, useState, useTransition } from 'react'
 import { PenLine, Send, Sparkles } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Textarea } from '@/components/form'
@@ -18,13 +18,17 @@ export function ComposeForm({
   claudeReady: boolean
 }) {
   const { notify } = useActionNotice()
+  const requestId = useRef<string | null>(null)
   const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
     let result: ActionResult
+    requestId.current ??= crypto.randomUUID()
+    data.set('request_id', requestId.current)
     try { result = await createPostAction(prev, data) }
     catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
     const destination = result.ok && data.get('publish_now') !== 'on' ? '/queue' : '/posts'
     notify({ ...result, href: result.postId ? `${destination}?post=${result.postId}#post-${result.postId}` : '/posts' })
     if (result.ok) {
+      requestId.current = null
       setText('')
       setTag('')
       setLink('')
@@ -156,6 +160,15 @@ export function ComposeForm({
         ) : null}
 
         {state && !state.ok ? <Alert tone="danger">{state.message}</Alert> : null}
+
+        {state && !state.ok ? <div className="flex flex-col gap-1">
+          <p className="text-xs text-muted-foreground">입력은 유지했습니다. 다시 제출하면 같은 요청을 확인합니다. 내용을 바꾸려면 기존 글의 처리 여부를 먼저 확인하세요.</p>
+          <Button type="button" variant="ghost" disabled={saving || suggesting} onClick={() => {
+            if (!window.confirm('기존 요청으로 만든 글은 취소되지 않습니다. 게시물 목록에서 처리 여부를 확인했으며, 입력을 비우고 새 글을 작성할까요?')) return
+            requestId.current = null
+            setText(''); setTag(''); setLink(''); setNow(false); setSuggestError(null)
+          }}>입력 비우고 새 글 작성</Button>
+        </div> : null}
 
         <div>
           <SubmitButton icon={Send} disabled={saving || suggesting || over || Boolean(tagError) || len === 0 || (now && !canPublish)}>

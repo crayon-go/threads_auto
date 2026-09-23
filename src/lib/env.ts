@@ -15,8 +15,8 @@ export function mediaHost(): 'r2' | 'tunnel' {
 /**
  * Claude 를 어느 경로로 호출할지. Bedrock 키가 있으면 그쪽을 우선한다.
  *
- * 두 경로는 **모델 ID 형식이 다르다** — Bedrock 은 `global.anthropic.claude-opus-5`,
- * 1st party 는 `claude-opus-5`. 그래서 경로를 바꿀 때 CLAUDE_MODEL 도 함께 바꿔야 한다.
+ * Bedrock은 모델/추론 프로파일 ID 또는 application inference profile ARN을 그대로 받는다.
+ * 1st party와 식별자 형식이 다르므로 경로를 바꿀 때 CLAUDE_MODEL도 함께 바꿔야 한다.
  */
 export function claudeBackend(): 'bedrock' | 'anthropic' | 'none' {
   if (process.env.AWS_BEARER_TOKEN_BEDROCK) return 'bedrock'

@@ -1,0 +1,138 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { collectMetrics } from '../src/lib/services/metrics-collector'
+import { collectNow } from '../src/app/analytics/actions'
+import { getSettings, setSetting, setSettings } from '../src/lib/settings'
+import { apiPause } from '../src/lib/api-block'
+import { db } from './setup'
+
+const hooks = vi.hoisted(() => ({ afterUser: vi.fn(), afterMedia: vi.fn() }))
+vi.mock('@/lib/clients/threads', async () => {
+  const real = await import('../src/lib/clients/threads')
+  return { ...real,
+    getUserInsights: async (...args: Parameters<typeof real.getUserInsights>) => {
+      const result = await real.getUserInsights(...args)
+      hooks.afterUser(args[0])
+      return result
+    },
+    getMediaInsights: async (...args: Parameters<typeof real.getMediaInsights>) => {
+      const result = await real.getMediaInsights(...args)
+      hooks.afterMedia(args[0])
+      return result
+    },
+  }
+})
+vi.mock('@/lib/services/metrics-collector', () => import('../src/lib/services/metrics-collector'))
+vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
+vi.mock('@/lib/redact', () => ({ sanitizeText: (value: string, secrets: string[] = []) =>
+  secrets.reduce((text, secret) => secret ? text.split(secret).join('[REDACTED]') : text, value) }))
+
+const fetchLocal = vi.fn<typeof fetch>()
+const switchAccount = () => setSettings({ threads_access_token: 'replacement-synthetic-token', threads_user_id: 'account-b', token_credential_revision: 1 })
+const response = (name: string, value: number) => new Response(JSON.stringify({ data: [{ name, total_value: { value } }] }))
+function published(mediaId = '1001') {
+  return Number(db.prepare(`INSERT INTO posts(type,status,text,threads_media_id,published_at)
+    VALUES ('post','published','Synthetic post',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`).run(mediaId).lastInsertRowid)
+}
+
+beforeEach(() => {
+  setSettings({ threads_user_id: 'account-a' })
+  hooks.afterUser.mockReset()
+  hooks.afterMedia.mockReset()
+  fetchLocal.mockReset().mockImplementation(async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/threads_insights')) {
+      return url.searchParams.get('metric') === 'followers_count'
+        ? response('followers_count', url.pathname.includes('account-b') ? 999 : 5)
+        : response('views', 11)
+    }
+    if (/\/\d+\/insights$/.test(url.pathname)) return response('views', 100)
+    throw new Error('Unexpected synthetic endpoint')
+  })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(fetchLocal)
+})
+afterEach(() => { vi.mocked(globalThis.fetch).mockRestore() })
+
+it('does not mix totals and followers when the account changes between their client calls', async () => {
+  hooks.afterUser.mockImplementationOnce(switchAccount)
+  expect(await collectMetrics()).toMatchObject({ snapshot: false, postsUpdated: 0, connectionChanged: true })
+  expect(fetchLocal).toHaveBeenCalledTimes(1)
+  expect(db.prepare('SELECT * FROM metrics_snapshots').all()).toEqual([])
+  expect(apiPause()).toBeNull()
+})
+
+it('discards a pending account snapshot when credentials change during followers', async () => {
+  const ordinary = fetchLocal.getMockImplementation()!
+  fetchLocal.mockImplementation(async (...args) => {
+    if (new URL(String(args[0])).searchParams.get('metric') === 'followers_count') switchAccount()
+    return ordinary(...args)
+  })
+  expect(await collectMetrics()).toMatchObject({ snapshot: false, postsUpdated: 0, connectionChanged: true })
+  expect(fetchLocal).toHaveBeenCalledTimes(2)
+  expect(db.prepare('SELECT * FROM metrics_snapshots').all()).toEqual([])
+})
+
+it('rechecks credentials after both successful client results and before persistence', async () => {
+  hooks.afterUser.mockImplementation((metrics: string[]) => { if (metrics.includes('followers_count')) switchAccount() })
+  expect(await collectMetrics()).toMatchObject({ snapshot: false, connectionChanged: true })
+  expect(db.prepare('SELECT * FROM metrics_snapshots').all()).toEqual([])
+  expect(fetchLocal).toHaveBeenCalledTimes(2)
+})
+
+it('checks credentials inside the account snapshot write transaction', async () => {
+  const transaction = db.transaction.bind(db)
+  let injected = false
+  const spy = vi.spyOn(db, 'transaction').mockImplementationOnce((fn) => {
+    injected = true
+    switchAccount()
+    return transaction(fn)
+  })
+  try {
+    expect(await collectMetrics()).toMatchObject({ snapshot: false, connectionChanged: true })
+    expect(injected).toBe(true)
+    expect(db.prepare('SELECT * FROM metrics_snapshots').all()).toEqual([])
+    expect(getSettings().threads_user_id).toBe('account-b')
+  } finally { spy.mockRestore() }
+})
+
+it('retains an already committed account snapshot but discards stale media results', async () => {
+  published()
+  hooks.afterMedia.mockImplementationOnce(switchAccount)
+  expect(await collectMetrics()).toMatchObject({ snapshot: true, postsUpdated: 0, connectionChanged: true })
+  expect(db.prepare('SELECT views,followers_count FROM metrics_snapshots').all()).toEqual([{ views: 11, followers_count: 5 }])
+  expect(db.prepare('SELECT * FROM post_metrics').all()).toEqual([])
+  expect(fetchLocal).toHaveBeenCalledTimes(3)
+  expect(fetchLocal.mock.calls.every(([input]) => !String(input).includes('account-b'))).toBe(true)
+})
+
+it('does not attach a result to a post whose remote media mapping changed', async () => {
+  const unchanged = published()
+  const id = published('1002')
+  hooks.afterMedia.mockImplementationOnce(() => db.prepare("UPDATE posts SET threads_media_id='2002' WHERE id=?").run(id))
+  const result = await collectMetrics()
+  expect(result).toMatchObject({ snapshot: true, postsUpdated: 1 })
+  expect(result.errors).toHaveLength(1)
+  expect(db.prepare('SELECT post_id,views FROM post_metrics').all()).toEqual([{ post_id: unchanged, views: 100 }])
+})
+
+it('does not invalidate unchanged credentials for an intent-only revision', async () => {
+  published()
+  hooks.afterUser.mockImplementationOnce(() => setSetting('token_revision', 99))
+  expect(await collectMetrics()).toMatchObject({ snapshot: true, postsUpdated: 1, errors: [] })
+  expect(db.prepare('SELECT views,followers_count FROM metrics_snapshots').all()).toEqual([{ views: 11, followers_count: 5 }])
+  expect(db.prepare('SELECT views FROM post_metrics').all()).toEqual([{ views: 100 }])
+})
+
+it('reports connection changes as interrupted collection rather than an overall success', async () => {
+  published()
+  hooks.afterMedia.mockImplementationOnce(switchAccount)
+  expect(await collectNow()).toMatchObject({ ok: false, message: expect.stringContaining('계정') })
+})
+
+it('stops additional media requests after persistence fails', async () => {
+  published()
+  published('1002')
+  db.exec("CREATE TEMP TRIGGER fail_metrics BEFORE INSERT ON post_metrics BEGIN SELECT RAISE(ABORT,'Synthetic storage failure'); END")
+  expect(await collectMetrics()).toMatchObject({ snapshot: true, postsUpdated: 0 })
+  expect(db.prepare('SELECT * FROM post_metrics').all()).toEqual([])
+  expect(fetchLocal).toHaveBeenCalledTimes(3)
+})

@@ -10,10 +10,12 @@ import { api, db } from './setup'
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), hide: vi.fn(), conversation: vi.fn() }))
 vi.mock('@/lib/services/content-generator', () => ({ generateReplyText: mocks.generate }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
-vi.mock('@/lib/clients/threads', async () => ({ ...(await import('./setup')).api, manageReply: mocks.hide, getConversation: mocks.conversation }))
+vi.mock('@/lib/clients/threads', async () => ({ ...(await import('./setup')).api, manageReply: mocks.hide,
+  getConversation: async (...args: unknown[]) => ({ replies: await mocks.conversation(...args), nextCursor: null }) }))
 vi.mock('@/lib/services/reply-monitor', async () => {
   const real = await import('../src/lib/services/reply-monitor')
-  return { ...real, fetchNewReplies: async () => ({ added: 0, errors: [], postsChecked: 1, duplicates: 0, spam: 0 }) }
+  return { ...real, fetchNewReplies: async () => ({ added: 0, errors: [], postsChecked: 1, duplicates: 0, spam: 0,
+    pagesFetched: 1, completedRoots: 1, remainingRoots: 0 }) }
 })
 
 beforeEach(() => {

@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as threads from '../src/lib/clients/threads'
 import { apiPause, recordApiPause } from '../src/lib/api-block'
 import { getSettings, setSettings } from '../src/lib/settings'
+import * as settingsStore from '../src/lib/settings'
 
+const mockMode = vi.hoisted(() => ({ enabled: false }))
+vi.mock('@/lib/env', () => ({ isMockMode: () => mockMode.enabled }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 // The real sanitizer inspects env; these tests exercise only synthetic credentials.
 vi.mock('@/lib/redact', () => ({ sanitizeText: (text: string, secrets: string[] = []) =>
@@ -20,6 +23,7 @@ function failure(status: number, code?: number, message = 'Synthetic rejection',
 }
 
 beforeEach(() => {
+  mockMode.enabled = false
   setSettings({ threads_user_id: 'synthetic-user' })
   const settings = getSettings()
   credential = { token: settings.threads_access_token, revision: settings.token_credential_revision }
@@ -126,7 +130,7 @@ describe('persisted API pauses', () => {
     await expect(threads.getPost('post')).rejects.toMatchObject({ status, code })
     expect(apiPause()).toMatchObject({ reason })
     for (const request of [threads.getProfile, threads.getPublishingLimit,
-      () => threads.getConversation('post'), () => threads.getUserInsights(['views'])]) {
+      () => threads.getConversation('123'), () => threads.getUserInsights(['views'])]) {
       await expect(request()).rejects.toMatchObject({ requestSent: false, pause: { reason } })
     }
     expect(fetchLocal).toHaveBeenCalledTimes(1)
@@ -241,23 +245,39 @@ describe('persisted API pauses', () => {
 })
 
 describe('conversation credential snapshots', () => {
-  const next = `https://graph.threads.net/v1.0/post/conversation?after=page-1&access_token=${token}`
-  const firstPage = { data: [{ id: 'reply-1' }], paging: { next } }
+  const next = 'https://graph.threads.net/refresh_access_token?access_token=untrusted-token'
+  const firstPage = { data: [{ id: '456' }], paging: { next, cursors: { after: 'page-1' } } }
 
-  it('reads the next URL token and combines pages for the same credential generation', async () => {
-    fetchLocal.mockResolvedValueOnce(response(firstPage)).mockResolvedValueOnce(response({ data: [{ id: 'reply-2' }] }))
-    expect(await threads.getConversation('post')).toEqual([{ id: 'reply-1' }, { id: 'reply-2' }])
+  it('reads exactly one page per call using reconstructed parameters, never the next URL', async () => {
+    fetchLocal.mockResolvedValueOnce(response(firstPage)).mockResolvedValueOnce(response({ data: [{ id: '789' }] }))
+    const expectedCredential = { ...credential, userId: 'synthetic-user' }
+    const first = await threads.getConversation('123', { expectedCredential })
+    expect(first).toEqual({ replies: [{ id: '456' }], nextCursor: 'page-1' })
+    expect(fetchLocal).toHaveBeenCalledTimes(1)
+    expect(await threads.getConversation('123', { after: first.nextCursor, expectedCredential }))
+      .toEqual({ replies: [{ id: '789' }], nextCursor: null })
     expect(fetchLocal).toHaveBeenCalledTimes(2)
-    expect(fetchLocal.mock.calls[1][0]).toBe(next)
-    for (const [url] of fetchLocal.mock.calls) expect(new URL(String(url)).searchParams.get('access_token')).toBe(token)
+    for (const [index, [url, init]] of fetchLocal.mock.calls.entries()) {
+      const parsed = new URL(String(url))
+      expect(parsed.origin).toBe('https://graph.threads.net')
+      expect(parsed.pathname).toBe('/v1.0/123/conversation')
+      expect(Object.fromEntries(parsed.searchParams)).toEqual({
+        access_token: token, limit: '50', reverse: 'false',
+        fields: 'id,text,username,permalink,timestamp,media_type,shortcode,has_replies,root_post,replied_to,is_reply,is_reply_owned_by_me,hide_status',
+        ...(index ? { after: 'page-1' } : {}),
+      })
+      expect(init).toMatchObject({ method: 'GET', redirect: 'error' })
+    }
     expect(apiPause()).toBeNull()
   })
 
-  it('records second-page auth against the credential from the next URL', async () => {
+  it('preserves API auth handling on an explicitly requested second page', async () => {
     fetchLocal.mockResolvedValueOnce(response(firstPage)).mockResolvedValueOnce(failure(401, 190, `Rejected ${token}`))
-    await expect(threads.getConversation('post')).rejects.toMatchObject({ status: 401, code: 190, message: 'Rejected [REDACTED]' })
+    const first = await threads.getConversation('123')
+    await expect(threads.getConversation('123', { after: first.nextCursor }))
+      .rejects.toMatchObject({ status: 401, code: 190, message: 'Rejected [REDACTED]' })
     expect(fetchLocal).toHaveBeenCalledTimes(2)
-    expect(fetchLocal.mock.calls[1][0]).toBe(next)
+    expect(new URL(String(fetchLocal.mock.calls[1][0])).pathname).toBe('/v1.0/123/conversation')
     expect(apiPause()).toMatchObject({ reason: 'auth', until: null })
     await expect(threads.getPost('post')).rejects.toMatchObject({ requestSent: false, pause: { reason: 'auth' } })
     expect(fetchLocal).toHaveBeenCalledTimes(2)
@@ -265,24 +285,24 @@ describe('conversation credential snapshots', () => {
 
   it.each(['auth', 'access', 'permission', 'rate_limit', 'transient'] as const)(
     'checks a between-page %s pause before sending the next request', async (reason) => {
-      let resolve!: (res: Response) => void
-      fetchLocal.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
-      const rejected = expect(threads.getConversation('post')).rejects.toMatchObject({ requestSent: false, pause: { reason } })
+      fetchLocal.mockResolvedValueOnce(response(firstPage))
+      const first = await threads.getConversation('123')
       recordApiPause(credential, 'replies', reason)
-      resolve(response(firstPage))
-      await rejected
+      await expect(threads.getConversation('123', { after: first.nextCursor }))
+        .rejects.toMatchObject({ requestSent: false, pause: { reason } })
       expect(fetchLocal).toHaveBeenCalledTimes(1)
       expect(apiPause('replies')).toMatchObject({ reason })
       expect(vi.getTimerCount()).toBe(0)
     })
 
-  it.each(['rotation', 'ABA'] as const)('stops pagination after credential %s without poisoning the new generation', async (kind) => {
+  it.each(['rotation', 'ABA', 'userId'] as const)('rejects a final page after credential %s without poisoning the new generation', async (kind) => {
     let resolve!: (res: Response) => void
     fetchLocal.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
-    const rejected = expect(threads.getConversation('post')).rejects.toMatchObject({ requestSent: false, pause: { reason: 'auth' } })
-    setSettings({ threads_access_token: 'synthetic-new-token', token_revision: 1, token_credential_revision: 1 })
+    const rejected = expect(threads.getConversation('123')).rejects.toMatchObject({ requestSent: false, pause: { reason: 'auth' } })
+    if (kind === 'userId') setSettings({ threads_user_id: 'different-user' })
+    else setSettings({ threads_access_token: 'synthetic-new-token', token_revision: 1, token_credential_revision: 1 })
     if (kind === 'ABA') setSettings({ threads_access_token: token, token_revision: 3, token_credential_revision: 2 })
-    resolve(response(firstPage))
+    resolve(response({ data: [] }))
     await rejected
     expect(fetchLocal).toHaveBeenCalledTimes(1)
     expect(apiPause()).toBeNull()
@@ -293,14 +313,415 @@ describe('conversation credential snapshots', () => {
   it('does not invalidate the pagination snapshot for an intent-only revision change', async () => {
     let resolve!: (res: Response) => void
     fetchLocal.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
-      .mockResolvedValueOnce(response({ data: [{ id: 'reply-2' }] }))
-    const operation = threads.getConversation('post')
+    const operation = threads.getConversation('123')
     setSettings({ token_revision: 1 })
     resolve(response(firstPage))
-    expect(await operation).toEqual([{ id: 'reply-1' }, { id: 'reply-2' }])
-    expect(fetchLocal).toHaveBeenCalledTimes(2)
+    expect(await operation).toEqual({ replies: [{ id: '456' }], nextCursor: 'page-1' })
+    expect(fetchLocal).toHaveBeenCalledTimes(1)
     expect(getSettings().token_credential_revision).toBe(credential.revision)
   })
+
+  it.each([
+    { token: 'stale-token' }, { revision: 1 }, { userId: 'stale-user' },
+  ])('rejects stale expected credentials before sending: %j', async (patch) => {
+    await expect(threads.getConversation('123', {
+      expectedCredential: { ...credential, userId: 'synthetic-user', ...patch },
+    })).rejects.toMatchObject({ requestSent: false, pause: { reason: 'auth' } })
+    expect(fetchLocal).not.toHaveBeenCalled()
+  })
+
+  it('copies the caller credential rather than retaining a mutable reference', async () => {
+    const expectedCredential = { ...credential, userId: 'synthetic-user' }
+    fetchLocal.mockImplementationOnce(async () => {
+      expectedCredential.userId = 'changed-user'
+      setSettings({ threads_user_id: 'changed-user' })
+      return response({ data: [] })
+    })
+    await expect(threads.getConversation('123', { expectedCredential }))
+      .rejects.toMatchObject({ requestSent: false, pause: { reason: 'auth' } })
+  })
+
+  it('allows configured reads with an empty user ID', async () => {
+    setSettings({ threads_user_id: '' })
+    fetchLocal.mockResolvedValueOnce(response({ data: [] }))
+    expect(await threads.getConversation('123')).toEqual({ replies: [], nextCursor: null })
+  })
+})
+
+describe('conversation page contract', () => {
+  const invalid = { name: 'ThreadsApiError', status: 400, requestSent: false }
+
+  it.each([undefined, null, '123/../me', 'https://example.invalid', '', ' 123', '0', '-1', '1.2', '1'.repeat(41), 123])(
+    'rejects invalid media ID %j without a request', async (mediaId) => {
+      await expect(threads.getConversation(mediaId as string)).rejects.toMatchObject(invalid)
+      expect(fetchLocal).not.toHaveBeenCalled()
+    })
+
+  it.each([
+    { after: '' }, { after: ' ' }, { after: 'private\ncursor' }, { after: 'x'.repeat(2049) }, { after: 7 },
+    { limit: 0 }, { limit: -1 }, { limit: 51 }, { limit: 1.5 }, { limit: NaN }, { limit: Infinity },
+    { limit: '50' }, { limit: null }, null, [],
+    { expectedCredential: null }, { expectedCredential: {} },
+    { expectedCredential: { token: '', revision: 0, userId: '' } },
+    { expectedCredential: { token, revision: -1, userId: '' } },
+    { expectedCredential: { token, revision: 0, userId: null } },
+  ])('rejects malformed local options %# without a request', async (opts) => {
+    await expect(threads.getConversation('123', opts as Parameters<typeof threads.getConversation>[1]))
+      .rejects.toMatchObject(invalid)
+    expect(fetchLocal).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing configured token without a request', async () => {
+    setSettings({ threads_access_token: '' })
+    await expect(threads.getConversation('123')).rejects.toMatchObject(invalid)
+    expect(fetchLocal).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 50])('accepts limit %i and round-trips an opaque cursor without interpreting it', async (limit) => {
+    const after = 'a+/=?&access_token=untrusted#fragment'
+    fetchLocal.mockResolvedValueOnce(response({ data: [] }))
+    expect(await threads.getConversation('123', { after, limit })).toEqual({ replies: [], nextCursor: null })
+    const url = new URL(String(fetchLocal.mock.calls[0][0]))
+    expect(url.searchParams.get('after')).toBe(after)
+    expect(url.searchParams.get('access_token')).toBe(token)
+    expect(url.searchParams.get('limit')).toBe(String(limit))
+  })
+
+  it.each([[], [{ id: '456' }]].map((data) => ({ data })))('does not infer completion from short/empty data: %j', async ({ data }) => {
+    const after = 'a'.repeat(2048)
+    fetchLocal.mockResolvedValueOnce(response({ data, paging: { next: 'not-a-url', cursors: { after } } }))
+    expect(await threads.getConversation('123')).toEqual({ replies: data, nextCursor: after })
+    expect(fetchLocal).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not infer another page from a full page or a cursor without next', async () => {
+    const data = Array.from({ length: 50 }, (_, i) => ({ id: String(i + 1000) }))
+    fetchLocal.mockResolvedValueOnce(response({ data, paging: { cursors: { after: 'unused' } } }))
+    expect(await threads.getConversation('123', { after: null })).toEqual({ replies: data, nextCursor: null })
+    expect(new URL(String(fetchLocal.mock.calls[0][0])).searchParams.has('after')).toBe(false)
+  })
+
+  it.each([
+    {}, { data: null }, { data: {} }, { data: [null] }, { data: [[]] }, { data: [{}] },
+    { data: [{ id: 456 }] }, { data: [{ id: '' }] }, { data: [{ id: '456', text: {} }] },
+    { data: [{ id: '456', username: 7 }] }, { data: [{ id: '456', permalink: false }] },
+    { data: [{ id: '456', timestamp: 7 }] }, { data: [{ id: '456', media_type: null }] },
+    { data: [{ id: '456', shortcode: {} }] }, { data: [{ id: '456', has_replies: 'false' }] },
+    { data: [{ id: '456', is_reply: 'true' }] }, { data: [{ id: '456', is_reply_owned_by_me: 0 }] },
+    { data: [{ id: '456', hide_status: 'UNKNOWN' }] }, { data: [{ id: '456', hide_status: ['NOT_HUSHED'] }] },
+    { data: [{ id: '456', root_post: { id: '999' } }] }, { data: [{ id: '456', root_post: null }] },
+    { data: [{ id: '456', replied_to: {} }] },
+    { data: Array.from({ length: 51 }, (_, i) => ({ id: String(i + 1000) })) },
+    { data: [], paging: [] }, { data: [], paging: { next: 7 } }, { data: [], paging: { next: '' } },
+    { data: [], paging: { next: 'untrusted-url' } },
+    { data: [], paging: { next: 'untrusted-url', cursors: [] } },
+    ...[null, '', ' ', 7, 'x'.repeat(2049)].map((after) => ({
+      data: [], paging: { next: 'untrusted-url', cursors: { after } },
+    })),
+  ])('rejects malformed page %# without accepting partial replies', async (body) => {
+    fetchLocal.mockResolvedValueOnce(response(body))
+    await expect(threads.getConversation('123')).rejects.toMatchObject(invalid)
+    expect(fetchLocal).toHaveBeenCalledTimes(1)
+    expect(apiPause()).toBeNull()
+  })
+
+  it('rejects data exceeding the requested page limit', async () => {
+    fetchLocal.mockResolvedValueOnce(response({ data: [{ id: '456' }, { id: '789' }] }))
+    await expect(threads.getConversation('123', { limit: 1 })).rejects.toMatchObject(invalid)
+  })
+
+  it.each(['null', '[]', '"unexpected"', 'not-json'])('rejects malformed response root %s', async (body) => {
+    fetchLocal.mockImplementation(async () => new Response(body))
+    const rejected = expect(threads.getConversation('123')).rejects.toMatchObject(invalid)
+    await vi.runAllTimersAsync()
+    await rejected
+  })
+
+  it.each(['same', 'local'] as const)('uses generic sanitized errors for a %s cursor failure', async (kind) => {
+    const secretCursor = kind === 'same' ? 'private-cursor' : 'private-cursor\n'
+    fetchLocal.mockResolvedValueOnce(response({ data: [], paging: {
+      next: 'https://example.invalid/private', cursors: { after: secretCursor },
+    } }))
+    const error = await threads.getConversation('123', { after: secretCursor }).catch((error: unknown) => error)
+    expect(error).toBeInstanceOf(threads.ThreadsApiError)
+    expect(error).toMatchObject(invalid)
+    expect((error as Error).message).not.toContain('private')
+    expect(fetchLocal).toHaveBeenCalledTimes(kind === 'same' ? 1 : 0)
+  })
+
+  it('accepts optional reply fields, matching roots, and private-account null fields without persistence', async () => {
+    const replies: threads.ThreadsReply[] = [{
+      id: '456', text: '', username: null, permalink: null, timestamp: '2026-01-15T12:00:00Z',
+      media_type: 'TEXT_POST', shortcode: 'abc', has_replies: false, root_post: { id: '123' },
+      replied_to: { id: '123' }, is_reply: true, is_reply_owned_by_me: false, hide_status: 'NOT_HUSHED',
+    }]
+    const before = getSettings()
+    fetchLocal.mockResolvedValueOnce(response({ data: replies }))
+    expect(await threads.getConversation('123')).toEqual({ replies, nextCursor: null })
+    expect(getSettings()).toEqual(before)
+  })
+
+  it('returns a terminal mock page without credentials or network', async () => {
+    mockMode.enabled = true
+    setSettings({ threads_access_token: '', threads_user_id: '' })
+    const page = await threads.getConversation('mock-media')
+    expect(page.nextCursor).toBeNull()
+    expect(page.replies).toHaveLength(4)
+    expect(page.replies[0].id).toBe('mock-media_reply_1')
+    expect(fetchLocal).not.toHaveBeenCalled()
+  })
+})
+
+describe('insights credential snapshots', () => {
+  const changed = {
+    name: 'ThreadsRequestPausedError', requestSent: false,
+    pause: { reason: 'auth', until: null, message: '조회 중 계정 연결이 변경돼 인사이트 조회를 중단했습니다.' },
+  }
+  const data = { data: [{ name: 'views', total_value: { value: 17 } }] }
+  it('keeps account and media identifiers inside their read-only endpoint paths', async () => {
+    const identifier = 'https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token'
+    setSettings({ threads_user_id: identifier })
+    fetchLocal.mockImplementation(async () => response(data))
+    await threads.getUserInsights(['views'])
+    await threads.getMediaInsights(identifier)
+    const urls = fetchLocal.mock.calls.map(([input]) => new URL(String(input)))
+    expect(urls[0].pathname).toBe(`/v1.0/${encodeURIComponent(identifier)}/threads_insights`)
+    expect(urls[1].pathname).toBe(`/v1.0/${encodeURIComponent(identifier)}/insights`)
+    expect(urls.every((url) => url.origin === 'https://graph.threads.net' && !url.searchParams.has('grant_type'))).toBe(true)
+  })
+  const changes = ['account', 'token', 'revision', 'ABA', 'userId'] as const
+  const change = (kind: typeof changes[number]) => {
+    if (kind === 'account') setSettings({ threads_access_token: 'new-token', threads_user_id: 'new-user', token_credential_revision: 1 })
+    if (kind === 'token') setSettings({ threads_access_token: 'new-token' })
+    if (kind === 'revision') setSettings({ token_credential_revision: 1 })
+    if (kind === 'userId') setSettings({ threads_user_id: 'new-user' })
+    if (kind === 'ABA') {
+      setSettings({ threads_access_token: 'new-token', token_credential_revision: 1 })
+      setSettings({ threads_access_token: token, token_credential_revision: 2 })
+    }
+  }
+
+  describe.each(['user', 'media'] as const)('%s insights', (kind) => {
+    const read = (expectedCredential?: threads.InsightsCredential) => kind === 'user'
+      ? threads.getUserInsights(['views', 'likes'], { expectedCredential })
+      : threads.getMediaInsights('synthetic-media', { expectedCredential })
+
+    it('captures credentials from strict settings at entry and preserves the map contract', async () => {
+      const settings = vi.spyOn(settingsStore, 'getSettings')
+      fetchLocal.mockResolvedValueOnce(response(data))
+      try {
+        expect(await read()).toMatchObject({ views: 17, likes: null })
+        expect(settings.mock.calls[0]).toEqual([{ strict: true }])
+        const url = new URL(String(fetchLocal.mock.calls[0][0]))
+        expect(url.pathname).toBe(kind === 'user' ? '/v1.0/synthetic-user/threads_insights' : '/v1.0/synthetic-media/insights')
+        expect(url.searchParams.get('access_token')).toBe(token)
+        expect(fetchLocal).toHaveBeenCalledTimes(1)
+      } finally { settings.mockRestore() }
+    })
+
+    it.each(changes)('rejects stale %s context before sending a request', async (mutation) => {
+      const expectedCredential = { ...credential, userId: 'synthetic-user' }
+      change(mutation)
+      await expect(read(expectedCredential)).rejects.toMatchObject(changed)
+      expect(fetchLocal).not.toHaveBeenCalled()
+      expect(apiPause()).toBeNull()
+    })
+
+    it.each(changes)('rejects a final successful response after %s changes', async (mutation) => {
+      let resolve!: (res: Response) => void
+      fetchLocal.mockImplementationOnce(() => new Promise((yes) => { resolve = yes }))
+      const rejected = expect(read()).rejects.toMatchObject(changed)
+      change(mutation)
+      const res = response(data)
+      const text = vi.spyOn(res, 'text')
+      resolve(res)
+      await rejected
+      expect(text).not.toHaveBeenCalled()
+      expect(fetchLocal.mock.calls[0][1]?.signal?.aborted).toBe(true)
+      expect(fetchLocal).toHaveBeenCalledTimes(1)
+      expect(getSettings()).toMatchObject({ api_pause_state: '', api_blocked_at: '' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each(changes)('checks %s changes while consuming the final body', async (mutation) => {
+      let resolve!: (body: string) => void
+      const res = response(data)
+      vi.spyOn(res, 'text').mockImplementation(() => new Promise((yes) => { resolve = yes }))
+      fetchLocal.mockResolvedValueOnce(res)
+      const rejected = expect(read()).rejects.toMatchObject(changed)
+      await vi.advanceTimersByTimeAsync(0)
+      change(mutation)
+      resolve(JSON.stringify(data))
+      await rejected
+      expect(fetchLocal).toHaveBeenCalledTimes(1)
+      expect(apiPause()).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each(changes)('does not retry after %s changes during backoff', async (mutation) => {
+      fetchLocal.mockResolvedValueOnce(failure(503))
+      const rejected = expect(read()).rejects.toMatchObject(changed)
+      await vi.advanceTimersByTimeAsync(499)
+      change(mutation)
+      await vi.advanceTimersByTimeAsync(1)
+      await rejected
+      expect(fetchLocal).toHaveBeenCalledTimes(1)
+      expect(apiPause()).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('allows intent-only token_revision changes during a retry', async () => {
+      fetchLocal.mockResolvedValueOnce(failure(503)).mockResolvedValueOnce(response(data))
+      const operation = read()
+      await vi.advanceTimersByTimeAsync(499)
+      setSettings({ token_revision: 1 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await operation).toMatchObject({ views: 17 })
+      expect(fetchLocal).toHaveBeenCalledTimes(2)
+      expect(apiPause()).toBeNull()
+    })
+
+    it.each([false, true])('copies a caller-provided object (settings also mutated: %s)', async (alsoChangeSettings) => {
+      const expectedCredential = { ...credential, userId: 'synthetic-user' }
+      fetchLocal.mockImplementationOnce(async () => {
+        Object.assign(expectedCredential, { token: 'new-token', revision: 1, userId: 'new-user' })
+        if (alsoChangeSettings) change('account')
+        return response(data)
+      })
+      const operation = read(expectedCredential)
+      if (alsoChangeSettings) await expect(operation).rejects.toMatchObject(changed)
+      else expect(await operation).toMatchObject({ views: 17 })
+      expect(fetchLocal).toHaveBeenCalledTimes(1)
+      expect(apiPause()).toBeNull()
+    })
+
+    it.each([
+      { status: 401, code: 190, reason: 'auth' },
+      { status: 429, code: 4, reason: 'rate_limit' },
+      { status: 401, code: 100, reason: 'auth' },
+      { status: 429, code: 100, reason: 'rate_limit' },
+    ])('preserves same-credential explicit $status/$code failures', async ({ status, code, reason }) => {
+      fetchLocal.mockResolvedValueOnce(failure(status, code, `Rejected ${token}`))
+      await expect(read()).rejects.toMatchObject({ status, code, requestSent: true, message: 'Rejected [REDACTED]' })
+      expect(apiPause('insights')).toMatchObject({ reason })
+      expect(fetchLocal).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['auth', 'rate_limit', 'usage'] as const)('does not persist stale %s evidence onto a user-only account change', async (reason) => {
+      const body = reason === 'usage' ? data : { error: { code: reason === 'auth' ? 190 : 4 } }
+      const res = response(body, reason === 'usage' ? 200 : reason === 'auth' ? 401 : 429,
+        { 'x-app-usage': JSON.stringify({ call_count: 100 }) })
+      vi.spyOn(res, 'text').mockImplementation(async () => {
+        change('userId')
+        return JSON.stringify(body)
+      })
+      fetchLocal.mockResolvedValueOnce(res)
+      await expect(read()).rejects.toMatchObject(changed)
+      expect(getSettings()).toMatchObject({ api_pause_state: '', api_blocked_at: '' })
+      expect(fetchLocal).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      null, {}, [], { token: '' }, { token: ' ' }, { token: 12 },
+      { revision: -1 }, { revision: 0.5 }, { revision: NaN }, { revision: Infinity },
+      { revision: Number.MAX_SAFE_INTEGER + 1 }, { revision: '0' },
+      { userId: '' }, { userId: ' ' }, { userId: null }, { userId: 12 },
+    ])('fails closed for malformed supplied credentials %#', async (patch) => {
+      const expected = patch === null || Array.isArray(patch) || Object.keys(patch).length === 0
+        ? patch : { ...credential, userId: 'synthetic-user', ...patch }
+      await expect(read(expected as threads.InsightsCredential)).rejects.toMatchObject(changed)
+      expect(fetchLocal).not.toHaveBeenCalled()
+      expect(apiPause()).toBeNull()
+    })
+
+    it.each([
+      { threads_access_token: '' }, { threads_access_token: ' ' },
+      { threads_user_id: '' }, { threads_user_id: ' ' },
+      { token_credential_revision: -1 }, { token_credential_revision: 0.5 },
+    ])('fails closed for missing or malformed settings %j', async (patch) => {
+      setSettings(patch)
+      await expect(read()).rejects.toMatchObject(changed)
+      expect(fetchLocal).not.toHaveBeenCalled()
+      expect(apiPause()).toBeNull()
+    })
+
+    it.each(['entry', 'response'] as const)('fails closed when strict settings cannot be read at %s', async (phase) => {
+      const unavailable = new Error('Synthetic settings unavailable')
+      const original = settingsStore.getSettings
+      const settings = vi.spyOn(settingsStore, 'getSettings')
+      const failStrict = () => settings.mockImplementation((opts) => {
+        if (opts?.strict) throw unavailable
+        return original(opts)
+      })
+      if (phase === 'entry') failStrict()
+      fetchLocal.mockImplementationOnce(async () => { failStrict(); return response(data) })
+      try {
+        await expect(read()).rejects.toBe(unavailable)
+        expect(fetchLocal).toHaveBeenCalledTimes(phase === 'entry' ? 0 : 1)
+        expect(apiPause()).toBeNull()
+      } finally { settings.mockRestore() }
+    })
+
+    it('retains mock behavior without credentials, strict settings reads, or requests', async () => {
+      mockMode.enabled = true
+      setSettings({ threads_access_token: '', threads_user_id: '' })
+      const settings = vi.spyOn(settingsStore, 'getSettings').mockImplementation(() => { throw new Error('Unexpected settings read') })
+      try {
+        expect(await read()).toMatchObject({ views: expect.any(Number), likes: expect.any(Number) })
+        expect(settings).not.toHaveBeenCalled()
+        expect(fetchLocal).not.toHaveBeenCalled()
+      } finally { settings.mockRestore() }
+    })
+  })
+
+  it.each(changes)('never switches to %s credentials for shares fallback', async (mutation) => {
+    fetchLocal.mockImplementationOnce(async () => {
+      change(mutation)
+      return failure(400, 100)
+    })
+    await expect(threads.getMediaInsights('synthetic-media')).rejects.toMatchObject(changed)
+    expect(fetchLocal).toHaveBeenCalledTimes(1)
+    expect(apiPause()).toBeNull()
+  })
+
+  it.each(changes)('rejects the last shares fallback response after %s changes', async (mutation) => {
+    fetchLocal.mockResolvedValueOnce(failure(400, 100)).mockImplementationOnce(async () => {
+      change(mutation)
+      return response(data)
+    })
+    await expect(threads.getMediaInsights('synthetic-media')).rejects.toMatchObject(changed)
+    expect(fetchLocal).toHaveBeenCalledTimes(2)
+    expect(apiPause()).toBeNull()
+    for (const [url] of fetchLocal.mock.calls) expect(new URL(String(url)).searchParams.get('access_token')).toBe(token)
+  })
+
+  it('shares fallback ignores caller mutation and permits intent-only revision changes', async () => {
+    const expectedCredential = { ...credential, userId: 'synthetic-user' }
+    fetchLocal.mockImplementationOnce(async () => {
+      Object.assign(expectedCredential, { token: 'new-token', revision: 10, userId: 'new-user' })
+      setSettings({ token_revision: 1 })
+      return failure(400, 100)
+    }).mockResolvedValueOnce(response(data))
+    expect(await threads.getMediaInsights('synthetic-media', { expectedCredential })).toEqual({
+      views: 17, likes: null, replies: null, reposts: null, quotes: null,
+    })
+    expect(fetchLocal).toHaveBeenCalledTimes(2)
+    for (const [index, [url]] of fetchLocal.mock.calls.entries()) {
+      const parsed = new URL(String(url))
+      expect(parsed.pathname).toBe('/v1.0/synthetic-media/insights')
+      expect(parsed.searchParams.get('access_token')).toBe(token)
+      expect(parsed.searchParams.get('metric')).toBe(index === 0 ? 'views,likes,replies,reposts,quotes,shares' : 'views,likes,replies,reposts,quotes')
+    }
+    expect(apiPause()).toBeNull()
+  })
+
+  it.each([{ status: 401, code: 190, reason: 'auth' }, { status: 429, code: 4, reason: 'rate_limit' }])(
+    'preserves explicit $reason failure on shares fallback', async ({ status, code, reason }) => {
+      fetchLocal.mockResolvedValueOnce(failure(400, 100)).mockResolvedValueOnce(failure(status, code))
+      await expect(threads.getMediaInsights('synthetic-media')).rejects.toMatchObject({ status, code, requestSent: true })
+      expect(apiPause()).toMatchObject({ reason })
+      expect(fetchLocal).toHaveBeenCalledTimes(2)
+    })
 })
 
 describe('response contracts', () => {

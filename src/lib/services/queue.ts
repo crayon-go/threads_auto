@@ -1,5 +1,6 @@
 import { getDb } from '@/lib/db'
 import type { MediaType, PostStatus, PostType } from '@/lib/status'
+import { sqlTime } from '@/lib/time'
 
 export type PostRow = {
   id: number
@@ -39,6 +40,7 @@ export type PostRow = {
   publication_uncertain: number
   content_checked_at: string | null
   publish_checked_at: string | null
+  publish_dispatched_at: string | null
   created_at: string
   updated_at: string
 }
@@ -133,9 +135,9 @@ export function todaysSchedule(dayStartIso: string, dayEndIso: string): PostRow[
   return getDb()
     .prepare(
       `SELECT * FROM posts
-        WHERE (julianday(scheduled_at) >= julianday(@start) AND julianday(scheduled_at) < julianday(@end))
-           OR (julianday(published_at) >= julianday(@start) AND julianday(published_at) < julianday(@end))
-        ORDER BY julianday(COALESCE(published_at, scheduled_at))`,
+        WHERE (${sqlTime('scheduled_at')} >= julianday(@start) AND ${sqlTime('scheduled_at')} < julianday(@end))
+           OR (${sqlTime('published_at')} >= julianday(@start) AND ${sqlTime('published_at')} < julianday(@end))
+        ORDER BY CASE WHEN published_at IS NULL THEN ${sqlTime('scheduled_at')} ELSE ${sqlTime('published_at')} END`,
     )
     .all({ start: dayStartIso, end: dayEndIso }) as PostRow[]
 }

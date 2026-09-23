@@ -45,7 +45,9 @@ export function TokenForm({
     if (mock) return
     const current = ++intent.current
     setShown(null)
-    const result = await fn()
+    let result: ActionResult
+    try { result = await fn() }
+    catch { result = { ok: false, message: '토큰 작업 응답을 확인하지 못했습니다. 현재 연결 상태를 먼저 확인하고 바로 반복 요청하지 마세요.' } }
     if (current !== intent.current) return
     setShown(result)
     setConfirmClear(false)

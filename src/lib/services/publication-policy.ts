@@ -1,6 +1,6 @@
 import { getDb } from '@/lib/db'
 import { getSettings } from '@/lib/settings'
-import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, seoulToUtc, toIso } from '@/lib/time'
+import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, seoulToUtc, sqlTime, toIso } from '@/lib/time'
 import type { PostRow } from '@/lib/services/queue'
 
 export const CONTENT_FRESH_MINUTES = 120
@@ -10,7 +10,7 @@ export type PublicationGate = { kind: 'wait' | 'review'; message: string }
 export function publicationGate(post: PostRow, now = new Date()): PublicationGate | null {
   const checked = parseDbTime(post.content_checked_at ?? post.created_at)
   const scheduled = parseDbTime(post.scheduled_at)
-  if (!checked || (post.scheduled_at && !scheduled)) {
+  if (!checked || (post.scheduled_at !== null && !scheduled)) {
     return { kind: 'review', message: '글의 작성·예약 시각을 확인할 수 없습니다. 내용을 확인하고 다시 승인하세요.' }
   }
   const reference = Math.max(checked.getTime(), scheduled?.getTime() ?? 0)
@@ -46,11 +46,11 @@ export function publicationGate(post: PostRow, now = new Date()): PublicationGat
     return { kind: 'wait', message: '이전 본글의 게시 결과가 불명확해 추가 본글 게시를 보류합니다. 실제 게시 여부를 먼저 확인하세요.' }
   }
   const count = db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE id<>@id AND type='post' AND status='published'
-    AND julianday(published_at)>=julianday(@start) AND julianday(published_at)<julianday(@end)`)
+    AND ${sqlTime('published_at')}>=julianday(@start) AND ${sqlTime('published_at')}<julianday(@end)`)
     .get({ id: post.id, start: toIso(seoulToUtc(local.date, 0, 0)), end: toIso(seoulToUtc(local.date, 24, 0)) }) as { n: number }
   if (count.n >= maximum) return { kind: 'wait', message: `오늘 본글 게시 상한(${maximum}개)에 도달했습니다. 오늘은 추가로 게시하지 않습니다.` }
   const last = db.prepare(`SELECT published_at FROM posts WHERE id<>? AND type='post' AND status='published'
-    AND published_at IS NOT NULL ORDER BY julianday(published_at) DESC LIMIT 1`).get(post.id) as { published_at: string } | undefined
+    AND published_at IS NOT NULL ORDER BY ${sqlTime('published_at')} DESC LIMIT 1`).get(post.id) as { published_at: string } | undefined
   const lastAt = parseDbTime(last?.published_at)
   if (lastAt && now.getTime() - lastAt.getTime() < gap * 60_000) {
     const remaining = Math.ceil((gap * 60_000 - (now.getTime() - lastAt.getTime())) / 60_000)

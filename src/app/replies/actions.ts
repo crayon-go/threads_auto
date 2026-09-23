@@ -35,27 +35,46 @@ export async function checkNow(): Promise<ActionResult> {
   }
 
   const { fetchNewReplies } = await import('@/lib/services/reply-monitor')
-  const r = await fetchNewReplies()
+  let r
+  try {
+    r = await fetchNewReplies()
+  } catch {
+    revalidateAll()
+    return { ok: false, message: '수집 결과를 확인하지 못했습니다. 아래 게시물별 수집 상태를 확인하세요. 자동으로 재시도하지 않습니다.' }
+  }
   revalidateAll()
 
-  if (r.postsChecked === 0 && r.errors.length === 0) {
+  if (r.postsChecked === 0 && r.remainingRoots === 0 && r.errors.length === 0) {
     return {
       ok: true,
       message: '최근 7일 안에 게시된 글이 없어 확인할 대상이 없습니다.',
     }
   }
   const failed = r.errors.length ? ` (${r.errors.length}건 조회 실패: ${r.errors[0]})` : ''
-  if (r.added === 0) {
+  const counts = `게시물 ${r.postsChecked}개 확인, ${r.pagesFetched}페이지 읽음, 게시물 ${r.completedRoots}개 수집 완료.`
+  const spam = r.spam ? ` 스팸 의심 ${r.spam}개를 표시했습니다.` : ''
+  if (r.remainingRoots > 0) {
     return {
       ok: r.errors.length === 0,
-      message: `게시물 ${r.postsChecked}개를 확인했습니다. 새 답글이 없습니다.${failed}`,
+      message: `일부 수집: ${counts} 새 답글 ${r.added}개를 수집했습니다.${spam} 미완료 게시물 ${r.remainingRoots}개가 남았습니다. 다음 자동 확인 또는 "지금 확인"으로 이어서 수집하세요. 차단된 게시물은 아래 상태를 확인하세요.${failed}`,
     }
   }
-  const spam = r.spam ? ` 스팸 의심 ${r.spam}개를 표시했습니다.` : ''
   return {
     ok: r.errors.length === 0,
-    message: `새 답글 ${r.added}개를 수집했습니다.${spam}${failed}`,
+    message: `${counts} ${r.added === 0 ? '이번 확인에서 수집된 새 답글은 0개입니다.' : `새 답글 ${r.added}개를 수집했습니다.`}${spam}${failed}`,
   }
+}
+
+/** 수집 위치만 초기화한다. API 조회는 다음 확인 때 별도로 실행한다. */
+export async function resetSyncAction(postId: number, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0 ||
+      !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    return { ok: false, message: '게시물 ID와 수집 버전을 다시 확인하세요.' }
+  }
+  const { resetReplySync } = await import('@/lib/services/reply-sync')
+  const result = resetReplySync(postId, expectedRevision)
+  revalidatePath('/replies')
+  return result
 }
 
 /** 대화에 필요한 답글을 만들거나 응답을 생략한다. */
@@ -67,7 +86,8 @@ export async function draftNow(replyId: number): Promise<ActionResult> {
   const r = await draftReplyFor(replyId, { forceStatus: 'pending' })
   revalidateAll()
 
-  if (!r.ok) return { ok: Boolean(r.skipped), message: r.skipped ? `답글을 생략했습니다: ${r.error}` : r.error }
+  if (!r.ok) return { ok: Boolean(r.skipped), message: r.skipped ? `답글을 생략했습니다: ${r.error}` : r.error,
+    ...(r.postId ? { postId: r.postId } : {}) }
   if (r.reviewReason) return { ok: true, postId: r.postId, message: `확인이 필요해 승인 대기로 남겼습니다: ${r.reviewReason} (#${r.postId})` }
   return {
     ok: true,

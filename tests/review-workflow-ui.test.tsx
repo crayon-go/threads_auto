@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react/
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ActionNoticeBanner, ActionNoticeProvider, useActionNotice } from '../src/components/action-notice'
 import { PostEditor } from '../src/components/post-editor'
+import { ComposeForm } from '../src/app/posts/compose-form'
 import { PostRow } from '../src/app/posts/row-actions'
 import { ReplyCard, type ReplyCardProps } from '../src/app/replies/reply-card'
 import type { PostRow as PostData } from '../src/lib/services/queue'
@@ -20,7 +21,7 @@ const replies = vi.hoisted(() => ({
 }))
 vi.mock('../src/app/posts/actions', () => actions)
 vi.mock('../src/app/replies/actions', () => replies)
-vi.mock('../src/app/queue/actions', () => ({ generateSelfThreadAction: vi.fn() }))
+vi.mock('../src/app/queue/actions', () => ({ generateSelfThreadAction: vi.fn(), suggestTagAction: vi.fn() }))
 
 beforeEach(() => {
   for (const action of [...Object.values(actions), ...Object.values(replies)]) action.mockReset()
@@ -35,13 +36,32 @@ const post: PostData = {
   published_at: null, attempt_count: 0, error: null, angle: null, voice: null,
   point: null, generated_by: null, reject_reason: null, content_revision: 3,
   generation_token: null, generation_started_at: null, container_fingerprint: null,
-  publication_uncertain: 0, content_checked_at: null, publish_checked_at: null,
+  publication_uncertain: 0, content_checked_at: null, publish_checked_at: null, publish_dispatched_at: null,
   created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 }
 
 function Frame({ children }: { children: ReactNode }) {
   return <ActionNoticeProvider><ActionNoticeBanner />{children}</ActionNoticeProvider>
 }
+
+it('keeps composition identity after an unknown response and rotates it only after success', async () => {
+  actions.createPostAction.mockRejectedValueOnce(new Error('Synthetic lost response'))
+    .mockResolvedValueOnce({ ok: true, postId: 7, message: 'Existing post found' })
+    .mockResolvedValueOnce({ ok: true, postId: 8, message: 'New post saved' })
+  render(<Frame><ComposeForm canPublish claudeReady={false} /></Frame>)
+  const input = screen.getByLabelText('본문') as HTMLTextAreaElement
+  fireEvent.change(input, { target: { value: 'My composition' } })
+  await act(async () => { fireEvent.submit(input.closest('form')!) })
+  const first = actions.createPostAction.mock.calls[0][1] as FormData
+  expect(first.get('request_id')).toMatch(/^[0-9a-f-]{36}$/)
+  expect(input.value).toBe('My composition')
+  await act(async () => { fireEvent.submit(input.closest('form')!) })
+  expect((actions.createPostAction.mock.calls[1][1] as FormData).get('request_id')).toBe(first.get('request_id'))
+  expect(input.value).toBe('')
+  fireEvent.change(input, { target: { value: 'New intentional composition' } })
+  await act(async () => { fireEvent.submit(input.closest('form')!) })
+  expect((actions.createPostAction.mock.calls[2][1] as FormData).get('request_id')).not.toBe(first.get('request_id'))
+})
 
 it('keeps an action notice after the source child unmounts and navigation content changes until dismissed', () => {
   function Source({ done }: { done: () => void }) {
@@ -120,4 +140,18 @@ it('requires human confirmation to link recovery and never calls publish', async
   expect(Object.fromEntries(actions.recoverPublicationAction.mock.calls[0][1] as FormData)).toEqual({ id: '7', revision: '3', identifier: '1234567890', confirmed: 'on' })
   expect(actions.publishNowAction).not.toHaveBeenCalled()
   expect(actions.approveAction).not.toHaveBeenCalled()
+})
+
+it('does not label a cancelled local draft as sent when the comment was answered externally', () => {
+  const props: ReplyCardProps = {
+    id: 12, author: 'reader', text: 'Original comment', permalink: null, status: 'responded',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now',
+    rootText: 'Original root', rootPostId: 7, draftText: 'Unsent cancelled text', draftStatusLabel: '거절',
+    draftStatus: 'rejected', draftPostId: 8, draftRevision: 1, own: false, claudeReady: false, canCallApi: false,
+  }
+  render(<Frame><ReplyCard {...props} /></Frame>)
+  expect(screen.getByText(/취소된 답글 초안/)).toBeDefined()
+  expect(screen.getByText(/게시 완료됐다는 의미는 아닙니다/)).toBeDefined()
+  expect(screen.queryByRole('link', { name: '보낸 답글 기록' })).toBeNull()
+  expect(screen.getByRole('link', { name: '답글 초안 확인' })).toBeDefined()
 })

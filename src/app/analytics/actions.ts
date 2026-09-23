@@ -28,6 +28,10 @@ export async function collectNow(): Promise<ActionResult> {
   revalidatePath('/analytics')
   revalidatePath('/')
 
+  if (r.connectionChanged) {
+    return { ok: false, message: '수집 중 계정 연결이 변경돼 중단했습니다. 변경 전에 이미 저장한 기록은 유지됩니다. 현재 계정을 확인한 뒤 다시 수집하세요.' }
+  }
+
   // 계정 차단은 원문(`API access blocked.`)을 그대로 보여 주면 우리 코드나 토큰을 의심하게 된다
   if (r.blocked) {
     const { ACCESS_BLOCKED_INFO } = await import('@/lib/services/threads-error')

@@ -183,6 +183,24 @@ describe('streamed media identity', () => {
     await expect(captureAssetSnapshot(1)).rejects.toThrow('첨부 파일을 준비할 수 없습니다.')
   })
 
+  it('preserves transient decoder admission errors as busy through snapshot and post verification', async () => {
+    const snapshot = await bind()
+    db.exec("UPDATE posts SET status='approved'")
+    const before = db.prepare('SELECT * FROM posts').get()
+    const assets = db.prepare('SELECT * FROM media_assets').all()
+    const media = db.prepare('SELECT * FROM post_media').all()
+    const message = '이미지 처리 중입니다. 잠시 후 다시 시도해 주세요.'
+    files.onDecode.mockImplementation(() => {
+      throw Object.assign(new Error(message), { code: 'IMAGE_PREP_BUSY' })
+    })
+    for (const verify of [() => verifyMediaSnapshot(snapshot, 1), () => verifyPostMedia(1), () => captureAssetSnapshot(1)]) {
+      await expect(verify()).rejects.toMatchObject({ name: 'MediaIntegrityError', code: 'busy', message })
+    }
+    expect(db.prepare('SELECT * FROM posts').get()).toEqual(before)
+    expect(db.prepare('SELECT * FROM media_assets').all()).toEqual(assets)
+    expect(db.prepare('SELECT * FROM post_media').all()).toEqual(media)
+  })
+
   it('verifies an older chosen variant without mutating post state', async () => {
     await bind()
     db.exec('UPDATE media_assets SET active_variant_id=NULL')

@@ -7,6 +7,9 @@ import { addPublicationPolicyColumns } from '@/lib/db/publication-policy-migrati
 import { addMediaIdentity } from '@/lib/db/media-identity-migration'
 import { addStudioWorkflow } from '@/lib/db/studio-workflow-migration'
 import { addRequestReceipts } from '@/lib/db/request-receipts-migration'
+import { addReviewSafety } from '@/lib/db/review-safety-migration'
+import { addHostedObjects } from '@/lib/db/hosted-objects-migration'
+import { addReplySync } from '@/lib/db/reply-sync-migration'
 
 const DB_PATH = path.join(process.cwd(), 'data', 'app.db')
 const SCHEMA_PATH = path.join(process.cwd(), 'src', 'lib', 'db', 'schema.sql')
@@ -211,6 +214,12 @@ const migrations: Migration[] = [
   addStudioWorkflow,
   // 16) 삭제해도 요청 이력은 보존하며, 업로드 원문과 변경 가능한 자산 해시를 분리한다.
   addRequestReceipts,
+  // 17) 수동 작성 영수증과 실제 게시 전송 시각. 기존 기록은 추정하지 않는다.
+  addReviewSafety,
+  // 18) 재시도 중 교체된 R2 업로드 키도 유지한다. 기존 객체를 삭제하지 않는다.
+  addHostedObjects,
+  // 19) 댓글 수집 체크포인트. 기존 댓글의 완료 여부를 추정하지 않는다.
+  addReplySync,
 ]
 
 function applySchema(db: Database.Database) {

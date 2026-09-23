@@ -85,6 +85,7 @@ export function ReplyCard(props: ReplyCardProps) {
 
   const { id, status, isSpam, hidden } = props
   const responded = status === 'responded'
+  const draftPublished = props.draftStatus === 'published'
   const canWrite = !props.own && !responded && status !== 'ignored' && !isSpam && !hidden
   const canDraft = canWrite && !props.draftText && Boolean(props.text?.trim())
   const busy = pending || drafting || saving
@@ -111,7 +112,7 @@ export function ReplyCard(props: ReplyCardProps) {
       <div className="mb-2 flex flex-wrap gap-2 text-xs">
         <Link href={`/replies?reply=${id}#reply-${id}`} className="text-primary underline">댓글 #{id}</Link>
         {props.rootPostId ? <Link href={`/posts?post=${props.rootPostId}#post-${props.rootPostId}`} className="text-primary underline">원글 기록</Link> : null}
-        {props.draftPostId ? <Link href={`${['pending', 'draft'].includes(props.draftStatus ?? '') ? '/queue' : '/posts'}?post=${props.draftPostId}#post-${props.draftPostId}`} className="text-primary underline">{responded ? '보낸 답글 기록' : '답글 초안 확인'}</Link> : null}
+        {props.draftPostId ? <Link href={`${['pending', 'draft'].includes(props.draftStatus ?? '') ? '/queue' : '/posts'}?post=${props.draftPostId}#post-${props.draftPostId}`} className="text-primary underline">{draftPublished ? '보낸 답글 기록' : '답글 초안 확인'}</Link> : null}
       </div>
 
       <p className="text-[15px] whitespace-pre-wrap">{props.text ?? '(내용 없음)'}</p>
@@ -128,8 +129,9 @@ export function ReplyCard(props: ReplyCardProps) {
       {props.draftText ? (
         <div className="mt-2 rounded-[var(--radius-md)] bg-muted p-2">
           <p className="mb-1 text-xs font-semibold text-muted-foreground">
-            {responded ? '보낸 답글' : '내 답글 초안'}{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
+            {draftPublished ? '보낸 답글' : props.draftStatus === 'rejected' ? '취소된 답글 초안' : '내 답글 초안'}{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
           </p>
+          {responded && !draftPublished ? <p className="mb-1 text-xs text-muted-foreground">이미 답변한 댓글입니다. 아래 초안이 게시 완료됐다는 의미는 아닙니다.</p> : null}
           <p className="text-[15px] whitespace-pre-wrap">{props.draftText}</p>
         </div>
       ) : null}

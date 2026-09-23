@@ -4,6 +4,9 @@ import { getPublicationEvidence } from '../src/lib/clients/threads'
 import { getPost, getPostMedia } from '../src/lib/services/queue'
 import { getSettings, setSettings } from '../src/lib/settings'
 import { recordApiPause } from '../src/lib/api-block'
+import { publishDue } from '../src/lib/scheduler/jobs'
+import { publishPost } from '../src/lib/services/publisher'
+import { UNCERTAIN_PUBLICATION } from '../src/lib/services/post-safety'
 import { db } from './setup'
 
 vi.mock('@/lib/clients/threads', () => import('../src/lib/clients/threads'))
@@ -23,9 +26,9 @@ function credential() {
 }
 function post(type: 'post' | 'reply' | 'self_thread' = 'post') {
   return Number(db.prepare(`INSERT INTO posts (type,status,text,reply_to_threads_id,publication_uncertain,
-    threads_container_id,container_fingerprint,attempt_count,error,created_at,publish_checked_at)
+    threads_container_id,container_fingerprint,attempt_count,error,created_at,publish_checked_at,publish_dispatched_at)
     VALUES (?,'failed','Synthetic proof',?,1,'container','fingerprint',2,'uncertain',
-      '2026-01-15T10:00:00Z','2026-01-15T10:30:00Z')`).run(type, type === 'post' ? null : '555').lastInsertRowid)
+      '2026-01-15T10:00:00Z','2026-01-15T10:20:00Z','2026-01-15T10:30:00Z')`).run(type, type === 'post' ? null : '555').lastInsertRowid)
 }
 function asset(id: number, owner = id) {
   const assetId = Number(db.prepare(`INSERT INTO media_assets (filename,path,kind,status,used_by_post_id)
@@ -101,9 +104,56 @@ describe('publication proof recovery', () => {
 
   it('permits a legacy unsafe container but does not manufacture a fingerprint', async () => {
     const id = post()
-    db.prepare("UPDATE posts SET status='approved',publication_uncertain=0,container_fingerprint=NULL WHERE id=?").run(id)
+    db.prepare("UPDATE posts SET status='approved',publication_uncertain=0,container_fingerprint=NULL,publish_dispatched_at=NULL WHERE id=?").run(id)
     expect(await recoverPublication(id, 0, mediaId, true)).toEqual({ ok: true })
     expect(getPost(id)?.container_fingerprint).toBeNull()
+  })
+
+  it('recovers earlier legacy evidence after scheduler inspection and quarantine using GETs only', async () => {
+    const id = Number(db.prepare(`INSERT INTO posts
+      (type,status,text,threads_container_id,created_at)
+      VALUES ('post','approved','Synthetic proof','legacy-container','2026-01-15T10:00:00Z')`).run().lastInsertRowid)
+    await publishDue()
+    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1,
+      error: UNCERTAIN_PUBLICATION, attempt_count: 0, publish_checked_at: '2026-01-15T12:00:00Z',
+      publish_dispatched_at: null, container_fingerprint: null })
+    expect(fetchLocal).not.toHaveBeenCalled()
+    expect(await publishPost(id)).toMatchObject({ ok: false, retryable: false })
+    expect(fetchLocal).not.toHaveBeenCalled()
+
+    expect(await recoverPublication(id, 0, mediaId, true)).toEqual({ ok: true })
+    expect(getPost(id)).toMatchObject({ status: 'published', published_at: '2026-01-15T11:00:00Z',
+      publish_checked_at: '2026-01-15T12:00:00Z', publish_dispatched_at: null,
+      threads_container_id: 'legacy-container', container_fingerprint: null, attempt_count: 0 })
+    expect(fetchLocal).toHaveBeenCalledTimes(3)
+    expect(await publishPost(id)).toMatchObject({ ok: false, retryable: false })
+    expect(fetchLocal).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['2026-01-15T12:00:00Z', 'invalid'])('ignores queue inspection %s when dispatch evidence exists', async (checked) => {
+    const id = post()
+    db.prepare('UPDATE posts SET publish_checked_at=? WHERE id=?').run(checked, id)
+    expect(await recoverPublication(id, 0, mediaId, true)).toEqual({ ok: true })
+    expect(getPost(id)).toMatchObject({ publish_checked_at: checked, publish_dispatched_at: '2026-01-15T10:30:00Z' })
+  })
+
+  it.each(['', 'invalid'])('fails closed on malformed non-NULL dispatch time %j', async (dispatched) => {
+    const id = post()
+    db.prepare('UPDATE posts SET publish_dispatched_at=? WHERE id=?').run(dispatched, id)
+    const before = snapshot()
+    expect(await recoverPublication(id, 0, mediaId, true)).toMatchObject({ ok: false })
+    expect(snapshot()).toEqual(before)
+  })
+
+  it.each(['2026-01-15T09:59:59Z', '2026-01-15T10:00:00Z'])('uses creation as the legacy NULL dispatch lower bound: %s', async (timestamp) => {
+    const id = post()
+    db.prepare("UPDATE posts SET publish_dispatched_at=NULL,publish_checked_at='2026-01-15T12:00:00Z' WHERE id=?").run(id)
+    detail.timestamp = timestamp
+    const before = snapshot()
+    const valid = timestamp === '2026-01-15T10:00:00Z'
+    expect(await recoverPublication(id, 0, mediaId, true)).toMatchObject({ ok: valid })
+    if (!valid) expect(snapshot()).toEqual(before)
+    expect(getPost(id)?.publish_dispatched_at).toBeNull()
   })
 
   it.each(['unconfirmed', 'stale', 'publishing', 'generation', 'ordinary', 'published'])(
@@ -122,7 +172,7 @@ describe('publication proof recovery', () => {
     { owner: { id: '888' } }, { owner: undefined }, { id: '999' }, { text: 'Different' }, { text: undefined },
     { media_type: 'IMAGE' }, { media_type: undefined }, { username: 'someone_else' },
     { permalink: 'https://evil.invalid/post/Proof_123' }, { timestamp: 'invalid' },
-    { timestamp: '2026-01-15T09:00:00Z' }, { timestamp: '2026-01-15T10:15:00Z' },
+    { timestamp: '2026-01-15T09:00:00Z' }, { timestamp: '2026-01-15T10:25:00Z' },
     { timestamp: '2026-01-15T13:00:00Z' }, { timestamp: '2026-01-15T11:00:00' },
   ])('preserves uncertainty on mismatched or missing evidence %j', async (patch) => {
     const id = post()
@@ -195,7 +245,7 @@ describe('publication proof recovery', () => {
 
   it('rejects an impossible calendar date even when Date.parse normalizes it into the allowed interval', async () => {
     const id = post()
-    db.prepare("UPDATE posts SET created_at='2025-02-01T00:00:00Z',publish_checked_at=NULL WHERE id=?").run(id)
+    db.prepare("UPDATE posts SET created_at='2025-02-01T00:00:00Z',publish_checked_at=NULL,publish_dispatched_at=NULL WHERE id=?").run(id)
     detail.timestamp = '2025-02-30T11:00:00Z'
     const before = snapshot()
     expect(await recoverPublication(id, 0, mediaId, true)).toMatchObject({ ok: false })

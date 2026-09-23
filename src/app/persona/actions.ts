@@ -3,9 +3,11 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { getPersona, updatePersona } from '@/lib/services/persona'
+import { getDb } from '@/lib/db'
+import { hasCompleteEditForm, PERSONA_EDIT_FIELDS, personaEditVersion } from '@/lib/services/edit-versions'
 import { logInfo } from '@/lib/activity-log'
 
-export type ActionResult = { ok: boolean; message: string }
+export type ActionResult = { ok: boolean; message: string; version?: string }
 
 const personaSchema = z.object({
   name: z.string().trim().min(1, '이름을 입력하세요.').max(40),
@@ -29,8 +31,12 @@ export async function savePersona(
   _prev: ActionResult | null,
   formData: FormData,
 ): Promise<ActionResult> {
+  if (!hasCompleteEditForm(formData, ['persona_id', ...PERSONA_EDIT_FIELDS]) ||
+      !/^[1-9]\d*$/.test(formData.get('persona_id') as string)) {
+    return { ok: false, message: '페르소나 입력 또는 편집 버전이 누락되었거나 잘못되었습니다. 입력을 보관한 뒤 페이지를 다시 여세요.' }
+  }
   const parsed = personaSchema.safeParse({
-    name: formData.get('name') ?? '',
+    name: formData.get('name'),
     age: emptyToNull(formData.get('age')),
     job: emptyToNull(formData.get('job')),
     tone: emptyToNull(formData.get('tone')),
@@ -44,15 +50,20 @@ export async function savePersona(
     return { ok: false, message: first?.message ?? '입력값을 확인하세요.' }
   }
 
-  const persona = getPersona()
-  if (persona.id === 0) {
-    return { ok: false, message: '페르소나 레코드가 없습니다. 앱을 재시작해 주세요.' }
+  const version = getDb().transaction(() => {
+    const persona = getPersona()
+    if (String(persona.id) !== formData.get('persona_id') ||
+        personaEditVersion(persona) !== formData.get('version')) return null
+    updatePersona(persona.id, parsed.data)
+    return personaEditVersion(getPersona())
+  }).immediate()
+  if (!version) {
+    return { ok: false, message: '다른 곳에서 페르소나를 변경했거나 삭제했습니다. 입력은 유지했습니다. 입력을 보관한 뒤 페이지를 다시 열어 최신 페르소나와 비교하세요.' }
   }
 
-  updatePersona(persona.id, parsed.data)
   logInfo('persona', `페르소나 수정: ${parsed.data.name}`)
   revalidatePath('/persona')
   // 홈 헤더가 페르소나 이름을 보여 주므로 같이 갱신한다
   revalidatePath('/')
-  return { ok: true, message: '페르소나를 저장했습니다.' }
+  return { ok: true, version, message: '페르소나를 저장했습니다.' }
 }

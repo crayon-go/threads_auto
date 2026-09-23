@@ -5,8 +5,8 @@
  * 새 키 발급 없이 바로 붙는다. `AWS_BEARER_TOKEN_BEDROCK` 이 있으면 Bedrock,
  * 없고 `ANTHROPIC_API_KEY` 가 있으면 1st party 로 자동 전환된다.
  *
- * ⚠️ 실제 Bedrock(ap-northeast-2, global.anthropic.claude-opus-5) 로 호출해 확인한 제약 —
- * 문서의 지원 표와 다르므로 "되돌리지 말 것":
+ * 과거 Bedrock(ap-northeast-2, global.anthropic.claude-opus-5) 호출에서 관측한 제약.
+ * 새 모델/추론 프로파일의 기능 지원을 보증하는 기록은 아니다:
  *
  * 1. **`output_config.format` (구조화 출력) 이 400 으로 거부된다.**
  *    `"output_config.format: Extra inputs are not permitted"`. beta 헤더
@@ -46,15 +46,18 @@ export class ClaudeError extends Error {
     readonly status: number,
     readonly retryAfterMs = 0,
     private readonly retryForbidden = false,
+    /** Absent for local/configuration errors; never infer a safe retry from status 0. */
+    readonly outcome: 'http_rejection' | 'unknown' | 'invalid_output' | undefined =
+      status >= 400 && status < 600 ? 'http_rejection' : undefined,
   ) {
     super(sanitizeText(message, cachedSecret ? [cachedSecret] : []))
     this.name = 'ClaudeError'
   }
 
-  /** Preserve transient SDK statuses unless the server explicitly forbids retries. */
+  /** Only explicit HTTP failures may retry; lost or invalid output may already be paid for. */
   get retryable(): boolean {
-    return !this.retryForbidden && (
-      this.status === 408 || this.status === 409 || this.status === 429 || this.status === 0 ||
+    return !this.retryForbidden && this.outcome === 'http_rejection' && (
+      this.status === 408 || this.status === 409 || this.status === 429 ||
       (this.status >= 500 && this.status < 600)
     )
   }
@@ -114,8 +117,8 @@ export function isClaudeConfigured(): boolean {
 }
 
 /**
- * 기본 모델. Bedrock 은 `global.` 접두사가 붙은 ID 를 쓴다 (1st party 와 다름).
- * 경로를 바꿀 때 CLAUDE_MODEL 도 함께 바꿔야 한다.
+ * Configured Bedrock model/profile IDs and application inference profile ARNs pass through unchanged.
+ * The application does not source shell profiles; set CLAUDE_MODEL in its own environment.
  */
 function model(): string {
   return (
@@ -168,7 +171,7 @@ function toMessages(prompt: string, images?: ImageInput[]): MessageParam[] {
   ]
 }
 
-function wrap(e: unknown): ClaudeError {
+function wrap(e: unknown, outcome?: ClaudeError['outcome']): ClaudeError {
   if (e instanceof ClaudeError) return e
   // Unknown local/programming errors must not become retryable transport errors.
   const status = e instanceof Anthropic.APIError ? (e.status ?? 0) : -1
@@ -185,6 +188,7 @@ function wrap(e: unknown): ClaudeError {
     status,
     Number.isNaN(wait) ? 0 : Math.max(0, wait),
     headers?.get('x-should-retry') === 'false',
+    status > 0 ? undefined : outcome ?? (status === 0 ? 'unknown' : undefined),
   )
 }
 
@@ -197,12 +201,15 @@ async function request(params: MessageCreateParamsNonStreaming): Promise<Message
     return await Promise.race([
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          reject(new ClaudeError('Claude request timed out', 0))
+          reject(new ClaudeError('Claude request timed out', 0, 0, false, 'unknown'))
           controller.abort()
         }, REQUEST_TIMEOUT_MS)
       }),
       client.create(params, { signal: controller.signal, timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 }),
     ])
+  } catch (e) {
+    // Without an HTTP rejection, dispatch/body failures cannot establish whether generation was billed.
+    throw wrap(e, 'unknown')
   } finally {
     clearTimeout(timer)
   }
@@ -230,7 +237,7 @@ export async function generateText(prompt: string, opts: GenerateOptions = {}): 
       // stop_reason: 'max_tokens' 로 thinking 만 채우고 끝난 경우가 실제로 관측된다.
       throw new ClaudeError(
         `빈 응답 (stop_reason=${res.stop_reason}). max_tokens 를 늘려 보세요.`,
-        0,
+        0, 0, false, 'invalid_output',
       )
     }
     logInfo('claude', `텍스트 생성 (${mdl})`, {
@@ -241,7 +248,7 @@ export async function generateText(prompt: string, opts: GenerateOptions = {}): 
     return text
   } catch (e) {
     const err = wrap(e)
-    logError('claude', `텍스트 생성 실패: ${err.message}`, { status: err.status, model: mdl })
+    logError('claude', `텍스트 생성 실패: ${err.message}`, { status: err.status, outcome: err.outcome, model: mdl })
     throw err
   }
 }
@@ -282,19 +289,19 @@ export async function generateStructured<T>(
     })
 
     const block = res.content.find(
-      (b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use',
+      (b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use' && b.name === name,
     )
     if (!block) {
       throw new ClaudeError(
         `구조화 응답 없음 (stop_reason=${res.stop_reason}). max_tokens 를 늘려 보세요.`,
-        0,
+        0, 0, false, 'invalid_output',
       )
     }
 
     const parsed = schema.safeParse(block.input)
     if (!parsed.success) {
       // 강제 tool_use 는 스키마를 "강제"하지 못한다(strict 불가) → 여기서 걸러야 한다.
-      throw new ClaudeError(`응답이 스키마와 다릅니다: ${parsed.error.message}`, 0)
+      throw new ClaudeError(`응답이 스키마와 다릅니다: ${parsed.error.message}`, 0, 0, false, 'invalid_output')
     }
 
     logInfo('claude', `구조화 생성 (${mdl})`, {
@@ -305,12 +312,12 @@ export async function generateStructured<T>(
     return parsed.data
   } catch (e) {
     const err = wrap(e)
-    logError('claude', `구조화 생성 실패: ${err.message}`, { status: err.status, model: mdl })
+    logError('claude', `구조화 생성 실패: ${err.message}`, { status: err.status, outcome: err.outcome, model: mdl })
     throw err
   }
 }
 
-/** Retry only explicitly retryable Claude errors, with at most three attempts and 30s total backoff. */
+/** Retry explicit HTTP rejections only, never paid-output repair; at most three attempts and 30s total backoff. */
 export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   attempts = Math.min(3, Math.max(1, Math.trunc(attempts) || 1))
   let waitedMs = 0

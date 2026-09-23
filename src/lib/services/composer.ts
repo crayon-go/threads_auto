@@ -2,12 +2,13 @@
  * 게시물 초안 생성·수정·상태 전이.
  * 수동 작성 화면과 승인 큐, 그리고 Phase 4의 AI 생성기가 모두 여기를 거친다.
  */
+import { createHash } from 'node:crypto'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType, type PostType } from '@/lib/status'
-import { SQL_NOW, nowIso } from '@/lib/time'
+import { SQL_NOW, nowIso, sqlTime } from '@/lib/time'
 import { mutationBlocked } from '@/lib/services/post-safety'
 import { reacquirePostAssets, releasePostAssets } from '@/lib/services/media-bindings'
 import { replyPublishBlockReason } from '@/lib/services/reply-safety'
@@ -104,6 +105,37 @@ export function createDraft(
   return { ok: true, id }
 }
 
+export function createManualDraft(
+  requestKey: string,
+  input: Pick<DraftInput, 'text' | 'topic_tag' | 'link_attachment'>,
+  publishNow: boolean,
+): { ok: true; id: number; reused: boolean } | { ok: false; error: string } {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey)) {
+    return { ok: false, error: '작성 요청 번호가 올바르지 않습니다.' }
+  }
+  const payload = { text: input.text.trim(), topic_tag: input.topic_tag?.trim() || null,
+    link_attachment: input.link_attachment?.trim() || null, publishNow }
+  const invalid = validateDraft(payload)
+  if (invalid) return { ok: false, error: invalid }
+  const fingerprint = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  const key = requestKey.toLowerCase()
+  const db = getDb()
+  return db.transaction(() => {
+    const receipt = db.prepare('SELECT request_fingerprint,post_id FROM compose_requests WHERE request_key=?').get(key) as
+      { request_fingerprint: string; post_id: number } | undefined
+    if (receipt) {
+      if (receipt.request_fingerprint !== fingerprint) return { ok: false as const, error: '이미 사용한 작성 요청의 내용이 달라졌습니다. 기존 글을 확인하고 새 글 작성을 시작하세요.' }
+      if (!getPost(receipt.post_id)) return { ok: false as const, error: '이 요청으로 만든 글은 삭제되었습니다. 같은 요청으로 다시 만들지 않습니다.' }
+      return { ok: true as const, id: receipt.post_id, reused: true }
+    }
+    const created = createDraft(payload, { immediate: publishNow, forceStatus: publishNow ? 'approved' : 'pending' })
+    if (!created.ok) return created
+    db.prepare('INSERT INTO compose_requests(request_key,request_fingerprint,post_id,created_at) VALUES (?,?,?,?)')
+      .run(key, fingerprint, created.id, nowIso())
+    return { ok: true as const, id: created.id, reused: false }
+  }).immediate()
+}
+
 /** 승인 큐에서 텍스트/태그를 고친다. 이미 게시된 글은 수정하지 않는다. */
 export function updateDraft(
   id: number,
@@ -124,9 +156,14 @@ export function updateDraft(
       `UPDATE posts
           SET text=@text, topic_tag=@topic_tag, link_attachment=@link_attachment,
               scheduled_at=CASE WHEN @change_schedule THEN @scheduled_at ELSE scheduled_at END,
-              status='pending', content_revision=content_revision+1, generated_by=NULL,
-              threads_container_id=NULL, container_fingerprint=NULL, error=NULL,
-              content_checked_at=@checked_at, publish_checked_at=NULL,
+              status='pending', content_revision=content_revision+1,
+              point=CASE WHEN @body_changed THEN NULL ELSE point END,
+              angle=CASE WHEN @body_changed THEN NULL ELSE angle END,
+              voice=CASE WHEN @body_changed THEN NULL ELSE voice END,
+              generated_by=CASE WHEN @body_changed THEN NULL ELSE generated_by END,
+              threads_container_id=NULL, container_fingerprint=NULL,
+              error=CASE WHEN @body_changed=0 AND error LIKE '검토 필요:%' THEN error ELSE NULL END,
+              content_checked_at=@checked_at, publish_checked_at=NULL, publish_dispatched_at=NULL,
               updated_at=${SQL_NOW}
         WHERE id=@id AND content_revision=@revision AND generation_token IS NULL
           AND publication_uncertain=0 AND status NOT IN ('published','publishing')`,
@@ -136,6 +173,7 @@ export function updateDraft(
       revision: post.content_revision,
       checked_at: nowIso(),
       text: patch.text,
+      body_changed: patch.text !== post.text ? 1 : 0,
       topic_tag: patch.topic_tag?.trim() || null,
       link_attachment: patch.link_attachment?.trim() || null,
       change_schedule: patch.scheduled_at !== undefined ? 1 : 0,
@@ -170,12 +208,12 @@ export function approvePost(id: number, expectedRevision?: number): { ok: true }
       `UPDATE posts
           SET status='approved', error=NULL, attempt_count=0, updated_at=${SQL_NOW},
               content_checked_at=@now, publish_checked_at=NULL,
-              scheduled_at=CASE WHEN julianday(scheduled_at) <= julianday(@now) OR julianday(scheduled_at) IS NULL
+              scheduled_at=CASE WHEN ${sqlTime('scheduled_at')} <= julianday(@compare_now) OR ${sqlTime('scheduled_at')} IS NULL
                 THEN NULL ELSE scheduled_at END
         WHERE id=@id AND content_revision=@revision AND generation_token IS NULL AND publication_uncertain=0
           AND status IN ('pending','draft','failed','rejected')`,
     )
-    .run({ id, revision: current.content_revision, now: nowIso() })
+    .run({ id, revision: current.content_revision, now: nowIso(), compare_now: new Date().toISOString() })
   if (res.changes !== 1) {
     const post = getPost(id)
     return {
@@ -256,7 +294,7 @@ export function createSelfThread(
 ): { ok: true; id: number } | { ok: false; error: string } {
   const parent = getPost(parentPostId)
   if (!parent) return { ok: false, error: '원글을 찾을 수 없습니다.' }
-  if (parent.status !== 'published' || !parent.threads_media_id) {
+  if (parent.status !== 'published' || !parent.threads_media_id || parent.publication_uncertain || parent.generation_token) {
     return { ok: false, error: '아직 게시되지 않은 글에는 이어쓸 수 없습니다.' }
   }
   return createDraft({

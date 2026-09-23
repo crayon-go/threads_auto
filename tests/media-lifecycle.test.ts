@@ -6,6 +6,7 @@ import * as manager from '../src/lib/services/media-manager'
 import * as screener from '../src/lib/services/media-screener'
 import { deleteAsset, discardVariation } from '../src/app/media/actions'
 import { reacquirePostAssets } from '../src/lib/services/media-bindings'
+import { readImageInfo } from '@/lib/media/image-prep'
 
 const mock = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
@@ -406,6 +407,47 @@ describe('variant discard and ownership', () => {
 })
 
 describe('source identity and screening CAS', () => {
+  it('defers a busy inbox image without registering a rejected row and allows a later scan', async () => {
+    const busyPath = '/synthetic/media/inbox/busy.png'
+    mock.files.set(busyPath, Buffer.from('synthetic busy image'))
+    mock.files.set('/synthetic/media/inbox/ready.png', Buffer.from('synthetic ready image'))
+    const files = new Map(mock.files)
+    vi.mocked(readImageInfo).mockRejectedValueOnce(Object.assign(new Error('Synthetic image decoder busy'), { code: 'IMAGE_PREP_BUSY' }))
+
+    expect(await manager.scanInbox()).toEqual({ added: 1, missing: 0, skipped: ['busy.png'], rejected: [] })
+    expect(db.prepare('SELECT * FROM media_assets WHERE path=?').get(busyPath)).toBeUndefined()
+    expect(manager.listAssets()).toMatchObject([{ filename: 'ready.png', status: 'inbox', note: null }])
+    expect(mock.files).toEqual(files)
+
+    expect(await manager.scanInbox()).toEqual({ added: 1, missing: 0, skipped: [], rejected: [] })
+    expect(db.prepare('SELECT * FROM media_assets WHERE path=?').get(busyPath)).toMatchObject({ status: 'inbox', note: null })
+    expect(mock.files).toEqual(files)
+  })
+
+  it('returns retry-later on busy recheck without changing the asset, reservation, variant or approval', async () => {
+    const id = addAsset()
+    addVariant(id)
+    const owner = addPost()
+    attach(owner, id)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=?,screened_at='checked',variation_attempts=1 WHERE id=?").run(owner, id)
+    const before = asset(id)
+    const approved = post(owner)
+    const media = attachments(owner)
+    const variants = db.prepare('SELECT * FROM media_variants').all()
+    mock.files.set(before.path, Buffer.from('replacement not yet inspected'))
+    const files = new Map(mock.files)
+    const changes = db.prepare('SELECT total_changes() AS count').get()
+    vi.mocked(readImageInfo).mockRejectedValueOnce(Object.assign(new Error('Synthetic image decoder busy'), { code: 'IMAGE_PREP_BUSY' }))
+
+    expect(await manager.recheck(id)).toEqual({ ok: false, message: '이미지 처리 중입니다. 잠시 후 다시 검사해 주세요.' })
+    expect(db.prepare('SELECT total_changes() AS count').get()).toEqual(changes)
+    expect(asset(id)).toEqual(before)
+    expect(post(owner)).toEqual(approved)
+    expect(attachments(owner)).toEqual(media)
+    expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(variants)
+    expect(mock.files).toEqual(files)
+  })
+
   it('registers a browser-keyed saved image as a new private source, not an existing asset or variant', async () => {
     const original = addAsset('downloaded.png')
     addVariant(original)

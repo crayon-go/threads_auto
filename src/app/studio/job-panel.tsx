@@ -160,7 +160,7 @@ export function JobPanel({ jobId, initialSnapshot, onSnapshots, onCreated }: {
         ) : snapshot.status === 'failed' ? <Badge tone="danger">생성 실패</Badge> : (
           <Badge tone="warn">{snapshot.status === 'queued' ? '대기 중' : '생성 중'}{elapsed !== null ? ` · ${formatDuration(elapsed)} 경과` : ''}</Badge>
         )}
-        {snapshot?.outputTokens != null ? <span className="tnum font-mono text-xs text-muted-foreground">출력 토큰 기준 추정 ${(snapshot.outputTokens * 30 / 1_000_000).toFixed(3)}</span> : null}
+        {snapshot?.outputTokens != null ? <span className="tnum font-mono text-xs text-muted-foreground">출력 {snapshot.outputTokens.toLocaleString()} 토큰 · 요금은 Azure 사용량에서 확인</span> : null}
         <Button type="button" size="sm" variant="ghost" disabled={loading || operation !== null} onClick={() => setRevision((value) => value + 1)} className="ml-auto !transition-none">
           {loading ? '조회 중' : '다시 조회'}
         </Button>

@@ -63,9 +63,16 @@ function GrowTextarea({
   )
 }
 
-export function PersonaForm({ persona }: { persona: Persona }) {
+export function PersonaForm({ persona: initialPersona, version: initialVersion }: { persona: Persona; version: string }) {
+  // The identity, defaults, and version belong to the same captured editor snapshot.
+  const [persona] = useState(initialPersona)
+  const [version, setVersion] = useState(initialVersion)
   const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
-    try { return await savePersona(prev, data) }
+    try {
+      const result = await savePersona(prev, data)
+      if (result.ok && result.version) setVersion(result.version)
+      return result
+    }
     catch { return { ok: false, message: '저장 응답을 확인하지 못했습니다. 입력은 유지했습니다. 저장 상태를 확인하세요.' } }
   }, null)
 
@@ -82,6 +89,8 @@ export function PersonaForm({ persona }: { persona: Persona }) {
         const data = new FormData(event.currentTarget)
         startTransition(() => action(data))
       }}>
+        <input type="hidden" name="version" value={version} />
+        <input type="hidden" name="persona_id" value={persona.id} />
         <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
         <div className="grid gap-3 md:grid-cols-3">
           <Field label="이름" htmlFor="name">

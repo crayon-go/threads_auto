@@ -57,6 +57,33 @@ async function existingContainer(id: number) {
 }
 
 describe('publication uncertainty', () => {
+  it('persists the dispatch marker only in the durable claim immediately before publishing', async () => {
+    const id = draft()
+    const checked = '2026-01-15T11:00:00Z'
+    db.prepare('UPDATE posts SET publish_checked_at=? WHERE id=?').run(checked, id)
+    const status = deferred<Awaited<ReturnType<typeof api.getContainerStatus>>>()
+    api.getContainerStatus.mockReturnValueOnce(status.promise)
+    let duringRequest: PostRow | undefined
+    api.publishContainer.mockImplementationOnce(async () => {
+      expect(db.inTransaction).toBe(false)
+      duringRequest = getPost(id)
+      throw new TypeError('Synthetic lost response')
+    })
+    const operation = publishPost(id)
+    await vi.advanceTimersByTimeAsync(30_000)
+    const beforeDispatch = getPost(id)
+    expect(api.publishContainer).not.toHaveBeenCalled()
+    status.resolve({ status: 'FINISHED' })
+    expect(await finish(operation)).toMatchObject({ ok: false, retryable: false })
+    expect(beforeDispatch).toMatchObject({ status: 'publishing', publication_uncertain: 0,
+      publish_checked_at: checked, publish_dispatched_at: null })
+    expect(duringRequest).toMatchObject({ status: 'publishing', publication_uncertain: 1,
+      publish_checked_at: checked, publish_dispatched_at: '2026-01-15T12:00:30Z' })
+    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1,
+      publish_checked_at: checked, publish_dispatched_at: duringRequest?.publish_dispatched_at })
+    expect(api.publishContainer).toHaveBeenCalledTimes(1)
+  })
+
   it.each([503, 0, 'network', 'missing-id', 'empty-id'] as const)(
     'stops after %s and refuses every mutation or subsequent publish', async (failure) => {
       const id = draft()
@@ -132,7 +159,8 @@ describe('publication uncertainty', () => {
     if (kind === 'existing') await existingContainer(id)
     api.getContainerStatus.mockResolvedValueOnce({ status: 'PUBLISHED' })
     expect(await finish(publishPost(id))).toEqual({ ok: false, retryable: false, error: UNCERTAIN_PUBLICATION })
-    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1, threads_media_id: null })
+    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1, threads_media_id: null,
+      publish_dispatched_at: null })
     expect(await publishPost(id)).toMatchObject({ ok: false, retryable: false })
     expect(api.createContainer).toHaveBeenCalledTimes(1)
     expect(api.getContainerStatus).toHaveBeenCalledTimes(1)
@@ -149,7 +177,8 @@ describe('publication uncertainty', () => {
     }
     expect(getPost(id)).toEqual(legacy)
     expect(await publishPost(id)).toEqual({ ok: false, retryable: false, error: UNCERTAIN_PUBLICATION })
-    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1, attempt_count: 0 })
+    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1, attempt_count: 0,
+      publish_dispatched_at: null })
     expect(api.getPublishingLimit).not.toHaveBeenCalled()
     expect(api.getContainerStatus).not.toHaveBeenCalled()
     expect(api.createContainer).not.toHaveBeenCalled()
@@ -196,7 +225,8 @@ describe('publication uncertainty', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     db.prepare("UPDATE posts SET updated_at='2000-01-01T00:00:00Z' WHERE id=?").run(id)
     expect(recoverStuckPublishing()).toBe(1)
-    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1 })
+    expect(getPost(id)).toMatchObject({ status: 'failed', publication_uncertain: 1,
+      publish_dispatched_at: stage === 'after-send' ? expect.any(String) : null })
     expect(approvePost(id)).toMatchObject({ ok: false })
     status.resolve({ status: 'FINISHED' })
     response.resolve('confirmed-media')

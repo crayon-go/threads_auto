@@ -15,6 +15,14 @@ export const TZ = 'Asia/Seoul'
  */
 export const SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
+/** Numeric SQL time for trusted timestamp columns; normalize compact offsets and surrounding space. */
+export function sqlTime(column: 'scheduled_at' | 'published_at' | 'publish_checked_at' | 'created_at' | 'updated_at'): string {
+  const value = `trim(${column})`
+  return `julianday(CASE WHEN substr(${value},-5,1) IN ('+','-')
+    AND substr(${value},-4) GLOB '[0-9][0-9][0-9][0-9]'
+    THEN substr(${value},1,length(${value})-2)||':'||substr(${value},-2) ELSE ${value} END)`
+}
+
 /** DB 저장용 UTC ISO 문자열 (밀리초 제거) */
 export function toIso(d: Date): string {
   return d.toISOString().replace(/\.\d{3}Z$/, 'Z')

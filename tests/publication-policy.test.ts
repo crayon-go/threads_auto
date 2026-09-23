@@ -7,6 +7,7 @@ import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { getPost } from '@/lib/services/queue'
 import { publishDue, recoverStuckPublishing } from '@/lib/scheduler/jobs'
 import { getSettings, setSetting } from '@/lib/settings'
+import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { nowIso } from '@/lib/time'
 import { api, db, media } from './setup'
 
@@ -302,7 +303,7 @@ describe('account and feed limits', () => {
     const first = draft()
     const second = draft()
     expect(await finish(publishPost(first))).toMatchObject({ ok: true })
-    expect(getPost(first)).toMatchObject({ published_at: '2026-01-15T12:00:30Z', publish_checked_at: '2026-01-15T12:00:30Z' })
+    expect(getPost(first)).toMatchObject({ published_at: '2026-01-15T12:00:30Z', publish_dispatched_at: '2026-01-15T12:00:30Z', publish_checked_at: null })
     expect(await publishPost(second, 0)).toMatchObject({ ok: false, retryable: true })
     expect(getPost(second)).toMatchObject({ status: 'approved', attempt_count: 0 })
     expect(api.publishContainer).toHaveBeenCalledTimes(1)
@@ -385,15 +386,18 @@ describe('transaction and recovery precedence', () => {
       const before = getPost(id)
       const busy = Object.assign(new Error('Synthetic database contention'), { code })
       const transaction = db.transaction.bind(db)
-      let immediateCalls = 0
-      const failAt = stage === 'claim' ? 1 : 2
+      let injected = false
       const spy = vi.spyOn(db, 'transaction').mockImplementation((fn) => {
         const tx = transaction(fn)
         // Native transaction properties are read-only; wrap without changing their descriptors.
         return Object.assign(() => tx(), {
           default: tx.default, deferred: tx.deferred, exclusive: tx.exclusive,
           immediate: () => {
-            if (++immediateCalls === failAt) throw busy
+            // Target the sending phase, not the number of unrelated bookkeeping transactions.
+            if (!injected && (stage === 'claim' || api.getContainerStatus.mock.calls.length > 0)) {
+              injected = true
+              throw busy
+            }
             return tx.immediate()
           },
         })
@@ -401,7 +405,7 @@ describe('transaction and recovery precedence', () => {
       try {
         await finish(expect(publishPost(id)).resolves.toMatchObject({ ok: false, retryable: true }))
         // Pre-send failure now commits failure state and reservation release together.
-        expect(immediateCalls).toBe(failAt + (stage === 'presend' ? 1 : 0))
+        expect(injected).toBe(true)
         expect(db.inTransaction).toBe(false)
         expect(getPost(id)).toMatchObject({ status: 'approved', publication_uncertain: 0, content_revision: 0, attempt_count: stage === 'claim' ? 0 : 1 })
         if (stage === 'claim') expect(getPost(id)).toEqual(before)
@@ -498,6 +502,7 @@ describe('transaction and recovery precedence', () => {
 
 it('schedule form rejects two slots 60 minutes apart in [08:00,09:00), but accepts 59 without partial writes', async () => {
   const form = new FormData()
+  form.set('version', scheduleEditVersion(getSettings()))
   for (const [key, value] of Object.entries({
     posts_per_day_min: '2', posts_per_day_max: '2', active_hours_start: '8', active_hours_end: '9',
     min_gap_minutes: '60', reply_check_interval_min: '60', question_post_ratio: '25', media_post_ratio: '50',
@@ -519,6 +524,95 @@ it('schedule form rejects two slots 60 minutes apart in [08:00,09:00), but accep
 })
 
 describe('bounded publisher fairness', () => {
+  it.each([
+    '2026-01-15T12:00:00Z',
+    '2026-01-15T21:00:00+09:00',
+    '2026-01-15T07:00:00-05:00',
+    '2026-01-15 12:00:00',
+    '2026-01-15T12:00:00.000Z',
+  ])('treats equivalent due and current timestamps numerically: %s', (now) => {
+    const ids = [
+      '2026-01-15T12:00:00Z',
+      '2026-01-15T21:00:00+09:00',
+      '2026-01-15T07:00:00-05:00',
+      '2026-01-15 12:00:00',
+      '2026-01-15T12:00:00.000Z',
+    ].map((at) => {
+      const id = draft()
+      db.prepare('UPDATE posts SET scheduled_at=? WHERE id=?').run(at, id)
+      return id
+    })
+    expect(dueForPublish(now, 50).map((row) => row.id)).toEqual(ids)
+    expect(dueForPublish(now, 2).map((row) => row.id)).toEqual(ids.slice(0, 2))
+    expectNoApi()
+  })
+
+  it.each([
+    '2026-01-15T12:00:00.500Z',
+    '2026-01-15T21:00:00.500+09:00',
+    '2026-01-15 12:00:00.500',
+  ])('opens due eligibility at the exact millisecond for %s', (scheduled) => {
+    const id = draft()
+    db.prepare('UPDATE posts SET scheduled_at=? WHERE id=?').run(scheduled, id)
+    for (const delta of [-1, 0, 1]) {
+      const now = new Date(Date.parse('2026-01-15T12:00:00.500Z') + delta)
+      expect(dueForPublish(now.toISOString()).map((row) => row.id)).toEqual(delta < 0 ? [] : [id])
+      expect(publicationGate(getPost(id)!, now)).toEqual(delta < 0 ? { kind: 'wait', message: expect.any(String) } : null)
+    }
+    expectNoApi()
+  })
+
+  it.each(['scheduled_at', 'created_at', 'publish_checked_at'])('orders %s numerically with equivalent ID ties and millisecond differences', (column) => {
+    const ids = [
+      '2026-01-15T11:00:00.501Z',
+      '2026-01-15T20:00:00.500+09:00',
+      '2026-01-15 11:00:00.500',
+      '2026-01-15T11:00:00.500Z',
+      '2026-01-15T11:00:00.5Z',
+      '2026-01-15T20:00:00.499+09:00',
+    ].map((at) => {
+      const id = draft()
+      db.prepare(`UPDATE posts SET ${column}=? WHERE id=?`).run(at, id)
+      return id
+    })
+    const expected = [ids[5], ids[1], ids[2], ids[3], ids[4], ids[0]]
+    if (column === 'publish_checked_at') expected.unshift(draft())
+    expect(dueForPublish(new Date().toISOString(), 50).map((row) => row.id)).toEqual(expected)
+    expect(dueForPublish(new Date().toISOString()).map((row) => row.id)).toEqual(expected.slice(0, 5))
+    expectNoApi()
+  })
+
+  it.each([null, '2026-01-15T21:00:00+09:00', 'not-a-date', ''])('preserves status, attempt, generation and uncertainty gates for schedule %s', (scheduled) => {
+    const ids = Array.from({ length: 6 }, () => draft())
+    for (const id of ids) db.prepare('UPDATE posts SET scheduled_at=? WHERE id=?').run(scheduled, id)
+    db.prepare("UPDATE posts SET status='pending' WHERE id=?").run(ids[0])
+    db.prepare("UPDATE posts SET status='publishing' WHERE id=?").run(ids[1])
+    db.prepare('UPDATE posts SET attempt_count=3 WHERE id=?').run(ids[2])
+    db.prepare("UPDATE posts SET generation_token='in-progress' WHERE id=?").run(ids[3])
+    db.prepare('UPDATE posts SET publication_uncertain=1 WHERE id=?').run(ids[4])
+    db.prepare('UPDATE posts SET attempt_count=2 WHERE id=?').run(ids[5])
+    expect(dueForPublish(new Date().toISOString(), 50).map((row) => row.id)).toEqual([ids[5]])
+    expectNoApi()
+  })
+
+  it.each(types.flatMap((type) => ['not-a-date', '9999-99-99T99:99:99Z', '', '   '].map((scheduled) => ({ type, scheduled }))))(
+    'surfaces invalid $type schedule "$scheduled" for review without API calls', async ({ type, scheduled }) => {
+      const id = draft({ type })
+      // Persist malformed legacy values directly, without input normalization.
+      db.prepare('UPDATE posts SET scheduled_at=? WHERE id=?').run(scheduled, id)
+      expect(dueForPublish(new Date().toISOString()).map((row) => row.id)).toEqual([id])
+      expect(publicationGate(getPost(id)!)).toMatchObject({ kind: 'review' })
+      await publishDue()
+      expect(getPost(id)).toMatchObject({
+        status: 'pending', scheduled_at: scheduled, content_revision: 1, attempt_count: 0,
+        publication_uncertain: 0, threads_container_id: null, threads_media_id: null,
+        error: expect.stringContaining('시각을 확인할 수 없습니다'),
+      })
+      expect(dueForPublish(new Date().toISOString())).toEqual([])
+      expectNoApi()
+    },
+  )
+
   it('orders unchecked first, then last checked, schedule-or-creation, and ID; excludes future slots', () => {
     const ids = Array.from({ length: 7 }, () => draft())
     const stamp = db.prepare('UPDATE posts SET created_at=?, scheduled_at=?, publish_checked_at=? WHERE id=?')

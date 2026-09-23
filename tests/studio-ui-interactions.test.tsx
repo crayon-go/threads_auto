@@ -193,6 +193,20 @@ describe('Studio mounted interactions (mocked actions only)', () => {
     expect(actions.pollJob).toHaveBeenCalledTimes(2)
   })
 
+  it('selects the configured primary deployment before an old secondary without starting work', () => {
+    render(<StudioForm models={[
+      { deployment: 'gpt-image-2.5-sunburst', model: 'gpt-image-2.5-sunburst' },
+      { deployment: 'gpt-image-2', model: 'gpt-image-2' },
+    ]} disabled={false} onCreated={noop} />)
+    const model = screen.getByLabelText<HTMLSelectElement>('모델')
+    expect(model.value).toBe('gpt-image-2.5-sunburst')
+    expect(new FormData(model.closest('form')!).get('model')).toBe('gpt-image-2.5-sunburst')
+    expect(screen.getByText(/이미지 생성은 유료입니다/).textContent).not.toContain('$')
+    fireEvent.change(model, { target: { value: 'gpt-image-2' } })
+    expect(model.value).toBe('gpt-image-2')
+    expect(actions.startGeneration).not.toHaveBeenCalled()
+  })
+
   it('retains file and every field after failed/unknown submission and reuses request_id until input changes', async ({ onTestFinished }) => {
     const reset = vi.spyOn(HTMLFormElement.prototype, 'reset')
     onTestFinished(() => reset.mockRestore())

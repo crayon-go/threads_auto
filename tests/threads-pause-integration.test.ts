@@ -60,7 +60,7 @@ function publishedFixtures() {
   return [draft(), draft(), draft()].map((id) => {
     // SQLite's wall clock is independent of Vitest's clock; use its clock for lookback fixtures.
     db.prepare("UPDATE posts SET status='published', threads_media_id=?, published_at=datetime('now') WHERE id=?")
-      .run(`synthetic-media-${id}`, id)
+      .run(String(1000 + id), id)
     return id
   })
 }
@@ -217,7 +217,7 @@ describe('batch circuit breaking', () => {
   ])('reply collection stops at the first global $status', async ({ status, code }) => {
     publishedFixtures()
     fetchLocal.mockResolvedValue(rejection(status, code))
-    expect(await fetchNewReplies()).toMatchObject({ postsChecked: 0, added: 0 })
+    expect(await fetchNewReplies()).toMatchObject({ postsChecked: 1, added: 0 })
     await fetchNewReplies()
     expect(fetchLocal).toHaveBeenCalledTimes(1)
     expect(db.prepare('SELECT * FROM incoming_replies').all()).toEqual([])
