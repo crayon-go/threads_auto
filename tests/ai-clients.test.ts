@@ -114,6 +114,32 @@ describe('Claude request bounds', () => {
     expect(fake.bedrock).toHaveBeenCalledWith(expect.objectContaining({ awsRegion: 'us-east-1' }))
   })
 
+  it('never sends disabled thinking or forced tool_choice to the main model', async () => {
+    const toolBody = { ...textBody, content: [{ type: 'tool_use', name: 'respond', input: {} }] }
+    const lastParams = () => fake.create.mock.calls.at(-1)![0]
+    fake.create.mockResolvedValue(toolBody)
+
+    // No CLAUDE_FAST_MODEL: the fast tier falls back to the main model.
+    await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), { tier: 'fast', think: false, system: 'Base' })
+    expect(lastParams()).toMatchObject({ thinking: { type: 'adaptive' }, tool_choice: { type: 'auto' } })
+    expect(lastParams().system).toMatch(/^Base\n\n.*`respond`/)
+    fake.create.mockResolvedValueOnce(textBody)
+    await claude.generateText('Prompt', { think: false })
+    expect(lastParams()).toMatchObject({ thinking: { type: 'adaptive' } })
+
+    fake.env.CLAUDE_FAST_MODEL = 'synthetic-haiku'
+    await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), { tier: 'fast', think: false, system: 'Base' })
+    expect(lastParams()).toMatchObject({
+      model: 'synthetic-haiku', thinking: { type: 'disabled' }, tool_choice: { type: 'tool', name: 'respond' }, system: 'Base',
+    })
+  })
+
+  it('reports a main-model answer without the tool as invalid output', async () => {
+    await expect(claude.generateStructured('Prompt', { type: 'object' }, z.object({}))).rejects.toMatchObject({
+      outcome: 'invalid_output', retryable: false,
+    })
+  })
+
   it('uses the new image deployment and preserves source-photo edits with resource or generations URLs', async () => {
     fake.env.AZURE_OPENAI_DEPLOYMENT = 'gpt-image-2.5-sunburst'
     fake.env.AZURE_OPENAI_DEPLOYMENT_2 = 'gpt-image-2'

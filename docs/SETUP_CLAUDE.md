@@ -17,7 +17,7 @@
 ```
 AWS_BEARER_TOKEN_BEDROCK=<Bedrock API 키>
 BEDROCK_REGION=ap-northeast-2
-CLAUDE_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<OPUS_PROFILE_ID>
+CLAUDE_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<OPUS_5_5_PROFILE_ID>
 CLAUDE_FAST_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<HAIKU_PROFILE_ID>
 ```
 
@@ -67,11 +67,11 @@ npm ls @anthropic-ai/sdk    # 'deduped' 로 나와야 정상
 ```
 AWS_BEARER_TOKEN_BEDROCK=        # 비운다 (있으면 이쪽이 우선한다)
 ANTHROPIC_API_KEY=sk-ant-...
-CLAUDE_MODEL=claude-opus-5       # global. 접두사 없음
+CLAUDE_MODEL=claude-opus-5-5     # global. 접두사 없음
 CLAUDE_FAST_MODEL=claude-haiku-4-5
 ```
 
-코드는 두 경로 모두에서 강제 tool_use 방식을 사용한다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
+코드는 두 경로 모두에서 tool_use 로 구조화 응답을 받는다. 강제 `tool_choice` 와 thinking 끄기는 전용 fast 모델(Haiku)에만 보낸다 — Opus 5.5 는 둘 다 400 으로 거부한다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
 
 ## 확인
 

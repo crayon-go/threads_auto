@@ -22,6 +22,10 @@
  *
  * 확인된 것: 비전(base64 이미지), adaptive thinking, 강제 tool_use, 스트리밍, Haiku/Sonnet ID.
  *
+ * **Opus 5.5 (기본 모델) 는 `thinking: {type:'disabled'}` 와 강제 `tool_choice`(`tool`/`any`) 를
+ * 둘 다 400 으로 거부한다.** 그래서 두 가지는 전용 fast 모델(Haiku 4.5)에만 보낸다. 기본 모델의
+ * 구조화 출력은 `tool_choice: auto` + 툴 호출 지시로 받고, 툴을 안 부르면 invalid_output 이다.
+ *
  * ⚠️ **`@anthropic-ai/sdk` 는 `@anthropic-ai/bedrock-sdk` 와 같은 사본을 써야 한다.**
  * bedrock-sdk 가 `@anthropic-ai/sdk >=0.115.1` 을 요구하는데 최상위가 그보다 낮으면
  * npm 이 bedrock-sdk 안에 사본을 하나 더 설치하고, 그러면 두 개의 다른 `Messages` 타입이
@@ -123,13 +127,17 @@ export function isClaudeConfigured(): boolean {
 function model(): string {
   return (
     optionalEnv('CLAUDE_MODEL') ??
-    (claudeBackend() === 'bedrock' ? 'global.anthropic.claude-opus-5' : 'claude-opus-5')
+    (claudeBackend() === 'bedrock' ? 'global.anthropic.claude-opus-5-5' : 'claude-opus-5-5')
   )
 }
 
-/** 스팸 판별처럼 값싼 판단용. 미설정이면 기본 모델을 그대로 쓴다. */
-function fastModel(): string {
-  return optionalEnv('CLAUDE_FAST_MODEL') ?? model()
+/**
+ * 스팸 판별처럼 값싼 판단은 CLAUDE_FAST_MODEL(Haiku). 미설정이면 기본 모델로 폴백하는데,
+ * 그때는 기본 모델이 거부하는 thinking 끄기·강제 tool_choice 를 쓰면 안 된다.
+ */
+function target(tier: GenerateOptions['tier']): { mdl: string; dedicatedFast: boolean } {
+  const fast = tier === 'fast' ? optionalEnv('CLAUDE_FAST_MODEL') : undefined
+  return fast ? { mdl: fast, dedicatedFast: true } : { mdl: model(), dedicatedFast: false }
 }
 
 export type ImageInput = { base64: string; mediaType: 'image/jpeg' | 'image/png' }
@@ -143,7 +151,7 @@ export type GenerateOptions = {
   tier?: 'main' | 'fast'
   /**
    * adaptive thinking 사용 여부. 기본 true.
-   * 짧고 기계적인 판단에는 false 로 두면 토큰이 절약된다.
+   * 짧고 기계적인 판단에는 false 로 두면 토큰이 절약된다. 전용 fast 모델에만 적용된다.
    */
   think?: boolean
 }
@@ -217,13 +225,13 @@ async function request(params: MessageCreateParamsNonStreaming): Promise<Message
 
 /** 자유 텍스트 한 번 받기. */
 export async function generateText(prompt: string, opts: GenerateOptions = {}): Promise<string> {
-  const mdl = opts.tier === 'fast' ? fastModel() : model()
+  const { mdl, dedicatedFast } = target(opts.tier)
   try {
     const res = await request({
       model: mdl,
       max_tokens: opts.maxTokens ?? 2048,
       // Bedrock 은 enabled/budget_tokens 를 거부한다 — adaptive 또는 disabled 만.
-      thinking: opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
+      thinking: dedicatedFast && opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
       ...(opts.system ? { system: opts.system } : {}),
       messages: toMessages(prompt, opts.images),
     })
@@ -254,11 +262,11 @@ export async function generateText(prompt: string, opts: GenerateOptions = {}): 
 }
 
 /**
- * 구조화된 값 받기 — **강제 tool_use 로 구현한다.**
+ * 구조화된 값 받기 — **tool_use 로 구현한다.**
  *
  * Bedrock 이 `output_config.format` 과 `strict:true` 를 모두 거부하므로(파일 상단 주석 참고)
- * 스키마를 툴 입력으로 넘기고 `tool_choice` 로 그 툴을 강제한 뒤, 돌아온 입력을
- * **zod 로 우리가 검증한다.** 모델이 스키마를 어겨도 여기서 잡힌다.
+ * 스키마를 툴 입력으로 넘기고, 돌아온 입력을 **zod 로 우리가 검증한다.**
+ * 툴 강제는 전용 fast 모델에서만 하고, 기본 모델은 auto + 지시문이라 툴을 안 부를 수 있다.
  *
  * @param jsonSchema 툴 입력 스키마 (JSON Schema object)
  * @param schema     같은 형태의 zod 스키마 — 응답 검증용
@@ -269,14 +277,16 @@ export async function generateStructured<T>(
   schema: z.ZodType<T>,
   opts: GenerateOptions & { toolName?: string; toolDescription?: string } = {},
 ): Promise<T> {
-  const mdl = opts.tier === 'fast' ? fastModel() : model()
+  const { mdl, dedicatedFast } = target(opts.tier)
   const name = opts.toolName ?? 'respond'
+  const instruction = `결과는 반드시 \`${name}\` 툴을 한 번 호출해 반환한다. 툴 밖에 답을 쓰지 않는다.`
+  const system = dedicatedFast ? opts.system : [opts.system, instruction].filter(Boolean).join('\n\n')
   try {
     const res = await request({
       model: mdl,
       max_tokens: opts.maxTokens ?? 4096,
-      thinking: opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
-      ...(opts.system ? { system: opts.system } : {}),
+      thinking: dedicatedFast && opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
+      ...(system ? { system } : {}),
       tools: [
         {
           name,
@@ -284,7 +294,7 @@ export async function generateStructured<T>(
           input_schema: jsonSchema,
         },
       ],
-      tool_choice: { type: 'tool', name },
+      tool_choice: dedicatedFast ? { type: 'tool', name } : { type: 'auto' },
       messages: toMessages(prompt, opts.images),
     })
 
@@ -292,8 +302,9 @@ export async function generateStructured<T>(
       (b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use' && b.name === name,
     )
     if (!block) {
+      const hint = res.stop_reason === 'max_tokens' ? ' max_tokens 를 늘려 보세요.' : ''
       throw new ClaudeError(
-        `구조화 응답 없음 (stop_reason=${res.stop_reason}). max_tokens 를 늘려 보세요.`,
+        `구조화 응답 없음 (stop_reason=${res.stop_reason}).${hint}`,
         0, 0, false, 'invalid_output',
       )
     }
@@ -343,9 +354,9 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<
 /** 설정 화면의 연결 테스트 버튼용. 실제로 1회 호출해 본다. */
 export async function testConnection(): Promise<{ ok: boolean; detail: string }> {
   try {
+    // 기본 모델은 thinking 을 끌 수 없으므로 thinking 몫까지 여유를 둔다.
     const text = await generateText('연결 확인용입니다. "안녕하세요" 라고만 답해 주세요.', {
-      maxTokens: 256,
-      think: false,
+      maxTokens: 1024,
     })
     return { ok: true, detail: `${claudeBackend()} / ${model()} → ${text.slice(0, 40)}` }
   } catch (e) {

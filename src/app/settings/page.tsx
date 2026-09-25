@@ -34,7 +34,7 @@ export default async function SettingsPage({
   // Bedrock 과 1st party 는 모델 ID 형식이 다르므로(global. 접두사) 실제 값을 보여 준다.
   const claudeModel =
     optionalEnv('CLAUDE_MODEL') ??
-    (backend === 'bedrock' ? 'global.anthropic.claude-opus-5' : 'claude-opus-5')
+    (backend === 'bedrock' ? 'global.anthropic.claude-opus-5-5' : 'claude-opus-5-5')
   const azureDeployment = optionalEnv('AZURE_OPENAI_DEPLOYMENT') ?? optionalEnv('AZURE_OPENAI_DEPLOYMENT_2')
   // 이 프로세스에서 실제로 등록됐는지 — ENABLE_SCHEDULER 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.

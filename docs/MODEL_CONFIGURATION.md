@@ -13,6 +13,19 @@ Claude Code's shell variables are not this app's configuration interface. The ap
 
 Both now use application inference profile ARNs in `ap-northeast-2`, instead of the previous `global.anthropic...` identifiers. Those previous values were AWS-managed cross-region profile IDs, not the new account-specific application profiles. Sonnet and Fable profiles were also found, but are not selected automatically; the app has two roles, not four rotating models. Credentials and account-specific ARNs are not included in this document.
 
+### Opus 5.5 Update on 2026-09-25
+
+- `ANTHROPIC_DEFAULT_OPUS_MODEL` moved to a new application profile. A read-only Bedrock `GetInferenceProfile` call showed it maps to `anthropic.claude-opus-5-5`. The previous profile in `.env.local` returned "Inference profile not found", so `CLAUDE_MODEL` was updated. The Haiku profile is unchanged (`anthropic.claude-haiku-4-5-20251001-v1:0`).
+- Opus 5.5 rejects `thinking: {type: 'disabled'}` and forced `tool_choice` (`tool`/`any`) with HTTP 400. The client now sends both only to a dedicated `CLAUDE_FAST_MODEL`. When the fast tier falls back to `CLAUDE_MODEL`, it gets adaptive thinking and `tool_choice: auto`, plus a system instruction to call the tool. A main-model reply without the tool call is `invalid_output` and is not retried automatically.
+- Opus 5.5's default effort is `medium` (Opus 5: `high`). The app does not set `effort`, so it uses the new default.
+- The unset-`CLAUDE_MODEL` fallback is now `global.anthropic.claude-opus-5-5` (confirmed ACTIVE in `ap-northeast-2`) or `claude-opus-5-5` on the 1st-party API.
+- The Bedrock API key in `.env.local` was rejected with 403. It was replaced with the rotated key from the shell configuration (still ignored, 0600). The two 403 requests were rejected at authentication.
+- Approved live checks, using the real client with application logging stubbed out (no DB access) and synthetic inputs only:
+  - Opus 5.5, text (connection test): answered as expected in about 1.8 seconds (38 in / 8 out tokens).
+  - Opus 5.5, structured with a synthetic image and `tool_choice: auto`: called the tool with the correct shape and color in about 5.0 seconds (570 in / 70 out).
+  - Haiku fast tier, forced tool with thinking disabled: valid result in about 1.0 second (728 in / 33 out).
+  - Three successful provider requests in total, zero retries. No Threads/R2/Azure request or post/reply change was made.
+
 ## Azure Image Deployment
 
 - Deployment: `gpt-image-2.5-sunburst`.
