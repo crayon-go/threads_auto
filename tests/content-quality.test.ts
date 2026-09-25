@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { chooseTopic, reviewDraft } from '../src/lib/services/content-quality'
+import { chooseTopic, claimsPetOwnership, PET_OWNERSHIP_REASON, reviewDraft } from '../src/lib/services/content-quality'
 
 it('prefers a less used interest without inventing an unrelated topic', () => {
   expect(chooseTopic('- 카페:\n카페 설명\n- 러닝:\n러닝 설명', ['카페 창가 자리 이야기'], () => 0)).toBe('러닝')
@@ -29,4 +29,15 @@ it('requires a completed review and preserves trimming or advertising warnings',
 
 it('allows a distinct observation without requiring a fabricated event or a question', () => {
   expect(reviewDraft('창가 자리는 밝아서 좋지만 화면에 빛이 비치는 건 좀 아쉬워.', ['운동화를 고르는 이야기'], '', { needsReview: false, reviewReason: '' })).toEqual([])
+})
+
+it('flags owner phrasing about animals but not animals seen elsewhere', () => {
+  for (const text of ['우리 강아지 오늘 미용했어', '울집 냥이가 창가에 누워 있음', '내 고양이 자는 얼굴', '강아지 키운 지 3년',
+    '아침에 산책시키고 왔어', '고양이 집사 3년 차']) {
+    expect(reviewDraft(text, [], '3년', { needsReview: false }), text).toContain(PET_OWNERSHIP_REASON)
+  }
+  for (const text of ['카페 고양이가 의자를 차지했다', '지나가다 본 강아지가 너무 귀여웠어', '친구네 강아지 산책 따라감',
+    '우리 동네 고양이들은 사람을 안 피함', '제 강아지는 아니고 카페 강아지예요', '랜선집사로 만족 중', '강아지 키우고 싶다']) {
+    expect(claimsPetOwnership(text), text).toBe(false)
+  }
 })

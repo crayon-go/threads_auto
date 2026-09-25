@@ -118,3 +118,13 @@ it('propagates reply failure outcomes and identifies empty non-skip output witho
   expect(await generateReplyText(input)).toMatchObject({ ok: false, outcome: 'invalid_output' })
   expect(fake.ai).toHaveBeenCalledTimes(4)
 })
+
+it('treats every animal as someone else\'s and flags owner phrasing for review', async () => {
+  fake.result = { ...valid, text: '우리 강아지 이름은 비밀이에요 ㅎㅎ' }
+  expect(await generateReplyText(input)).toMatchObject({ ok: true, reviewReason: expect.stringContaining('반려동물') })
+  const options = fake.ai.mock.calls[0][3] as { system: string }
+  expect(options.system).toContain('반려동물을 키우지 않는다')
+  expect(options.system).toContain('내 동물이 아니라고 가볍게 바로잡는다')
+  fake.result = { ...valid, text: '제 강아지는 아니고 카페에서 만난 아이예요!' }
+  expect(await generateReplyText(input)).not.toHaveProperty('reviewReason')
+})

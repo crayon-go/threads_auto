@@ -14,6 +14,23 @@ export function chooseTopic(interests: string, recent: string[], random = Math.r
   return candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))]
 }
 
+const PET = '(?:강아지|강쥐|댕댕이|멍멍이|멍뭉이|고양이|냥이|냥냥이|반려견|반려묘|반려동물|애기)'
+const NOT_MINE = '(?![은는이가]?\\s*아니)'
+const PET_OWNERSHIP = [
+  new RegExp(`(?:우리|울)\\s*(?:집\\s*)?${PET}${NOT_MINE}`),
+  new RegExp(`(?:^|[^가-힣])(?:내|제|나의)\\s*${PET}${NOT_MINE}`),
+  new RegExp(`${PET}\\S*\\s*(?:키운\\s*지|입양했|데려온\\s*지)`),
+  /(?:산책|목욕)\s*(?:을\s*)?(?:시켰|시키고\s*(?:왔|옴))/,
+  /(?<!랜선\s?)집사/,
+]
+export const PET_OWNERSHIP_REASON = '반려동물을 키우는 것처럼 읽히는 표현이 있습니다. 이 인물은 동물을 키우지 않습니다.'
+
+/** Review signal only: the persona keeps no pets, so owner phrasing contradicts every varied animal photo. */
+export function claimsPetOwnership(text: string): boolean {
+  const flat = text.normalize('NFKC')
+  return PET_OWNERSHIP.some((pattern) => pattern.test(flat))
+}
+
 export function reviewDraft(text: string, recent: string[], facts: string, opts: {
   needsReview?: boolean; reviewReason?: string; trimmed?: boolean
 }): string[] {
@@ -49,5 +66,6 @@ export function reviewDraft(text: string, recent: string[], facts: string, opts:
   if (/팔로우해|저장해\s*두|댓글[로에].{0,12}(남겨|알려)|여러분[~!]/.test(text)) {
     reasons.push('홍보·참여 유도 문구를 자연스럽게 다듬어 주세요.')
   }
+  if (claimsPetOwnership(text)) reasons.push(PET_OWNERSHIP_REASON)
   return [...new Set(reasons)]
 }

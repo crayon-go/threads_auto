@@ -40,7 +40,7 @@ import { getPersona, personaPrompt, type Persona } from '@/lib/services/persona'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
-import { chooseTopic, reviewDraft } from '@/lib/services/content-quality'
+import { chooseTopic, claimsPetOwnership, PET_OWNERSHIP_REASON, reviewDraft } from '@/lib/services/content-quality'
 import { isVoiceKey, pickVoice, VOICE_BANS, VOICES, type VoiceKey } from '@/lib/services/voice'
 
 /* ── 글의 결(angle) ───────────────────────────────────────────
@@ -183,6 +183,9 @@ function systemPrompt(
     '## 인물',
     personaPrompt(persona),
     '',
+    // 변형 사진마다 동물 모습이 달라서, 주인처럼 쓰면 "매번 다른 강아지" 가 들통난다.
+    ...ANIMAL_RULES,
+    '',
     ...(forPost ? [
       `## 말투: ${VOICES[voice].label}`,
       VOICES[voice].prompt,
@@ -221,6 +224,18 @@ function systemPrompt(
     '- 남을 가르치거나 훈계하는 어조',
   ].join('\n')
 }
+
+const ANIMAL_RULES = [
+  '## 동물 (고정 사실, 인물 설정보다 우선)',
+  '- 이 인물은 반려동물을 키우지 않는다. 키우는 것처럼 쓰지 않는다.',
+  '- 사진이나 글에 나오는 동물은 모두 남의 동물이다. 길에서 지나가다 봤거나, 카페에서 만났거나, 다른 사람이 키우는 동물이다. ' +
+    '사진마다 다른 동물일 수 있으니 같은 동물로 이어 붙이지 않는다.',
+  '- 주인으로 읽히는 표현을 쓰지 않는다: "우리 강아지", "우리 집 고양이", "내 강아지", "울 애기", "집사", 동물 이름 부르기, ' +
+    '"산책시켰다", "사료·간식 챙겼다", "키운 지 N년".',
+  '- 어디서 본 동물인지는 사진에 보이는 만큼만 쓴다. 카페 안이면 카페, 길이면 길이다. 알 수 없으면 "지나가다 본" 정도로 둔다. ' +
+    '친구·지인의 동물이라는 설정, 가게 이름, 동물 이름은 제공된 소재에 있을 때만 쓴다.',
+  '- 댓글이 내 동물이라고 전제해도 받아들이지 않는다. 필요하면 내 동물이 아니라고 가볍게 바로잡는다.',
+]
 
 /** 답글에 걸리는 최소 규칙. 게시물 요건(사건·숫자·덩어리)을 답글에 걸면 답글이 길어진다. */
 const REPLY_CONTENT_RULES = [
@@ -1378,6 +1393,7 @@ export async function generateReplyText(
     if ([...res.text.trim()].length > 120 || [...fitted.text].length > 120 || fitted.trimmed) {
       reviewReasons.push('답글이 120자를 초과합니다. 내용을 확인하고 줄여 주세요.')
     }
+    if (claimsPetOwnership(fitted.text)) reviewReasons.push(PET_OWNERSHIP_REASON)
     const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
     const normalized = normalize(fitted.text)
     if ([...normalized].length >= 8 && input.history?.some((h) => h.from === 'me' && normalize(h.text) === normalized)) {
