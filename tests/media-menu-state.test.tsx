@@ -122,6 +122,24 @@ it('keeps variation and category resets visible for video-only and empty selecte
   expect(screen.getByRole('link', { name: '필터 해제' })).toBeDefined()
 })
 
+it('shows empty categories muted by default and hides them only when asked', async () => {
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
+  const cats = () => within(screen.getByRole('navigation', { name: '카테고리' }))
+  expect(cats().getByRole('link', { name: '풍경 1' }).className).not.toContain('border-dashed')
+  expect(cats().getByRole('link', { name: '동물 0' }).className).toContain('border-dashed')
+  expect(cats().getByRole('link', { name: '동물 0' }).getAttribute('href')).toBe('/media?view=scene&cat=animal')
+  expect(cats().getByRole('link', { name: '사진 있는 것만' }).getAttribute('href')).toBe('/media?view=scene&cats=has')
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cats: 'has', var: 'none' }) }))
+  expect(cats().queryByRole('link', { name: '동물 0' })).toBeNull()
+  expect(cats().getByRole('link', { name: '풍경 1' }).getAttribute('href')).toBe('/media?view=scene&cat=landscape&var=none&cats=has')
+  expect(cats().getByRole('link', { name: '전체 보기' }).getAttribute('href')).toBe('/media?view=scene&var=none')
+
+  mocks.assets.mockReturnValue([])
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
+  expect(cats().getByRole('link', { name: '동물 0' })).toBeDefined()
+})
+
 it('lets a missing asset use the existing recheck action after restoring the original file', async () => {
   render(<AssetCard asset={{ ...asset, status: 'missing', previewUrl: null }} variationDisabledReason={null} />)
   const button = screen.getByRole('button', { name: '다시 검사' })

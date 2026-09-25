@@ -56,7 +56,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; before?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -84,6 +84,7 @@ export default async function MediaPage({
   const view: ViewKey = params.view && Object.hasOwn(VIEWS, params.view) ? (params.view as ViewKey) : 'all'
   const cat = params.cat && (isCategoryKey(params.cat) || params.cat === 'none') ? params.cat : null
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
+  const onlyFilledCats = params.cats === 'has'
 
   const assets = listAssets()
   const settings = getSettings()
@@ -152,7 +153,7 @@ export default async function MediaPage({
     blocked: quarantined,
   }
 
-  // 인물 없음 탭의 카테고리 칩 (있는 카테고리만 보여 준다)
+  // 인물 없음 탭의 카테고리 칩. 0개인 카테고리도 기본으로 보여 준다 — 다 지우면 칩이 사라져 카테고리가 없어진 것처럼 보였다.
   const sceneViews = byView.scene
   const catCounts = new Map<string, number>()
   let uncategorizedScene = 0
@@ -178,12 +179,14 @@ export default async function MediaPage({
   if (varFilter) shown = shown.filter((v) => varOf(v) === varFilter)
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
-    if (view === 'scene' && cat) q.set('cat', cat)
+    const nextCat = patch.cat === undefined ? cat : patch.cat
+    if (view === 'scene' && nextCat) q.set('cat', nextCat)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
+    if (view === 'scene' && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
     const qs = q.toString()
     return qs ? `/media?${qs}` : '/media'
   }
@@ -295,36 +298,42 @@ export default async function MediaPage({
           </CardTitle>
 
           {/* 카테고리는 인물 없는 사진에만 매긴다 — 인물 화면에는 이 줄이 없다 */}
-          {view === 'scene' && (sceneViews.length > 0 || cat) ? (
-            <nav aria-label="카테고리" className="mb-2 flex flex-wrap gap-1">
-              <FilterPill
-                href={`/media?view=scene${varFilter ? `&var=${varFilter}` : ''}`}
-                label="전체"
-                count={sceneViews.length}
-                active={!cat}
-              />
+          {view === 'scene' ? (
+            <nav aria-label="카테고리" className="mb-2 flex flex-wrap items-center gap-1">
+              <FilterPill href={href({ cat: null })} label="전체" count={sceneViews.length} active={!cat} />
               {Object.entries(CATEGORIES).map(([key, label]) => {
                 const n = catCounts.get(key) ?? 0
-                if (n === 0 && cat !== key) return null
+                if (onlyFilledCats && n === 0 && cat !== key) return null
                 return (
-                  <FilterPill
-                    key={key}
-                    href={`/media?view=scene&cat=${key}${varFilter ? `&var=${varFilter}` : ''}`}
-                    label={label}
-                    count={n}
-                    active={cat === key}
-                  />
+                  <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={cat === key} />
                 )
               })}
               {uncategorizedScene > 0 || cat === 'none' ? (
                 <FilterPill
-                  href={`/media?view=scene&cat=none${varFilter ? `&var=${varFilter}` : ''}`}
+                  href={href({ cat: 'none' })}
                   label="카테고리 없음"
                   count={uncategorizedScene}
                   active={cat === 'none'}
                   tone="warn"
                 />
               ) : null}
+              <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
+                <Link
+                  href={href({ cats: false })}
+                  aria-current={!onlyFilledCats ? 'true' : undefined}
+                  className={!onlyFilledCats ? 'font-semibold text-foreground' : 'hover:text-foreground'}
+                >
+                  전체 보기
+                </Link>
+                <span aria-hidden>·</span>
+                <Link
+                  href={href({ cats: true })}
+                  aria-current={onlyFilledCats ? 'true' : undefined}
+                  className={onlyFilledCats ? 'font-semibold text-foreground' : 'hover:text-foreground'}
+                >
+                  사진 있는 것만
+                </Link>
+              </span>
             </nav>
           ) : null}
 
@@ -423,12 +432,13 @@ function FilterPill({
     success: 'border-[color-mix(in_srgb,var(--status-published)_40%,transparent)] text-[var(--status-published)] hover:bg-muted',
     danger: 'border-destructive/40 text-destructive hover:bg-muted',
   }[tone]
+  const empty = 'border-dashed border-border text-muted-foreground/60 hover:bg-muted'
   return (
     <Link
       href={href}
       aria-current={active ? 'page' : undefined}
       className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
-        active ? 'border-foreground bg-foreground text-background' : idle
+        active ? 'border-foreground bg-foreground text-background' : count === 0 ? empty : idle
       }`}
     >
       {label} {count}
