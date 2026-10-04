@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import MediaPage from '../src/app/media/page'
 import { AssetCard, type AssetView } from '../src/app/media/asset-card'
-import { queueVariation, screenNow } from '../src/app/media/actions'
+import { queueVariation } from '../src/app/media/actions'
 import { JobPanel } from '../src/app/studio/job-panel'
 import type { JobSnapshot } from '../src/app/studio/actions'
 import type { MediaAssetRow } from '../src/lib/services/media-manager'
@@ -17,22 +17,32 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(() => ({ ok: true, started: false, running: 0, queued: 1 })),
   recheck: vi.fn(async () => ({ ok: true, message: '파일 규격을 다시 검사했습니다.' })),
   pollJob: vi.fn(), sendSelectedToInbox: vi.fn(), retryGeneration: vi.fn(),
+  refine: vi.fn(async () => ({ ok: true, message: '추가 변형을 시작했습니다.' })),
+  select: vi.fn(async () => ({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })),
+  aside: vi.fn(async () => ({ ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' })),
+}))
+vi.mock('../src/app/media/actions', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/app/media/actions')>(),
+  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside,
 }))
 vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: () => ({ get: () => ({ n: 0 }), all: () => [] }) }) }))
 vi.mock('@/lib/settings', () => ({ getSettings: () => mocks.settings }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn() }))
-vi.mock('@/lib/services/media-bindings', () => ({ invalidateMediaPost: vi.fn() }))
+vi.mock('@/lib/services/media-bindings', () => ({ invalidateMediaPost: vi.fn(), bindActiveVariantToPendingPosts: vi.fn() }))
 vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: mocks.azure }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
 vi.mock('@/lib/clients/media-host', () => ({ mediaPreviewUrl: () => '/synthetic/preview' }))
 vi.mock('@/lib/media/categories', () => import('../src/lib/media/categories'))
 vi.mock('@/lib/media/spec', () => import('../src/lib/media/spec'))
+vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
+vi.mock('@/lib/media/file-hash', () => ({ fileDigest: vi.fn() }))
+vi.mock('@/lib/media/paths', () => ({ GENERATED_DIR: '/synthetic/generated' }))
 vi.mock('@/lib/services/media-manager', () => ({
-  listAssets: mocks.assets, MAX_VARIATION_ATTEMPTS: 3, assetLifecycleError: () => null, recheck: mocks.recheck,
+  listAssets: mocks.assets, countAssets: () => ({ inbox: 1, reserved: 0, used: 2, missing: 0, rejected: 0 }), MAX_VARIATION_ATTEMPTS: 3, assetLifecycleError: () => null, recheck: mocks.recheck,
 }))
 vi.mock('@/lib/services/media-screener', () => ({
   countUncategorized: () => 0, isBulkCategorizeRunning: () => false, isBulkScreenRunning: () => false,
-  screenFlagLabels: () => [], rescreenAsset: async () => ({ state: 'passed' }),
+  screenFlagLabels: () => [],
 }))
 vi.mock('@/lib/services/variation-queue', () => ({ enqueueVariation: mocks.enqueue, variationProgress: () => ({}) }))
 vi.mock('../src/app/media/screen-panel', () => ({ ScreenPanel: () => null }))
@@ -49,7 +59,7 @@ const asset: AssetView = {
   id: 1, filename: 'synthetic.jpg', kind: 'image', status: 'inbox', size: '1 KB', when: '방금',
   screen: 'passed', screenReason: null, screenFlags: [], subject: 'scene', category: 'landscape', categoryLabel: '풍경',
   note: null, previewUrl: '/synthetic/source', fullUrl: '/synthetic/source', variationUrl: null,
-  variationThumbUrl: null, variationError: null, variationGaveUp: false, usedByPostId: null,
+  variationThumbUrl: null, activeVariantId: null, variants: [], variationError: null, variationGaveUp: false, usedByPostId: null,
 }
 const row: Partial<MediaAssetRow> = {
   id: 1, filename: asset.filename, kind: 'image', status: 'inbox', path: '/synthetic/source',
@@ -67,10 +77,14 @@ afterEach(cleanup)
 
 it('labels screening separately from publication readiness for a photo without a variant', async () => {
   render(await MediaPage({ searchParams: Promise.resolve({}) }))
+  expect(mocks.assets).toHaveBeenCalledWith(['inbox', 'reserved', 'missing', 'rejected'])
+  expect(screen.getByText('게시에 사용').parentElement?.textContent).toContain('2')
+  expect(screen.getByText('게시물 → 사용한 이미지')).toBeDefined()
   expect(screen.getByText('검사 통과·생략')).toBeDefined()
   expect(screen.getByText('미사용')).toBeDefined()
   expect(screen.queryByText('사용 가능')).toBeNull()
-  expect(await screenNow(1)).toEqual({ ok: true, message: '검사를 통과했습니다. 사진 게시에는 검증된 변형본이 필요합니다.' })
+  expect(screen.queryByRole('button', { name: '지금 검사' })).toBeNull()
+  expect(screen.getByText('#1')).toBeDefined()
 })
 
 it('blocks creation for disabled settings, missing Azure, and used photos without blocking existing variants', async () => {
@@ -140,6 +154,22 @@ it('shows empty categories muted by default and hides them only when asked', asy
   expect(cats().getByRole('link', { name: '동물 0' })).toBeDefined()
 })
 
+it('gives the person view its own categories and ignores scene keys left by screening', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, subject: 'person', category: 'stewardess' },
+    { ...row, id: 2, subject: 'person', category: 'fashion' },
+  ])
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
+  const cats = () => within(screen.getByRole('navigation', { name: '카테고리' }))
+  expect(cats().getByRole('link', { name: '스튜어디스 1' }).getAttribute('href')).toBe('/media?view=person&cat=stewardess')
+  expect(cats().getByRole('link', { name: '카테고리 없음 1' })).toBeDefined()
+  expect(cats().queryByRole('link', { name: /풍경/ })).toBeNull()
+  expect(screen.getByText('스튜어디스', { selector: 'span *, span' })).toBeDefined()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', cat: 'fashion' }) }))
+  expect(cats().getByRole('link', { name: '전체 2' }).getAttribute('aria-current')).toBe('page')
+})
+
 it('lets a missing asset use the existing recheck action after restoring the original file', async () => {
   render(<AssetCard asset={{ ...asset, status: 'missing', previewUrl: null }} variationDisabledReason={null} />)
   const button = screen.getByRole('button', { name: '다시 검사' })
@@ -178,4 +208,63 @@ it('keeps failed Studio results downloadable but only enables transfer for a com
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '미디어로 보내기 (1장)' })) })
   expect(mocks.sendSelectedToInbox).toHaveBeenCalledExactlyOnceWith([11])
   expect(mocks.retryGeneration).not.toHaveBeenCalled()
+})
+
+it('compares the original with the registered variant, registers a strip result, and sends a guided refinement', async () => {
+  const variants = [
+    { id: 11, thumbUrl: '/synthetic/v11', url: '/synthetic/v11', parentId: null, guide: null, when: '어제', downloadUrl: '/synthetic/full11', downloadName: '사진1-결과1.png' },
+    { id: 12, thumbUrl: '/synthetic/v12', url: '/synthetic/v12', parentId: 11, guide: '액자를 풍경화로', when: '방금', downloadUrl: '/synthetic/full12', downloadName: '사진1-결과2.png' },
+  ]
+  render(<AssetCard asset={{ ...asset, variationUrl: '/synthetic/v12', variationThumbUrl: '/synthetic/v12', activeVariantId: 12, variants }} variationDisabledReason={null} />)
+  fireEvent.click(screen.getByRole('button', { name: 'synthetic.jpg 원본과 변형 비교' }))
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByText(/결과 2\/2/)).toBeDefined()
+  expect(within(dialog).getByText('결과 1에 수정 요청: 액자를 풍경화로')).toBeDefined()
+  expect(within(dialog).getByRole('button', { name: '결과 2 (등록됨)' }).getAttribute('aria-pressed')).toBe('true')
+  const download = within(dialog).getByRole('link', { name: '결과 2 다운로드' })
+  expect(download.getAttribute('href')).toBe('/synthetic/full12')
+  expect(download.getAttribute('download')).toBe('사진1-결과2.png')
+  const refine = within(dialog).getByRole('button', { name: '추가 변형' }) as HTMLButtonElement
+  expect(refine.disabled).toBe(true)
+
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '결과 1' })) })
+  expect(mocks.select).toHaveBeenCalledExactlyOnceWith(1, 11)
+  // 등록 응답 뒤 새 props 가 오기 전에도 고른 결과를 유지한다 (1→2→1 깜빡임 방지)
+  expect(within(dialog).getByAltText('synthetic.jpg 변형').getAttribute('src')).toBe('/synthetic/v11')
+  expect(within(dialog).getByRole('link', { name: '결과 1 다운로드' }).getAttribute('href')).toBe('/synthetic/full11')
+
+  fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '스카프는 그대로' } })
+  expect(refine.disabled).toBe(false)
+  await act(async () => { fireEvent.click(refine) })
+  expect(mocks.refine).toHaveBeenCalledExactlyOnceWith(1, 12, '스카프는 그대로')
+  expect((within(dialog).getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+})
+
+it('keeps a picked result through the refresh and reverts it when registration fails', async () => {
+  const variants = [
+    { id: 11, thumbUrl: '/synthetic/v11', url: '/synthetic/v11', parentId: null, guide: null, when: '어제', downloadUrl: '/synthetic/full11', downloadName: '사진1-결과1.png' },
+    { id: 12, thumbUrl: '/synthetic/v12', url: '/synthetic/v12', parentId: null, guide: null, when: '방금', downloadUrl: '/synthetic/full12', downloadName: '사진1-결과2.png' },
+  ]
+  const card = (active: number) => <AssetCard asset={{ ...asset, variationUrl: `/synthetic/v${active}`, variationThumbUrl: `/synthetic/v${active}`, activeVariantId: active, variants }} variationDisabledReason={null} />
+  const view = render(card(12))
+  fireEvent.click(screen.getByRole('button', { name: 'synthetic.jpg 원본과 변형 비교' }))
+  const shown = () => within(screen.getByRole('dialog')).getByAltText('synthetic.jpg 변형').getAttribute('src')
+
+  await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '결과 1' })) })
+  view.rerender(card(11))
+  expect(shown()).toBe('/synthetic/v11')
+
+  mocks.select.mockResolvedValueOnce({ ok: false, message: '사진 정보가 변경됐습니다.' })
+  await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '결과 2' })) })
+  expect(shown()).toBe('/synthetic/v11')
+  expect(within(screen.getByRole('dialog')).getByText('사진 정보가 변경됐습니다.')).toBeDefined()
+})
+
+it('offers set-aside only for an unassigned photo and reports the result on the card', async () => {
+  const view = render(<AssetCard asset={asset} variationDisabledReason={null} />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '보관' })) })
+  expect(mocks.aside).toHaveBeenCalledExactlyOnceWith(1)
+  expect(screen.getByText('보관했습니다. 글에는 쓰이지 않습니다.')).toBeDefined()
+  view.rerender(<AssetCard asset={{ ...asset, status: 'reserved', usedByPostId: 9 }} variationDisabledReason={null} />)
+  expect(screen.queryByRole('button', { name: '보관' })).toBeNull()
 })

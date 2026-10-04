@@ -246,3 +246,66 @@
     scroll-behavior: auto !important;
   }
 }
+
+/*
+ * 댓글 관리 — 대화 단계별 색.
+ * 레이어 밖에 둔다: 유틸리티(bg-card, border-border)보다 우선해야 카드 색을 덮을 수 있다.
+ */
+:root {
+  --thread-mine: #2563eb;
+  --thread-mine-bg: #eff6ff;
+  --thread-1: #0d9488;
+  --thread-1-bg: #f0fdfa;
+  --thread-2: #7c3aed;
+  --thread-2-bg: #f5f3ff;
+  --thread-3: #d97706;
+  --thread-3-bg: #fffbeb;
+  --thread-caution: #dc2626;
+  --thread-caution-bg: #fef2f2;
+  --thread-blank: #475569;
+  --thread-blank-bg: #e2e8f0;
+}
+.dark {
+  --thread-mine: #60a5fa;
+  --thread-mine-bg: rgba(96, 165, 250, 0.1);
+  --thread-1: #2dd4bf;
+  --thread-1-bg: rgba(45, 212, 191, 0.07);
+  --thread-2: #a78bfa;
+  --thread-2-bg: rgba(167, 139, 250, 0.08);
+  --thread-3: #fbbf24;
+  --thread-3-bg: rgba(251, 191, 36, 0.08);
+  --thread-caution: #f87171;
+  --thread-caution-bg: rgba(248, 113, 113, 0.14);
+  --thread-blank: #94a3b8;
+  --thread-blank-bg: rgba(148, 163, 184, 0.14);
+}
+.thread-mine,
+.thread-l1,
+.thread-l2,
+.thread-l3,
+.thread-caution,
+.thread-blank {
+  background: var(--thread-bg);
+  border-left: 4px solid var(--thread-color);
+}
+.thread-mine { --thread-color: var(--thread-mine); --thread-bg: var(--thread-mine-bg); }
+.thread-l1 { --thread-color: var(--thread-1); --thread-bg: var(--thread-1-bg); }
+.thread-l2 { --thread-color: var(--thread-2); --thread-bg: var(--thread-2-bg); }
+.thread-l3 { --thread-color: var(--thread-3); --thread-bg: var(--thread-3-bg); }
+/* 주의·본문 없음은 단계 색보다 우선한다. 주의는 빨간 테두리로 감싸고, 본문 없음은 줄무늬로 비어 있음을 보인다. */
+.thread-caution {
+  --thread-color: var(--thread-caution);
+  --thread-bg: var(--thread-caution-bg);
+  border-left-width: 6px;
+  box-shadow: 0 0 0 1px var(--thread-caution);
+}
+.thread-blank {
+  --thread-color: var(--thread-blank);
+  --thread-bg: repeating-linear-gradient(135deg, var(--thread-blank-bg) 0 8px, var(--c-card) 8px 16px);
+  border-left-style: dashed;
+}
+.thread-flag { color: #fff; }
+.thread-flag-caution { background: var(--thread-caution); }
+.thread-flag-blank { background: var(--thread-blank); }
+.dark .thread-flag { color: #0b1120; }
+.thread-dot { display: inline-block; width: 10px; height: 10px; border-radius: 9999px; background: var(--thread-color); }

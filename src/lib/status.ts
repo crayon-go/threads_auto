@@ -10,6 +10,12 @@ export type PostStatus =
   | 'rejected'
 
 export type PostType = 'post' | 'reply' | 'self_thread'
+/** 승인 큐는 둘로 나뉜다 — 내 글(게시물·이어쓰기)과 댓글에 다는 답글. */
+export type QueueKind = 'post' | 'reply'
+export const queueKindOf = (type: string): QueueKind => type === 'reply' ? 'reply' : 'post'
+/** 승인 대기 글 하나로 가는 링크. 답글이면 답글 승인 큐로 보낸다. */
+export const queueHref = (post: { id: number; type: string }) =>
+  `${queueKindOf(post.type) === 'reply' ? '/reply-queue' : '/queue'}?post=${post.id}#post-${post.id}`
 export type MediaType = 'TEXT' | 'IMAGE' | 'VIDEO' | 'CAROUSEL'
 
 export const STATUS_META: Record<
@@ -40,7 +46,7 @@ export const MEDIA_TYPE_LABEL: Record<MediaType, string> = {
 
 export const REPLY_STATUS_LABEL: Record<string, string> = {
   new: '미확인',
-  drafted: '초안 준비',
+  drafted: '초안 생성',
   responded: '답변 완료',
   ignored: '응답 안 함',
 }

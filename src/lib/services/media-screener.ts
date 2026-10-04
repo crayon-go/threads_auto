@@ -207,7 +207,8 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
     () =>
       generateStructured(screenPrompt(settings.media_screen_extra_rules), VERDICT_SCHEMA, Verdict, {
         images: [image],
-        maxTokens: 1024,
+        // 기본 모델은 thinking 을 끌 수 없어 생각 토큰이 한도를 같이 쓴다. 1024 에서 사유가 잘렸다.
+        maxTokens: 2048,
         think: false,
         toolName: 'screen_photo',
         toolDescription: '사진을 게시해도 되는지 판정한다.',
@@ -278,14 +279,14 @@ export type ScreenRunResult = {
 
 export function countPendingScreen(): number {
   const row = getDb()
-    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND screen_state='pending'`)
+    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND screen_state='pending'`)
     .get() as { c: number }
   return row.c
 }
 
 export function countScreenStates(): Record<ScreenState, number> {
   const rows = getDb()
-    .prepare(`SELECT screen_state, COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND status='inbox' GROUP BY screen_state`)
+    .prepare(`SELECT screen_state, COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND status='inbox' AND set_aside_at IS NULL GROUP BY screen_state`)
     .all() as { screen_state: ScreenState; c: number }[]
   const out: Record<ScreenState, number> = { pending: 0, passed: 0, blocked: 0, skipped: 0 }
   for (const r of rows) out[r.screen_state] = r.c
@@ -298,11 +299,11 @@ export function countScreenStates(): Record<ScreenState, number> {
  * `limit` 을 두는 이유: 273장을 한 번에 돌리면 30분 넘게 붙잡고 있게 된다. 잡은 매일 돌아
  * 남은 것을 이어서 처리하고, 잘린 장수는 로그에 남겨 조용한 누락이 되지 않게 한다.
  */
-export async function screenPending(limit = 60): Promise<ScreenRunResult> {
+export async function screenPending(limit = 200): Promise<ScreenRunResult> {
   const queue = getDb()
     .prepare(
       `SELECT * FROM media_assets
-        WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND screen_state='pending'
+        WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND screen_state='pending'
         ORDER BY id LIMIT ?`,
     )
     .all(limit) as MediaAssetRow[]
@@ -419,7 +420,7 @@ const CLASSIFY_SCHEMA = {
  * 카테고리를 매길 대상. 인물 사진은 제외한다 — 카테고리(동물·풍경·음식…)는 인물 없는
  * 사진을 갈라 보기 위한 분류라서 셀카에 매겨도 쓸 데가 없고 비전 호출만 낭비된다.
  */
-const UNCATEGORIZED_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND kind='image' AND category IS NULL
+const UNCATEGORIZED_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND kind='image' AND category IS NULL
     AND (subject IS NULL OR subject='scene')
     AND screen_state IN ('passed','skipped')`
 
@@ -573,19 +574,6 @@ export function blockedAttachmentReason(postId: number): string | null {
 }
 
 /* ── 사람이 손으로 고치는 경로 ──────────────────────────────── */
-
-/** 한 장을 다시 검사한다 (사진을 손봤거나 판정을 의심할 때). */
-export async function rescreenAsset(assetId: number): Promise<ScreenOutcome | { error: string }> {
-  const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
-    | MediaAssetRow
-    | undefined
-  if (!asset || asset.deleted_at) return { error: '자산을 찾을 수 없습니다.' }
-  try {
-    return await screenAsset(asset)
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e) }
-  }
-}
 
 /**
  * 격리를 사람이 풀어 준다. AI 가 잘못 막은 사진을 되살리는 유일한 경로다.

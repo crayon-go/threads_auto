@@ -1,5 +1,5 @@
 import { getDb } from '@/lib/db'
-import type { MediaType, PostStatus, PostType } from '@/lib/status'
+import type { MediaType, PostStatus, PostType, QueueKind } from '@/lib/status'
 import { sqlTime } from '@/lib/time'
 
 export type PostRow = {
@@ -61,10 +61,12 @@ export type PostMediaRow = {
   position: number
 }
 
-export function getPendingCount(): number {
+const QUEUE_SQL: Record<QueueKind, string> = { post: "type<>'reply'", reply: "type='reply'" }
+
+export function getPendingCount(kind?: QueueKind): number {
   try {
     const row = getDb()
-      .prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'pending'")
+      .prepare(`SELECT COUNT(*) AS c FROM posts WHERE status = 'pending'${kind ? ` AND ${QUEUE_SQL[kind]}` : ''}`)
       .get() as { c: number }
     return row.c
   } catch {
@@ -90,20 +92,15 @@ export function countByStatus(): Record<PostStatus, number> {
   return out
 }
 
-export function listPosts(opts: { status?: PostStatus[]; limit?: number } = {}): PostRow[] {
-  const { status, limit = 100 } = opts
-  const db = getDb()
-  if (status?.length) {
-    const marks = status.map(() => '?').join(',')
-    return db
-      .prepare(
-        `SELECT * FROM posts WHERE status IN (${marks}) ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT ?`,
-      )
-      .all(...status, limit) as PostRow[]
-  }
-  return db
-    .prepare('SELECT * FROM posts ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT ?')
-    .all(limit) as PostRow[]
+export function listPosts(opts: { status?: PostStatus[]; limit?: number; queue?: QueueKind } = {}): PostRow[] {
+  const { status, limit = 100, queue } = opts
+  const where = [
+    status?.length ? `status IN (${status.map(() => '?').join(',')})` : '',
+    queue ? QUEUE_SQL[queue] : '',
+  ].filter(Boolean)
+  return getDb()
+    .prepare(`SELECT * FROM posts ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT ?`)
+    .all(...(status ?? []), limit) as PostRow[]
 }
 
 export function getPost(id: number): PostRow | undefined {

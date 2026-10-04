@@ -4,16 +4,18 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react/
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkNow, resetSyncAction } from '../src/app/replies/actions'
 import RepliesPage from '../src/app/replies/page'
+import { ActionNoticeProvider } from '../src/components/action-notice'
 import { SyncProgress } from '../src/app/replies/sync-progress'
 import { DEFAULT_SETTINGS } from '../src/lib/default-settings'
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), list: vi.fn(), reset: vi.fn(), replies: vi.fn(), counts: vi.fn(),
   token: vi.fn(), mockMode: vi.fn(), settings: vi.fn(), claude: vi.fn(), revalidate: vi.fn(),
-  resetAction: vi.fn(),
+  resetAction: vi.fn(), draft: vi.fn(),
 }))
-vi.mock('@/lib/services/reply-monitor', () => ({
-  fetchNewReplies: mocks.fetch, listRepliesForView: mocks.replies, countRepliesByStatus: mocks.counts,
+vi.mock('@/lib/services/reply-monitor', () => ({ fetchNewReplies: mocks.fetch, draftPendingReplies: mocks.draft }))
+vi.mock('@/lib/services/comment-threads', () => ({
+  listCommentGroups: mocks.replies, commentStats: mocks.counts, likeEligible: () => true, replyDraftTargets: () => [],
 }))
 vi.mock('@/lib/services/reply-sync', () => ({ listReplySyncForView: mocks.list, resetReplySync: mocks.reset }))
 vi.mock('@/lib/settings', () => ({ hasToken: mocks.token, getSettings: mocks.settings }))
@@ -42,7 +44,8 @@ beforeEach(() => {
   mocks.claude.mockReturnValue(false)
   mocks.settings.mockReturnValue(DEFAULT_SETTINGS)
   mocks.replies.mockReturnValue([])
-  mocks.counts.mockReturnValue({ new: 0, drafted: 0, responded: 0 })
+  mocks.counts.mockReturnValue({ replyWaiting: 0, drafted: 0, likeWaiting: 0, caution: 0, responded: 0, total: 0, buckets: {} })
+  mocks.draft.mockReset().mockResolvedValue([])
 })
 afterEach(cleanup)
 
@@ -98,6 +101,20 @@ describe('collection action feedback', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['without Claude', false, []],
+    ['with Claude', true, []],
+    ['after a collection error', true, ['Synthetic failure']],
+  ])('only collects and never drafts %s', async (_label, claude, errors) => {
+    mocks.claude.mockReturnValue(claude)
+    mocks.fetch.mockResolvedValue({ ...fetched, remainingRoots: 0, completedRoots: 2, added: 2, errors })
+    const result = await checkNow()
+    expect(mocks.draft).not.toHaveBeenCalled()
+    expect(result.message).toContain('새 답글 2개를 수집했습니다')
+    expect(result.message).toContain('모두 만들기')
+    expect(result.message).not.toContain('초안 0개')
+  })
+
   it('does not fetch without a token outside mock mode', async () => {
     mocks.token.mockReturnValue(false)
     expect((await checkNow()).ok).toBe(false)
@@ -129,9 +146,10 @@ describe('local reset action', () => {
 
 describe('collection progress UI', () => {
   it('renders incomplete progress above comments without fetching or resetting on page load', async () => {
-    mocks.replies.mockReturnValue([{ id: 10, status: 'new', is_spam: 0, hidden_at: null, fetched_at: '2026-01-15T10:00:00Z' }])
-    render(await RepliesPage({ searchParams: Promise.resolve({ reply: '10' }) }))
-    expect(mocks.replies).toHaveBeenCalledWith(100, 10)
+    mocks.replies.mockReturnValue([{ rootPostId: 1, rootText: 'Root', rootPermalink: null, rootPublishedAt: null, counts: { total: 1, replyWaiting: 1, drafted: 0, likeWaiting: 1, caution: 0, blank: 0 }, draftTargets: [],
+      comments: [{ id: 10, status: 'new', is_spam: 0, hidden_at: null, liked_at: null, fetched_at: '2026-01-15T10:00:00Z', follow_ups: [] }] }])
+    render(<ActionNoticeProvider>{await RepliesPage({ searchParams: Promise.resolve({ reply: '10' }) })}</ActionNoticeProvider>)
+    expect(mocks.replies).toHaveBeenCalledWith({ filter: 'all', replyId: 10 })
     expect(mocks.list).toHaveBeenCalledTimes(1)
     const heading = screen.getByText('답글 수집 진행')
     const comment = screen.getByText('Existing collected comment')

@@ -14,6 +14,7 @@ function revalidateAll() {
   revalidatePath('/settings')
   revalidatePath('/')
   revalidatePath('/queue')
+  revalidatePath('/reply-queue')
   revalidatePath('/posts')
 }
 

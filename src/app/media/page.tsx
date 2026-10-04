@@ -1,14 +1,16 @@
+import path from 'node:path'
 import Link from 'next/link'
-import { Archive, Images, Upload } from 'lucide-react'
+import { Images, Upload } from 'lucide-react'
 import { Alert, Card, CardTitle, EmptyState, LinkButton, PageHeader, Stat } from '@/components/ui'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
-import { CATEGORIES, categoryLabel, isCategoryKey } from '@/lib/media/categories'
+import { CATEGORIES, PERSON_CATEGORIES, categoryLabel, isCategoryKey, isPersonCategoryKey } from '@/lib/media/categories'
 import { formatBytes } from '@/lib/media/spec'
 import {
   MAX_VARIATION_ATTEMPTS,
+  countAssets,
   listAssets,
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
@@ -27,6 +29,7 @@ import { ScreenPanel } from './screen-panel'
 import { UploadForm } from './upload-form'
 import { VariationBar, VariationTracker } from './variation-tracker'
 import { ArchivedMedia } from './archived-media'
+import { AsideMedia } from './aside-media'
 
 export const dynamic = 'force-dynamic'
 
@@ -70,23 +73,49 @@ export default async function MediaPage({
       (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
     const shown = rows.slice(0, 50)
     return <>
-      <PageHeader title="보관한 미디어" description={`총 ${archivedCount}개. 목록에서 보관한 사진과 영상을 다시 확인하고 복원합니다.`} />
+      <PageHeader title="삭제함" description={`총 ${archivedCount}개. 삭제한 사진과 영상을 복원하거나, 삭제함을 비워 완전히 지웁니다.`} />
       <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton>
         {params.before ? <LinkButton href="/media?view=archived">처음으로</LinkButton> : null}</div>
-      <ArchivedMedia assets={shown.map((asset) => ({
-        id: asset.id, filename: asset.filename, kind: asset.kind, used: asset.status === 'used', when: timeAgo(asset.deleted_at),
+      <ArchivedMedia total={archivedCount} assets={shown.map((asset) => ({
+        id: asset.id, filename: asset.filename, kind: asset.kind, used: asset.status === 'used', setAside: asset.set_aside_at !== null, when: timeAgo(asset.deleted_at),
         previewUrl: mediaPreviewUrl(asset.variant_path ?? asset.path, asset.kind === 'image' ? 480 : undefined, asset.variant_hash ?? asset.source_sha256 ?? undefined),
         fullUrl: mediaPreviewUrl(asset.variant_path ?? asset.path, undefined, asset.variant_hash ?? asset.source_sha256 ?? undefined),
       }))} />
       {rows.length > 50 ? <div className="mt-3"><LinkButton href={`/media?view=archived&before=${shown[shown.length - 1].id}`}>다음 50개</LinkButton></div> : null}
     </>
   }
+  if (params.view === 'aside') {
+    const rows = getDb().prepare(`SELECT a.*, v.path AS variant_path, v.sha256 AS variant_hash
+      FROM media_assets a LEFT JOIN media_variants v ON v.id=a.active_variant_id AND v.asset_id=a.id
+        AND v.source_sha256=a.source_sha256 AND a.kind='image'
+      WHERE a.deleted_at IS NULL AND a.set_aside_at IS NOT NULL ORDER BY a.set_aside_at DESC, a.id DESC`).all() as
+      (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
+    return <>
+      <PageHeader title="보관한 사진" description={`총 ${rows.length}개. 프로필 사진처럼 글 밖에서 쓴 사진입니다. 여기 있는 동안은 글에 배정되지 않고, 보관 해제하면 라이브러리로 돌아갑니다.`} />
+      <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton></div>
+      <AsideMedia assets={rows.map((a) => {
+        const file = a.variant_path ?? a.path
+        const hash = a.variant_hash ?? a.source_sha256 ?? undefined
+        return {
+          id: a.id, filename: a.filename, kind: a.kind, when: timeAgo(a.set_aside_at), variant: a.variant_path !== null,
+          previewUrl: mediaPreviewUrl(file, a.kind === 'image' ? 480 : undefined, hash),
+          fullUrl: mediaPreviewUrl(file, undefined, hash),
+          downloadName: `사진${a.id}-${a.variant_path ? '변형본' : '원본'}${path.extname(file).toLowerCase()}`,
+        }
+      })} />
+    </>
+  }
   const view: ViewKey = params.view && Object.hasOwn(VIEWS, params.view) ? (params.view as ViewKey) : 'all'
-  const cat = params.cat && (isCategoryKey(params.cat) || params.cat === 'none') ? params.cat : null
+  const hasCats = view === 'scene' || view === 'person'
+  const catTable: Record<string, string> = view === 'person' ? PERSON_CATEGORIES : CATEGORIES
+  const validCat = view === 'person' ? isPersonCategoryKey : isCategoryKey
+  const cat = hasCats && params.cat && (validCat(params.cat) || params.cat === 'none') ? params.cat : null
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
   const onlyFilledCats = params.cats === 'has'
 
-  const assets = listAssets()
+  // 게시에 쓴 사진은 게시물 → 사용한 이미지에서 본다. 여기서는 앞으로 쓸 사진만 다룬다.
+  const assets = listAssets(['inbox', 'reserved', 'missing', 'rejected']).filter((a) => !a.set_aside_at)
+  const usedCount = countAssets().used
   const settings = getSettings()
   const azureReady = isAzureImageConfigured()
   const variationDisabledReason = !settings.image_variation_enabled
@@ -99,6 +128,16 @@ export default async function MediaPage({
       AND a.source_sha256=v.source_sha256
     WHERE a.deleted_at IS NULL AND a.kind='image'`).all() as MediaVariantRow[]
   const variantByAsset = new Map(variants.map((v) => [v.asset_id, v]))
+  // 크게 보기 아래 줄에 보여 줄 이 사진의 변형 이력. 원본이 바뀌기 전 결과는 쓸 수 없으므로 뺀다.
+  const history = getDb().prepare(`SELECT v.* FROM media_variants v
+    JOIN media_assets a ON a.id=v.asset_id AND a.source_sha256=v.source_sha256
+    WHERE a.deleted_at IS NULL AND a.kind='image' ORDER BY v.id`).all() as MediaVariantRow[]
+  const historyByAsset = new Map<number, MediaVariantRow[]>()
+  for (const v of history) {
+    const list = historyByAsset.get(v.asset_id)
+    if (list) list.push(v)
+    else historyByAsset.set(v.asset_id, [v])
+  }
   const views: AssetView[] = assets.map((a) => {
     const exists = a.status !== 'missing'
     const gen = variantByAsset.get(a.id)
@@ -115,13 +154,25 @@ export default async function MediaPage({
       screenFlags: screenFlagLabels(a.screen_flags),
       subject: a.subject,
       category: a.category,
-      categoryLabel: categoryLabel(a.category),
+      categoryLabel: categoryLabel(a.category, a.subject),
       note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
       previewUrl: exists
         ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined, a.source_sha256 ?? undefined) : null,
       fullUrl: exists ? mediaPreviewUrl(a.path, undefined, a.source_sha256 ?? undefined) : null,
       variationUrl: gen ? mediaPreviewUrl(gen.path, 900, gen.sha256) : null,
       variationThumbUrl: gen ? mediaPreviewUrl(gen.path, 480, gen.sha256) : null,
+      activeVariantId: gen?.id ?? null,
+      variants: (historyByAsset.get(a.id) ?? []).map((v, i) => ({
+        id: v.id,
+        thumbUrl: mediaPreviewUrl(v.path, 160, v.sha256),
+        url: mediaPreviewUrl(v.path, 900, v.sha256),
+        // 폭 없이 서명하면 서빙 라우트가 줄이지 않고 파일 그대로 보낸다
+        downloadUrl: mediaPreviewUrl(v.path, undefined, v.sha256),
+        downloadName: `사진${a.id}-결과${i + 1}${path.extname(v.path).toLowerCase()}`,
+        parentId: v.parent_variant_id,
+        guide: v.guide,
+        when: timeAgo(v.created_at),
+      })),
       variationError: failNote ? failNote.replace(/^변형 실패:\s*/, '') : null,
       // 자동 재시도 한도에 도달해도 원본으로 대신 게시하지 않는다.
       variationGaveUp:
@@ -132,7 +183,6 @@ export default async function MediaPage({
 
   const inbox = views.filter((v) => v.status === 'inbox')
   const reserved = views.filter((v) => v.status === 'reserved')
-  const used = views.filter((v) => v.status === 'used')
   // 규격 문제로 못 올리는 파일 (검사 격리와는 다른 사유다)
   const broken = views.filter((v) => v.status === 'rejected' || v.status === 'missing')
   const varied = views.filter((v) => v.variationUrl).length
@@ -153,17 +203,17 @@ export default async function MediaPage({
     blocked: quarantined,
   }
 
-  // 인물 없음 탭의 카테고리 칩. 0개인 카테고리도 기본으로 보여 준다 — 다 지우면 칩이 사라져 카테고리가 없어진 것처럼 보였다.
-  const sceneViews = byView.scene
+  // 인물·인물 없음 탭의 카테고리 칩. 0개인 카테고리도 기본으로 보여 준다 — 다 지우면 칩이 사라져 카테고리가 없어진 것처럼 보였다.
+  const catViews = hasCats ? byView[view] : []
   const catCounts = new Map<string, number>()
-  let uncategorizedScene = 0
-  for (const v of sceneViews) {
+  let uncategorized = 0
+  for (const v of catViews) {
     if (v.categoryLabel && v.category) catCounts.set(v.category, (catCounts.get(v.category) ?? 0) + 1)
-    else uncategorizedScene++
+    else uncategorized++
   }
 
   let shown = byView[view]
-  if (view === 'scene' && cat) {
+  if (hasCats && cat) {
     shown = cat === 'none' ? shown.filter((v) => !v.categoryLabel) : shown.filter((v) => v.category === cat)
   }
 
@@ -183,10 +233,10 @@ export default async function MediaPage({
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
-    if (view === 'scene' && nextCat) q.set('cat', nextCat)
+    if (hasCats && nextCat) q.set('cat', nextCat)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
-    if (view === 'scene' && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
+    if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
     const qs = q.toString()
     return qs ? `/media?${qs}` : '/media'
   }
@@ -195,9 +245,8 @@ export default async function MediaPage({
     <>
       <PageHeader
         title="미디어"
-        description="media/inbox_person 은 인물, media/inbox 는 인물 없음으로 등록됩니다. 사진은 검증된 변형본만 게시합니다. 게시 후에도 파일 위치는 그대로이며, 목록에서 보관하면 라이브러리에서만 숨겨지고 파일과 게시 이력은 남습니다."
+        description="media/inbox_person 은 인물, media/inbox 는 인물 없음으로 등록됩니다. 사진은 검증된 변형본만 게시합니다. 게시에 쓴 사진은 게시물 → 사용한 이미지로 옮겨 갑니다. 프로필 사진처럼 글 밖에서 쓴 사진은 '보관' 을 누르면 보관한 사진으로 옮겨져 글에 쓰이지 않습니다. 삭제하면 삭제함으로 옮겨지고, 삭제함을 비울 때 완전히 지워집니다."
       />
-      <div className="mb-3 flex justify-end"><LinkButton href="/media?view=archived" icon={Archive}>보관함 {archivedCount}개</LinkButton></div>
 
       <div className="flex flex-col gap-3">
         <section className="grid grid-cols-2 gap-2 lg:grid-cols-5">
@@ -218,7 +267,7 @@ export default async function MediaPage({
             tone={quarantined.length > 0 ? 'danger' : 'default'}
             sub={quarantined.length ? '격리 탭에서 확인하세요' : undefined}
           />
-          <Stat label="사용 완료" value={used.length} />
+          <Stat label="게시에 사용" value={usedCount} sub={usedCount ? '게시물 → 사용한 이미지' : undefined} />
           <Stat
             label="게시 불가"
             value={broken.length}
@@ -297,22 +346,21 @@ export default async function MediaPage({
             미디어 라이브러리 — {VIEWS[view]}
           </CardTitle>
 
-          {/* 카테고리는 인물 없는 사진에만 매긴다 — 인물 화면에는 이 줄이 없다 */}
-          {view === 'scene' ? (
+          {hasCats ? (
             <nav aria-label="카테고리" className="mb-2 flex flex-wrap items-center gap-1">
-              <FilterPill href={href({ cat: null })} label="전체" count={sceneViews.length} active={!cat} />
-              {Object.entries(CATEGORIES).map(([key, label]) => {
+              <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
+              {Object.entries(catTable).map(([key, label]) => {
                 const n = catCounts.get(key) ?? 0
                 if (onlyFilledCats && n === 0 && cat !== key) return null
                 return (
                   <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={cat === key} />
                 )
               })}
-              {uncategorizedScene > 0 || cat === 'none' ? (
+              {uncategorized > 0 || cat === 'none' ? (
                 <FilterPill
                   href={href({ cat: 'none' })}
                   label="카테고리 없음"
-                  count={uncategorizedScene}
+                  count={uncategorized}
                   active={cat === 'none'}
                   tone="warn"
                 />
@@ -370,7 +418,7 @@ export default async function MediaPage({
           {view === 'blocked' && shown.length > 0 ? (
             <Alert tone="danger" title="검사에서 걸러진 사진입니다">
               사유를 확인하고 잘못 막힌 것은 &lsquo;통과로 되돌리기&rsquo;, 쓰지 않을 사진은
-              &lsquo;목록에서 보관&rsquo; 을 누르세요. 파일과 게시 이력은 그대로 남습니다.
+              &lsquo;삭제&rsquo; 를 누르세요. 삭제한 사진은 삭제함으로 옮겨집니다.
             </Alert>
           ) : null}
 
@@ -385,7 +433,7 @@ export default async function MediaPage({
                     : `${VIEWS[view]} 사진이 없습니다`
               }
               description={
-                varFilter || (view === 'scene' && cat)
+                varFilter || cat
                   ? '선택한 필터에 맞는 미디어가 없습니다. 필터를 해제해 다른 미디어를 확인하세요.'
                   : view === 'blocked'
                   ? '검사에서 걸러진 사진이 없습니다.'
@@ -393,7 +441,7 @@ export default async function MediaPage({
                     ? "인물 사진은 media/inbox_person 에 넣고 'inbox 다시 스캔' 을 누르세요."
                     : "위에서 파일을 업로드하거나, Finder 로 media/inbox 폴더에 넣고 'inbox 다시 스캔' 을 누르세요."
               }
-              action={varFilter || (view === 'scene' && cat)
+              action={varFilter || cat
                 ? <LinkButton href={view === 'all' ? '/media' : `/media?view=${view}`}>필터 해제</LinkButton>
                 : undefined}
             />

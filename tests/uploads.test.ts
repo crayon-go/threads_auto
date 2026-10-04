@@ -48,6 +48,7 @@ vi.mock('react', async (importOriginal) => ({
 vi.mock('@/lib/services/media-manager', async () => import('../src/lib/services/media-manager'))
 vi.mock('@/lib/media/paths', async () => import('../src/lib/media/paths'))
 vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
+vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
 vi.mock('@/lib/media/upload-rules', async () => import('../src/lib/media/upload-rules'))
 vi.mock('@/lib/media/image-prep', async () => import('../src/lib/media/image-prep'))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: disk.digest }))
@@ -370,7 +371,7 @@ describe('exclusive, immutable upload storage', () => {
     await saveUpload('photo.png', bytes, 'scene', { importKey })
     db.prepare('UPDATE media_assets SET import_fingerprint=NULL').run()
     const current = rows()[0]
-    expect(await saveUpload('photo.png', bytes, 'scene', { importKey })).toMatchObject({ ok: false, error: expect.stringContaining('미디어 목록과 보관함') })
+    expect(await saveUpload('photo.png', bytes, 'scene', { importKey })).toMatchObject({ ok: false, error: expect.stringContaining('미디어 목록과 삭제함') })
     expect(rows()).toEqual([current])
     expect(disk.open).toHaveBeenCalledTimes(1)
   })

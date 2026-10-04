@@ -1,5 +1,5 @@
 /**
- * 받은 답글 수집 → 스팸 표시 → 답글 초안 생성.
+ * 받은 답글 수집 → 스팸 표시 → (사람이 요청하면) 답글 초안 생성.
  *
  * 이 기능이 왜 성장의 핵심인가
  *   앱 심사 전에는 "모르는 사람 글에 댓글" 이 API 로 불가능하다 (내가 root 소유자인 글에만
@@ -32,11 +32,12 @@ import { getDb } from '@/lib/db'
 import { createDraft, updateDraft } from '@/lib/services/composer'
 import { generateReplyText } from '@/lib/services/content-generator'
 import { getPost, type PostRow } from '@/lib/services/queue'
-import { SQL_NOW } from '@/lib/time'
+import { SQL_NOW, sqlTime } from '@/lib/time'
 import { mutationBlocked } from '@/lib/services/post-safety'
 import { getPersona } from '@/lib/services/persona'
 import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
+import { replyLevel } from '@/lib/services/reply-level'
 
 export type IncomingReplyRow = {
   id: number
@@ -56,11 +57,20 @@ export type IncomingReplyRow = {
   replied_post_id: number | null
   status: 'new' | 'drafted' | 'responded' | 'ignored'
   fetched_at: string
+  liked_at: string | null
+  caution_reason: string | null
+  /** 사람이 주의를 해제한 시각 — 주의 규칙·판정이 다시 표시하지 않는다 */
+  caution_cleared_at: string | null
+  seen_scan: number | null
+  /** 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다 */
+  gone_at: string | null
 }
 
 /** 답글을 훑을 기간. 오래된 글의 대화는 이미 식었고 API 호출만 늘어난다. */
 const LOOKBACK_DAYS = 7
-const RECENT_REPLY_SQL = `julianday(COALESCE(timestamp,fetched_at)) >= julianday('now','-${LOOKBACK_DAYS} days')`
+// Threads 는 timestamp 를 '+0000' 으로 준다. SQLite julianday 는 이 형식을 읽지 못해 NULL 이 된다 —
+// 그대로 비교하면 모든 댓글이 '오래된 댓글' 로 빠져 스팸 판정도 초안도 만들어지지 않는다.
+const RECENT_REPLY_SQL = `COALESCE(${sqlTime('timestamp')}, julianday(fetched_at)) >= julianday('now','-${LOOKBACK_DAYS} days')`
 
 /* ── 조회 ─────────────────────────────────────────────────── */
 
@@ -75,7 +85,7 @@ export function listIncomingReplies(limit = 100): IncomingReplyRow[] {
   return getDb()
     .prepare(
       `SELECT * FROM incoming_replies
-        WHERE is_reply_owned_by_me = 0
+        WHERE is_reply_owned_by_me = 0 AND gone_at IS NULL
         ORDER BY COALESCE(timestamp, fetched_at) DESC
         LIMIT ?`,
     )
@@ -106,7 +116,7 @@ export function listRepliesForView(limit = 100, replyId?: number): ReplyView[] {
          FROM incoming_replies r
          LEFT JOIN posts root  ON root.id  = r.root_post_id
          LEFT JOIN posts draft ON draft.id = r.replied_post_id
-        WHERE r.is_reply_owned_by_me = 0
+        WHERE r.is_reply_owned_by_me = 0 AND r.gone_at IS NULL
           AND (? IS NULL OR r.id=?)
         ORDER BY COALESCE(r.timestamp, r.fetched_at) DESC
         LIMIT ?`,
@@ -118,7 +128,7 @@ export function countRepliesByStatus(): Record<IncomingReplyRow['status'], numbe
   const rows = getDb()
     .prepare(
       `SELECT status, COUNT(*) AS c FROM incoming_replies
-        WHERE is_reply_owned_by_me = 0 GROUP BY status`,
+        WHERE is_reply_owned_by_me = 0 AND gone_at IS NULL GROUP BY status`,
     )
     .all() as { status: IncomingReplyRow['status']; c: number }[]
   const out = { new: 0, drafted: 0, responded: 0, ignored: 0 }
@@ -132,7 +142,31 @@ const SpamVerdict = z.object({
   is_spam: z.boolean(),
   score: z.number().min(0).max(1),
   reason: z.string(),
+  caution: z.boolean().optional(),
+  caution_reason: z.string().optional(),
 })
+
+export type SpamResult = { is_spam: boolean; score: number | null; reason: string; caution: string | null }
+
+/**
+ * 만남 제안·연락처(메신저 ID)·신상 질문·정체 의심. 하트도 답글도 하지 않고 표시만 한다.
+ * 정체 의심("남의 사진 같은데", "AI 아냐?") 에 해명 답글을 달면 대화가 커질 뿐이라 같은 취급을 한다.
+ *
+ * 스팸 규칙과 달리 **짧은 글에도 먼저 적용한다** — "카톡 아이디?" 는 8자 안에 들어간다.
+ * 여기서는 오해의 여지가 적은 표현만 잡고, 돌려 말한 것은 모델 판정에 맡긴다.
+ */
+const CAUTION_RULES: [RegExp, string][] = [
+  [/(만나(요|자|실래|볼래|고\s*싶|서\s*(얘기|커피|밥))|만날\s*(래|수)|한\s*번\s*(봬|뵈|봐)요|직접\s*(뵙|봬|만)|커피\s*한\s*잔\s*(해|할|하실)|밥\s*(한\s*번|같이)\s*(먹|해|하실)|술\s*한\s*잔|번개\s*(해|할|하실|ㄱ))/, '만남 제안'],
+  [/(카톡|카카오톡|오픈\s*채팅|오픈톡|텔레그램|텔레\s*아이디|라인\s*아이디|인스타\s*(아이디|계정|주소)|아이디\s*(가\s*)?(뭐|알려|좀|주|줘)|연락처|전화\s*번호|번호\s*(좀|뭐|알려|주|줘|교환)|010[-\s.]?\d{3,4}|\bdm\b|디엠|쪽지\s*(보내|주|줘|드|할)|메[시세]지\s*(보내|주|줘|드|할))/i, '연락처·메신저 요청'],
+  // 사진·정체 의심 — '같다' 는 '같아·같은데·같네' 만 잡는다 ('AI 같은 거 배우는 중', '로봇 같은 하루' 는 일상 대화)
+  [/(남(의)?\s*사진(\s*(같|아니|아냐|이지|인\s*듯|인데|쓰|퍼|도용|가져|훔)|\s*$|[.?!…])|(퍼온|퍼\s*온|훔친|주운|가져온)\s*사진|사진\s*(퍼\s*온|퍼왔|훔|도용|주워)|(사진|계정|얼굴)\s*도용|사칭|(가짜|페이크|fake)\s*(계정|사진|인물|같(아|은데|네|다)|아니(지|야|죠|에요)|아냐|이지|임)|가계정|주작|합성\s*(사진|같(아|은데|네|다)|티)|(?<![가-힣a-z])(ai|에이아이)\s*(사진|같(아|은데|네|다)|아니(지|야|죠|에요)|아냐|이지|이죠|임|로\s*만든|생성)|(?<![가-힣a-z])(봇|bot)\s*(같(아|은데|네|다)|아니(지|야|죠|에요)|아냐|이지|인가|이야|임)|본인\s*(맞(아|나|냐|으세요|음|죠)|인증|사진\s*(맞|아니|인가))|인증\s*해\s*(봐|줘|주세요|보세요)|인증\s*부탁|실존\s*인물|컨셉\s*계정|업자\s*(같(아|은데|네|다)|계정|아니(지|야|죠|에요)|아냐)|사기\s*(꾼|계정)|승무원\s*(맞(아|나|냐|으세요|음|죠|긴)|인\s*척|코스프레))/i, '사진·정체 의심'],
+  [/(실명|본명|이름\s*(이|은)?\s*(뭐|알려)|어디\s*(살|사세|사시|사는|사냐)|사는\s*곳|집\s*(이|은)?\s*어디|(동네|사는\s*동)\s*(가|는|이)?\s*어디|(무슨|어느|어디)\s*항공(사)?|항공사\s*(가|는|이)?\s*(어디|뭐|알려|어느)|회사\s*(가|는|이)?\s*(어디|알려)|얼굴\s*(공개|보여|사진)|셀카\s*(좀|올려|보여|보내))/, '개인 신상 질문'],
+]
+
+export function cautionRule(text: string): string | null {
+  for (const [re, reason] of CAUTION_RULES) if (re.test(text)) return reason
+  return null
+}
 
 /**
  * 규칙 기반 1차 판별.
@@ -170,13 +204,12 @@ function ruleBasedSpam(text: string): { is_spam: boolean; score: number; reason:
  * 답글 하나의 스팸 여부를 판정한다. 규칙으로 확신하지 못하면 모델에게 묻는다.
  * 판정 실패는 미확인(NULL)으로 남겨 자동 응답에 사용하지 않는다.
  */
-export async function scoreSpam(
-  text: string,
-): Promise<{ is_spam: boolean; score: number | null; reason: string }> {
+export async function scoreSpam(text: string): Promise<SpamResult> {
+  const caution = cautionRule(text)
   const quick = ruleBasedSpam(text)
-  if (quick) return quick
+  if (quick) return { ...quick, caution }
   if (!isClaudeConfigured()) {
-    return { is_spam: false, score: null, reason: 'Claude 키가 없어 판정을 보류합니다.' }
+    return { is_spam: false, score: null, reason: 'Claude 키가 없어 판정을 보류합니다.', caution }
   }
 
   try {
@@ -193,6 +226,12 @@ export async function scoreSpam(
             '오타가 많은 글, 광고처럼 들리지만 자기 경험을 말하는 글.',
             '판단이 애매하면 스팸이 아닌 쪽으로 둔다 — 사람의 답글을 잘못 숨기는 것이 더 큰 손해다.',
             '',
+            '스팸과 별개로 caution 도 판정해라. caution 은 답글도 공감 표시도 하지 않을 댓글이다:',
+            '만나자는 제안, 연락처·메신저 아이디·DM 요청, 실명·사는 곳·다니던 회사(항공사)·얼굴 사진 같은',
+            '개인 신상을 묻는 말, 내가 남의 사진을 쓰거나 가짜·AI·봇·업자 계정이라고 의심하거나 본인 인증을 요구하는 말.',
+            '돌려 말해도 포함한다 (예: "근처면 커피 한잔?", "따로 얘기하고 싶어요", "사진이 너무 완벽한데…").',
+            '일상 대화 속 가벼운 질문(어디 카페예요? 몇 시에 일어나요?)은 caution 이 아니다.',
+            '',
             '## 답글',
             text.slice(0, 800),
           ].join('\n'),
@@ -202,19 +241,65 @@ export async function scoreSpam(
               is_spam: { type: 'boolean', description: '스팸/광고면 true' },
               score: { type: 'number', description: '스팸 확신도 0~1' },
               reason: { type: 'string', description: '판단 근거 한 문장 (한국어)' },
+              caution: { type: 'boolean', description: '만남·연락처·신상 질문·정체 의심이면 true' },
+              caution_reason: { type: 'string', description: 'caution 이면 무엇을 요구하는지 짧게 (한국어), 아니면 빈 문자열' },
             },
-            required: ['is_spam', 'score', 'reason'],
+            required: ['is_spam', 'score', 'reason', 'caution', 'caution_reason'],
           },
           SpamVerdict,
           { toolName: 'judge_spam', tier: 'fast', think: false, maxTokens: 512 },
         ),
       2,
     )
-    return res
+    const judged = res.caution ? (res.caution_reason?.trim() || '만남·연락처·신상 질문') : null
+    return { is_spam: res.is_spam, score: res.score, reason: res.reason, caution: caution ?? judged }
   } catch (e) {
     logWarn('replies', '스팸 판정 실패 — 자동 응답을 보류합니다', { error: e })
-    return { is_spam: false, score: null, reason: '판정에 실패해 보류했습니다.' }
+    return { is_spam: false, score: null, reason: '판정에 실패해 보류했습니다.', caution }
   }
+}
+
+/**
+ * 판정 결과를 저장한다. 쓰기 트랜잭션 안에서 부른다. 판정하는 동안 본문이 바뀌었거나 이미 판정됐으면
+ * 건드리지 않는다. 주의 댓글은 대응하지 않는다 — 무시로 두고 사유를 남긴다 (화면에서 '주의 해제' 로 되돌린다).
+ */
+function recordSpamVerdict(row: { id: number; text: string; threads_reply_id: string }, verdict: SpamResult): boolean {
+  const changed = getDb().prepare(
+    `UPDATE incoming_replies SET is_spam=?, spam_score=?, spam_reason=?,
+       caution_reason=CASE WHEN caution_cleared_at IS NULL THEN @caution END,
+       status=CASE WHEN @caution IS NOT NULL AND caution_cleared_at IS NULL THEN 'ignored' ELSE status END
+     WHERE id=? AND status='new' AND spam_score IS NULL AND text=?`,
+  ).run({ caution: verdict.caution }, verdict.is_spam ? 1 : 0, verdict.score, verdict.reason, row.id, row.text)
+  if (changed.changes && verdict.is_spam) cancelReplyDrafts(row.threads_reply_id, '스팸 댓글의 예약 답글을 취소했습니다.')
+  else if (changed.changes && verdict.caution) cancelReplyDrafts(row.threads_reply_id, '주의 댓글(만남·연락처·신상 질문·정체 의심)의 예약 답글을 취소했습니다.')
+  return changed.changes > 0
+}
+
+/**
+ * 아직 응답하지 않은 댓글에 주의 규칙을 다시 적용한다. 규칙은 판정할 때 한 번만 보므로, 규칙을 늘리면
+ * 이미 판정한 댓글은 빠져나간다. 모델 호출 없이 정규식만 돌리므로 수집할 때마다 돌린다.
+ * @returns 새로 주의로 표시한 댓글 수
+ */
+export function applyCautionRules(): number {
+  const db = getDb()
+  const rows = db.prepare(`SELECT id, text, threads_reply_id FROM incoming_replies
+    WHERE status IN ('new','drafted') AND caution_reason IS NULL AND caution_cleared_at IS NULL
+      AND is_reply_owned_by_me=0 AND gone_at IS NULL AND trim(COALESCE(text,''))<>''`)
+    .all() as { id: number; text: string; threads_reply_id: string }[]
+  const mark = db.prepare(`UPDATE incoming_replies SET caution_reason=?, liked_at=NULL, status='ignored'
+    WHERE id=? AND caution_reason IS NULL AND caution_cleared_at IS NULL AND status IN ('new','drafted') AND text=?`)
+  let marked = 0
+  for (const row of rows) {
+    const reason = cautionRule(row.text)
+    if (!reason) continue
+    db.transaction(() => {
+      if (!mark.run(reason, row.id, row.text).changes) return
+      cancelReplyDrafts(row.threads_reply_id, `주의 댓글(${reason})의 예약 답글을 취소했습니다.`)
+      marked++
+    }).immediate()
+  }
+  if (marked) logInfo('replies', `주의 규칙으로 댓글 ${marked}개를 표시했습니다`)
+  return marked
 }
 
 /* ── 수집 ─────────────────────────────────────────────────── */
@@ -233,6 +318,8 @@ export type FetchResult = {
   completedRoots: number
   /** Eligible at admission, but not completed by this invocation (including blocked/deferred). */
   remainingRoots: number
+  /** 끝까지 읽었는데 보이지 않아 지워진 것으로 표시한 댓글 수 */
+  gone: number
 }
 
 const ELIGIBLE_ROOT_SQL = `p.status='published' AND p.type='post' AND p.publication_uncertain=0
@@ -310,7 +397,7 @@ export function fetchNewReplies(): Promise<FetchResult> {
 
 async function collectReplies(): Promise<FetchResult> {
   const started = Date.now()
-  const result: FetchResult = { postsChecked: 0, added: 0, duplicates: 0, spam: 0, errors: [], pagesFetched: 0, completedRoots: 0, remainingRoots: 0 }
+  const result: FetchResult = { postsChecked: 0, added: 0, duplicates: 0, spam: 0, errors: [], pagesFetched: 0, completedRoots: 0, remainingRoots: 0, gone: 0 }
   const db = getDb()
   const credential: ConversationCredential = captureReplyCredential()
   const fingerprint = replyCredentialFingerprint(credential)
@@ -338,6 +425,8 @@ async function collectReplies(): Promise<FetchResult> {
              @permalink, @timestamp, @hide_status, @is_reply_owned_by_me, ${SQL_NOW})
      ON CONFLICT(threads_reply_id) DO NOTHING`,
   )
+  // 이번 회차에 보였다 — 지워진 것으로 표시했던 댓글이 다시 보이면 되살린다
+  const markSeen = db.prepare('UPDATE incoming_replies SET seen_scan=?, gone_at=NULL WHERE threads_reply_id=?')
   // 숨김 상태는 threads.com 에서 사람이 직접 바꿀 수 있으므로 매번 최신값으로 덮는다
   const refresh = db.prepare(`UPDATE incoming_replies SET hide_status=@hide,
     hidden_at=CASE WHEN @hidden THEN hidden_at ELSE NULL END,
@@ -372,9 +461,10 @@ async function collectReplies(): Promise<FetchResult> {
         if (previous?.status === 'blocked' && !changedScope) return undefined
         const restart = !previous || changedScope || previous.status === 'complete'
         if (previous && !changedScope) checkpointCursors(previous)
-        db.prepare(`INSERT INTO reply_sync_state(post_id,media_id,credential_fingerprint,last_checked_at,revision)
-          VALUES (?,?,?,${SQL_NOW},1)
+        db.prepare(`INSERT INTO reply_sync_state(post_id,media_id,credential_fingerprint,last_checked_at,revision,scan_id)
+          VALUES (?,?,?,${SQL_NOW},1,1)
           ON CONFLICT(post_id) DO UPDATE SET media_id=excluded.media_id,credential_fingerprint=excluded.credential_fingerprint,
+            scan_id=CASE WHEN @restart THEN scan_id+1 ELSE scan_id END,
             next_cursor=CASE WHEN @restart THEN NULL ELSE next_cursor END,
             seen_cursors=CASE WHEN @restart THEN '[]' ELSE seen_cursors END,
             pages_read=CASE WHEN @restart THEN 0 ELSE pages_read END,
@@ -406,6 +496,7 @@ async function collectReplies(): Promise<FetchResult> {
           assertScope()
           let added = 0
           let duplicates = 0
+          let gone = 0
           for (const r of replies) {
             const res = insert.run({
               threads_reply_id: r.id,
@@ -441,6 +532,17 @@ async function collectReplies(): Promise<FetchResult> {
             } else if (!r.is_reply_owned_by_me) {
               added++
             }
+            markSeen.run(state!.scan_id, r.id)
+          }
+          // 처음부터 끝까지 읽었는데 안 보인 댓글은 Threads 에서 지워졌다. 회차 기록 전에 시작한 수집(0)은 판단하지 않는다.
+          if (nextCursor === null && state!.scan_id > 0) {
+            const missing = db.prepare(`SELECT threads_reply_id FROM incoming_replies WHERE root_post_id=? AND gone_at IS NULL
+              AND is_reply_owned_by_me=0 AND (seen_scan IS NULL OR seen_scan<>?)`).all(post.id, state!.scan_id) as { threads_reply_id: string }[]
+            for (const m of missing) {
+              db.prepare(`UPDATE incoming_replies SET gone_at=${SQL_NOW} WHERE threads_reply_id=?`).run(m.threads_reply_id)
+              cancelReplyDrafts(m.threads_reply_id, 'Threads에서 지워진 댓글의 예약 답글을 취소했습니다.')
+            }
+            gone = missing.length
           }
           reconcileOwnedAnswers(post.id)
           assertScope()
@@ -449,8 +551,9 @@ async function collectReplies(): Promise<FetchResult> {
             last_completed_at=CASE WHEN ? THEN ${SQL_NOW} ELSE last_completed_at END WHERE post_id=? AND revision=?`)
             .run(nextCursor, JSON.stringify(nextSeen), nextCursor === null ? 'complete' : 'pending', nextCursor === null ? 1 : 0, post.id, state!.revision)
           if (updated.changes !== 1) throw new Error('다른 작업에서 수집 위치가 변경돼 페이지를 저장하지 않았습니다.')
-          return { added, duplicates, state: getReplySync(post.id)! }
+          return { added, duplicates, gone, state: getReplySync(post.id)! }
         }).immediate()
+        result.gone += committed.gone
         result.added += committed.added
         result.duplicates += committed.duplicates
         result.pagesFetched++
@@ -476,6 +579,8 @@ async function collectReplies(): Promise<FetchResult> {
     }
   }
 
+  applyCautionRules()
+
   // Legacy persisted observations can still be reconciled when there are no fetch candidates.
   if (posts.length === 0) {
     db.transaction(() => reconcileOwnedAnswers(null)).immediate()
@@ -484,16 +589,13 @@ async function collectReplies(): Promise<FetchResult> {
 
   // Retry a small unclassified backlog too, rather than treating failed classification as safe.
   const fresh = db.prepare(`SELECT id,text,threads_reply_id,root_post_id FROM incoming_replies i WHERE status='new'
-    AND is_reply_owned_by_me=0 AND is_spam=0 AND spam_score IS NULL AND hidden_at IS NULL
+    AND is_reply_owned_by_me=0 AND is_spam=0 AND spam_score IS NULL AND hidden_at IS NULL AND gone_at IS NULL
     AND ${RECENT_REPLY_SQL}
     AND (hide_status IS NULL OR hide_status IN ('NOT_HUSHED','UNHUSHED')) AND trim(COALESCE(text,''))<>''
     AND EXISTS (SELECT 1 FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id WHERE p.id=i.root_post_id
       AND p.type='post' AND p.status='published' AND p.publication_uncertain=0 AND p.threads_media_id IS NOT NULL
       AND (s.post_id IS NULL OR (s.status='complete' AND s.media_id=p.threads_media_id AND s.credential_fingerprint=?)))
     ORDER BY id LIMIT 5`).all(fingerprint) as { id: number; text: string; threads_reply_id: string; root_post_id: number }[]
-  const update = db.prepare(
-    "UPDATE incoming_replies SET is_spam=?, spam_score=?, spam_reason=? WHERE id=? AND status='new' AND spam_score IS NULL AND text=?",
-  )
   for (const row of fresh) {
     if (apiPause('replies')) break
     const root = posts.find(post => post.id === row.root_post_id) ?? getPost(row.root_post_id)
@@ -504,9 +606,7 @@ async function collectReplies(): Promise<FetchResult> {
     const verdict = await scoreSpam(row.text)
     const changed = db.transaction(() => {
       if (!current()) return false
-      const changed = update.run(verdict.is_spam ? 1 : 0, verdict.score, verdict.reason, row.id, row.text)
-      if (changed.changes && verdict.is_spam) cancelReplyDrafts(row.threads_reply_id, '스팸 댓글의 예약 답글을 취소했습니다.')
-      return changed.changes > 0
+      return recordSpamVerdict(row, verdict)
     }).immediate()
     if (changed && verdict.is_spam) result.spam++
   }
@@ -514,8 +614,8 @@ async function collectReplies(): Promise<FetchResult> {
   result.completedRoots = [...completed].filter(([post, revision]) => replyScopeCurrent(post, credential) && getReplySync(post.id)?.revision === revision).length
   result.remainingRoots = eligible - result.completedRoots
 
-  if (result.added || result.errors.length) {
-    logInfo('replies', `답글 수집: 신규 ${result.added}개 (스팸 의심 ${result.spam}개)`, {
+  if (result.added || result.gone || result.errors.length) {
+    logInfo('replies', `답글 수집: 신규 ${result.added}개 (스팸 의심 ${result.spam}개)${result.gone ? `, 지워진 댓글 ${result.gone}개` : ''}`, {
       posts: result.postsChecked,
       duplicates: result.duplicates,
       errors: result.errors.length ? result.errors.slice(0, 3) : undefined,
@@ -583,6 +683,9 @@ export function saveManualReply(replyId: number, text: string, expected: {
     const reply = getReply(replyId)
     if (!reply || reply.is_reply_owned_by_me || reply.status === 'responded') return { ok: false, error: '이 댓글에는 답글을 쓸 수 없습니다.' }
     if ((reply.text ?? '') !== expected.text || reply.replied_post_id !== expected.draftId) return { ok: false, error: '댓글이나 연결된 초안이 변경됐습니다. 최신 내용을 다시 확인하세요.' }
+    if (reply.caution_reason) return { ok: false, error: `주의 댓글(${reply.caution_reason})입니다. 답글을 달려면 먼저 주의를 해제하세요.` }
+    if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다. 하트만 눌러 주세요.' }
+    if (!reply.text?.trim()) return { ok: false, error: '본문 없는 댓글(봇 의심)에는 답글을 달지 않습니다.' }
     const blocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
     if (blocked) return { ok: false, error: blocked }
     const root = reply.root_post_id ? getPost(reply.root_post_id) : undefined
@@ -625,12 +728,18 @@ export async function draftReplyFor(
   const reply = getReply(replyId)
   if (!reply) return { ok: false, error: '답글을 찾을 수 없습니다.' }
   if (reply.is_reply_owned_by_me) return { ok: false, error: '내가 쓴 답글에는 답하지 않습니다.' }
+  if (reply.gone_at) return { ok: false, error: 'Threads에서 지워진 댓글입니다.' }
   if (reply.status === 'responded') return { ok: false, error: '이미 답변한 답글입니다.' }
+  if (reply.caution_reason) return { ok: false, error: `주의 댓글(${reply.caution_reason})에는 답글을 달지 않습니다.` }
   if (
     reply.status === 'ignored' || reply.is_spam || reply.hidden_at ||
     (reply.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(reply.hide_status))
   ) return { ok: false, error: '무시, 스팸 또는 숨김 처리된 답글에는 초안을 만들 수 없습니다.' }
+  if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다. 하트만 눌러 주세요.' }
   if (!reply.text?.trim()) return { ok: false, error: '본문이 없어 답할 내용이 없습니다.' }
+  // 판정 뒤에 늘어난 규칙도 막는다 — 수집 때 applyCautionRules 가 표시하기 전이라도. 사람이 해제했으면 따른다.
+  const ruled = reply.caution_cleared_at ? null : cautionRule(reply.text)
+  if (ruled) return { ok: false, error: `주의 댓글(${ruled})에는 답글을 달지 않습니다.` }
   const contextBlocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
   if (contextBlocked) return { ok: false, error: contextBlocked }
   if (!opts.forceStatus && reply.spam_score === null) return { ok: false, error: '스팸 여부가 미확인인 댓글은 자동 응답하지 않습니다.' }
@@ -675,7 +784,7 @@ export async function draftReplyFor(
     const fields = [
       'status', 'replied_post_id', 'is_spam', 'hidden_at', 'hide_status',
       'is_reply_owned_by_me', 'text', 'threads_reply_id', 'root_post_id',
-      'parent_reply_id', 'author_username', 'spam_score',
+      'parent_reply_id', 'author_username', 'spam_score', 'caution_reason',
     ] as const
     if (
       !current || fields.some((key) => current[key] !== reply[key]) ||
@@ -727,8 +836,33 @@ export async function draftReplyFor(
   return { ok: true, postId: created.id, text: gen.text, mocked: gen.mocked, ...(gen.reviewReason ? { reviewReason: gen.reviewReason } : {}) }
 }
 
+export type RequestedDraftResult = DraftReplyResult & { flagged?: 'spam' | 'caution' }
+
 /**
- * 답할 가치가 있는 답글에 초안을 자동으로 만든다 (잡에서 호출).
+ * 사람이 '답글 초안 모두 만들기' 로 요청한 댓글 하나의 초안을 만든다.
+ *
+ * 수집 때 판정은 한 번에 몇 개씩만 하므로 판정 전인 댓글이 남아 있다. 판정 없이 초안을 만들면 모델만 알아보는
+ * 돌려 말한 만남·연락처 요청에 답글을 달 수 있어, 먼저 판정하고 스팸·주의면 초안을 만들지 않는다.
+ * 판정에 실패하면(확신도 없음) 초안도 만들지 않는다 — 카드의 '답글 초안' 으로 사람이 직접 요청할 수 있다.
+ */
+export async function draftRequestedReply(replyId: number): Promise<RequestedDraftResult> {
+  const reply = getReply(replyId)
+  if (!reply) return { ok: false, error: '답글을 찾을 수 없습니다.' }
+  if (reply.spam_score === null && reply.status === 'new' && !reply.is_spam && reply.text?.trim()) {
+    const verdict = await scoreSpam(reply.text)
+    getDb().transaction(() => recordSpamVerdict({ id: reply.id, text: reply.text!, threads_reply_id: reply.threads_reply_id }, verdict)).immediate()
+    if (verdict.caution && !reply.caution_cleared_at) return { ok: false, flagged: 'caution', error: `주의 댓글(${verdict.caution})로 판정해 답글을 달지 않습니다.` }
+    if (verdict.is_spam) return { ok: false, flagged: 'spam', error: `스팸으로 판정해 답글을 달지 않습니다: ${verdict.reason}` }
+    if (verdict.score === null) return { ok: false, error: `스팸 여부를 판정하지 못해 초안을 만들지 않았습니다: ${verdict.reason}` }
+  }
+  return draftReplyFor(replyId, { forceStatus: 'pending' })
+}
+
+/**
+ * 답할 가치가 있는 답글에 초안을 한꺼번에 만든다.
+ *
+ * 지금은 앱에서 부르지 않는다 — 수집할 때 초안을 만들지 않고, 사람이 버튼으로 요청한 댓글만
+ * `draftRequestedReply` 로 만든다. 자동 경로의 안전 검사를 테스트가 이 함수로 확인한다.
  *
  * 스팸은 건너뛴다. **한 주기에 만드는 개수를 제한한다** — 답글 20개가 한꺼번에 들어오면
  * 승인 큐가 초안으로 뒤덮여 사람이 검토를 포기하게 된다.
@@ -746,6 +880,8 @@ export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]
           AND text IS NOT NULL AND trim(text) <> ''
           AND root_post_id IS NOT NULL
           AND hidden_at IS NULL
+          AND caution_reason IS NULL
+          AND gone_at IS NULL
            AND (hide_status IS NULL OR hide_status IN ('NOT_HUSHED','UNHUSHED'))
            AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id=i.replied_post_id AND p.status<>'rejected')
         ORDER BY COALESCE(timestamp, fetched_at)`,
@@ -756,6 +892,8 @@ export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]
   for (const t of targets) {
     if (out.length >= limit) break
     if (conversationBlockReason(t.threads_reply_id) || replySyncBlockReason(t.root_post_id)) continue
+    // 대댓글은 하트만 — 한도를 쓰지 않고 건너뛴다
+    if (replyLevel(t) !== 'comment') continue
     const r = await draftReplyFor(t.id)
     out.push(r)
     if (!r.ok && !r.skipped) logWarn('replies', `답글 초안 실패 (답글 ${t.id}): ${r.error}`)
@@ -840,8 +978,8 @@ export function resetReply(replyId: number): { ok: boolean; message: string } {
 /**
  * 스팸 표시를 사람이 뒤집는다.
  *
- * 필요한 이유: 판정이 틀렸을 때 되돌릴 방법이 없으면 그 답글은 초안 자동 생성 대상에서
- * 영구히 빠진다 (`draftPendingReplies` 가 `is_spam=0` 만 본다).
+ * 필요한 이유: 판정이 틀렸을 때 되돌릴 방법이 없으면 그 답글은 초안 대상에서
+ * 영구히 빠진다 (초안 대상은 `is_spam=0` 만 본다).
  */
 export function markSpam(replyId: number, isSpam: boolean): { ok: boolean; message: string } {
   return getDb().transaction(() => {

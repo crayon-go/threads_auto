@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, db, media } from './setup'
-import { restoreAsset, trashAsset, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
-import { restoreAssetAction } from '../src/app/media/actions'
+import { purgeArchivedAssets, restoreAsset, trashAsset, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
+import { purgeArchivedAction, restoreAssetAction } from '../src/app/media/actions'
 
 const mock = vi.hoisted(() => ({
   files: new Map<string, Buffer>(), forbidden: [] as string[],
-  stat: vi.fn(), realpath: vi.fn(), digest: vi.fn(), image: vi.fn(),
+  stat: vi.fn(), realpath: vi.fn(), lstat: vi.fn(), unlink: vi.fn(), digest: vi.fn(), image: vi.fn(),
   recover: vi.fn(), actionRestore: vi.fn(),
 }))
 vi.mock('@/lib/services/media-manager', async () => ({
@@ -20,6 +20,7 @@ vi.mock('@/lib/services/media-screener', () => ({ USABLE_SCREEN_SQL: "screen_sta
 vi.mock('@/lib/services/media-integrity', () => ({ captureAssetSnapshot: vi.fn() }))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: mock.digest }))
 vi.mock('@/lib/media/spec', () => import('../src/lib/media/spec'))
+vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
 vi.mock('@/lib/media/paths', () => ({
   INBOX_DIR: '/synthetic/media/inbox', INBOX_PERSON_DIR: '/synthetic/media/inbox_person',
   UPLOAD_DIR: '/synthetic/media/uploads', relativeToProject: (p: string) => p,
@@ -32,7 +33,7 @@ vi.mock('@/lib/media/image-prep', async () => ({
 }))
 vi.mock('sharp', () => ({ default: () => { mock.forbidden.push('sharp'); throw new Error('Unexpected decode') } }))
 vi.mock('node:fs/promises', () => ({
-  default: new Proxy({ stat: mock.stat, realpath: mock.realpath }, {
+  default: new Proxy({ stat: mock.stat, realpath: mock.realpath, lstat: mock.lstat, unlink: mock.unlink }, {
     get(target, key) {
       if (key in target) return target[key as keyof typeof target]
       return () => { mock.forbidden.push(String(key)); throw new Error(`Unexpected fs.${String(key)}`) }
@@ -106,6 +107,14 @@ beforeEach(() => {
     if (!mock.files.has(p)) throw new Error('ENOENT')
     return p
   })
+  mock.lstat.mockReset().mockImplementation(async (p: string) => {
+    if (!mock.files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return { isFile: () => true, isSymbolicLink: () => false }
+  })
+  mock.unlink.mockReset().mockImplementation(async (p: string) => {
+    if (!p.startsWith('/synthetic/media/')) { mock.forbidden.push(`unlink:${p}`); throw new Error('Unsafe unlink') }
+    if (!mock.files.delete(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  })
   mock.stat.mockReset().mockImplementation(async (p: string) => {
     const bytes = mock.files.get(p)
     if (!bytes) throw new Error('ENOENT')
@@ -145,6 +154,14 @@ describe('archived asset restore', () => {
     expect(mock.digest.mock.calls.map(([p]) => p)).toEqual([before.path, '/synthetic/media/generated/variant.png', before.path])
     expect(mock.files).toEqual(files)
     expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(registry)
+  })
+
+  it('returns a deleted set-aside photo to the set-aside list, not to the posting pool', async () => {
+    const id = archived()
+    db.prepare("UPDATE media_assets SET set_aside_at='2026-09-28T00:00:00Z' WHERE id=?").run(id)
+    expect(await restoreAsset(id)).toEqual({ ok: true, message: '보관한 사진에 복원했습니다. 글에는 쓰이지 않습니다.' })
+    expect(asset(id)).toMatchObject({ deleted_at: null, set_aside_at: '2026-09-28T00:00:00Z', status: 'inbox' })
+    expect(listUsableAssets()).toEqual([])
   })
 
   it('is a no-op for a visible asset and fails for an unknown ID without file IO', async () => {
@@ -412,5 +429,94 @@ describe('restore action boundary', () => {
     expect(await restoreAssetAction(17)).toEqual(result)
     expect(mock.actionRestore).toHaveBeenCalledExactlyOnceWith(17)
     expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/media'], ['/queue'], ['/posts'], ['/']])
+  })
+})
+
+describe('archive purge', () => {
+  function refined(id: number) {
+    const base = variant(id)
+    const p = '/synthetic/media/generated/refined.png'
+    const bytes = Buffer.from('refined variant')
+    mock.files.set(p, bytes)
+    const child = Number(db.prepare(`INSERT INTO media_variants(asset_id,source_sha256,sha256,path,parent_variant_id,guide)
+      VALUES (?,?,?,?,?, 'synthetic guide')`).run(id, asset(id).source_sha256, digest(bytes), p, base).lastInsertRowid)
+    db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(child, id)
+  }
+  function visible() {
+    const p = '/synthetic/media/inbox/visible.png'
+    mock.files.set(p, Buffer.from('visible'))
+    return Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,status,source_sha256)
+      VALUES ('visible.png',?,'image','inbox','visible-hash')`).run(p).lastInsertRowid)
+  }
+
+  it('deletes an unreferenced archived asset, its variant chain and files, and unlinks its studio receipt', async () => {
+    const id = archived()
+    refined(id)
+    const keep = visible()
+    const job = Number(db.prepare(`INSERT INTO studio_jobs(status,source_path,source_name,prompt,model,out_dir)
+      VALUES ('done','/synthetic/media/studio/_source/s.png','s.png','p','m','/synthetic/media/studio/out')`).run().lastInsertRowid)
+    db.prepare(`INSERT INTO studio_images(job_id,path,sent_asset_id) VALUES (?, '/synthetic/media/studio/out/1.png', ?)`).run(job, id)
+    expect(await purgeArchivedAssets()).toEqual({ ok: true, message: '1개를 완전히 삭제했습니다.', purged: 1, kept: 0, failed: 0 })
+    expect(asset(id)).toBeUndefined()
+    expect(db.prepare('SELECT COUNT(*) AS n FROM media_variants').get()).toEqual({ n: 0 })
+    expect(db.prepare('SELECT sent_asset_id FROM studio_images').get()).toEqual({ sent_asset_id: null })
+    expect([...mock.files.keys()]).toEqual(['/synthetic/media/inbox/visible.png'])
+    expect(asset(keep).deleted_at).toBeNull()
+    expect(await purgeArchivedAssets()).toMatchObject({ ok: true, message: '삭제함이 이미 비어 있습니다.', purged: 0 })
+  })
+
+  it.each(['published', 'legacy-path', 'variant-path', 'owner'])('keeps rows and files referenced by %s post history', async (reference) => {
+    const id = archived()
+    variant(id)
+    const owner = addPost('published')
+    if (reference === 'owner') db.prepare("UPDATE media_assets SET status='used',used_by_post_id=? WHERE id=?").run(owner, id)
+    else link(owner, id, reference === 'legacy-path')
+    if (reference === 'variant-path') db.prepare('UPDATE post_media SET asset_id=NULL, variant_id=NULL, local_path=?').run('/synthetic/elsewhere.png')
+    const before = asset(id)
+    const files = new Map(mock.files)
+    expect(await purgeArchivedAssets()).toEqual({
+      ok: true, message: '0개를 완전히 삭제했습니다. 1개는 글에 쓰였거나 처리 중이라 남겼습니다.', purged: 0, kept: 1, failed: 0,
+    })
+    expect(asset(id)).toEqual(before)
+    expect(mock.files).toEqual(files)
+    expect(mock.unlink).not.toHaveBeenCalled()
+  })
+
+  it('skips an asset held by another lease without touching files', async () => {
+    const id = archived()
+    db.prepare("UPDATE media_assets SET variation_token='restore:other', variation_started_at='2026-01-15T00:00:00Z' WHERE id=?").run(id)
+    expect(await purgeArchivedAssets()).toMatchObject({ purged: 0, kept: 1 })
+    expect(asset(id).variation_token).toBe('restore:other')
+    expect(mock.unlink).not.toHaveBeenCalled()
+  })
+
+  it('keeps the row and releases its lease when a file cannot be removed, then finishes on retry', async () => {
+    const id = archived()
+    variant(id)
+    mock.unlink.mockImplementationOnce(async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) })
+    expect(await purgeArchivedAssets()).toMatchObject({ ok: false, purged: 0, failed: 1 })
+    expect(asset(id)).toMatchObject({ variation_token: null, deleted_at: expect.any(String) })
+    expect(mock.files.has('/synthetic/media/uploads/source.png')).toBe(true)
+    expect(await purgeArchivedAssets()).toMatchObject({ ok: true, purged: 1 })
+    expect(asset(id)).toBeUndefined()
+    expect(mock.files.size).toBe(0)
+  })
+
+  it('treats already-missing files as removed and never unlinks outside media', async () => {
+    const gone = archived()
+    mock.files.clear()
+    const outside = Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,status,deleted_at)
+      VALUES ('x.png','/synthetic/other/x.png','image','inbox','2026-01-14T10:00:00Z')`).run().lastInsertRowid)
+    expect(await purgeArchivedAssets()).toMatchObject({ ok: false, purged: 1, failed: 1 })
+    expect(asset(gone)).toBeUndefined()
+    expect(asset(outside)).toMatchObject({ variation_token: null })
+    expect(mock.unlink).not.toHaveBeenCalledWith('/synthetic/other/x.png')
+  })
+
+  it('refreshes media and studio views from the action', async () => {
+    archived()
+    vi.mocked(revalidatePath).mockClear()
+    expect(await purgeArchivedAction()).toEqual({ ok: true, message: '1개를 완전히 삭제했습니다.' })
+    expect(vi.mocked(revalidatePath).mock.calls.map(([route]) => route)).toEqual(['/media', '/studio'])
   })
 })

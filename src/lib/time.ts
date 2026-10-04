@@ -16,7 +16,7 @@ export const TZ = 'Asia/Seoul'
 export const SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
 /** Numeric SQL time for trusted timestamp columns; normalize compact offsets and surrounding space. */
-export function sqlTime(column: 'scheduled_at' | 'published_at' | 'publish_checked_at' | 'created_at' | 'updated_at'): string {
+export function sqlTime(column: 'scheduled_at' | 'published_at' | 'publish_checked_at' | 'created_at' | 'updated_at' | 'timestamp'): string {
   const value = `trim(${column})`
   return `julianday(CASE WHEN substr(${value},-5,1) IN ('+','-')
     AND substr(${value},-4) GLOB '[0-9][0-9][0-9][0-9]'

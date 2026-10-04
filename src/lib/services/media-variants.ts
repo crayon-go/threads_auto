@@ -6,6 +6,7 @@ import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
 import { GENERATED_DIR, isInsideMedia } from '@/lib/media/paths'
+import { refinePrompt } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
 import type { MediaAssetRow } from '@/lib/services/media-manager'
@@ -30,7 +31,12 @@ export type MediaVariantRow = {
   sha256: string
   path: string
   created_at: string
+  parent_variant_id: number | null
+  guide: string | null
 }
+
+/** 등록된 변형본 하나를 기준으로 사람이 적은 수정 요청만 반영한다. */
+export type VariationRefine = { baseVariantId: number; guide: string }
 
 export type VariationOutcome =
   | { status: 'created'; path: string }
@@ -114,8 +120,9 @@ async function verifiedVariationPath(assetPath: string, checkOperation?: () => v
 
 export async function ensureVariation(
   asset: MediaAssetRow,
-  opts: { force?: boolean; signal?: AbortSignal } = {},
+  opts: { force?: boolean; signal?: AbortSignal; refine?: VariationRefine } = {},
 ): Promise<VariationOutcome> {
+  const refine = opts.refine
   if (opts.signal?.aborted) return { status: 'cancelled' }
   const db = getDb()
   const token = randomUUID()
@@ -166,7 +173,7 @@ export async function ensureVariation(
       if (snapshot.source_sha256 !== null && snapshot.source_sha256 !== sourceHash) {
         return { status: 'skipped', reason: '원본 파일이 변경됐습니다. 사진을 다시 검사한 뒤 변형해 주세요.' }
       }
-      if (!opts.force) {
+      if (!opts.force && !refine) {
         const cached = await verifiedVariationPath(snapshot.path, assertCurrent)
         assertCurrent()
         if (cached) return { status: 'cached', path: cached }
@@ -174,15 +181,36 @@ export async function ensureVariation(
           return { status: 'skipped', reason: `변형이 ${snapshot.variation_attempts}회 실패했습니다. 파일과 설정을 확인한 뒤 다시 시도해 주세요.` }
         }
       }
+      let inputPath = snapshot.path
+      let inputHash = sourceHash
+      if (refine) {
+        // 대기하는 동안 다른 결과를 골랐다면 사람이 본 사진과 다른 사진을 고치게 된다.
+        if (snapshot.active_variant_id !== refine.baseVariantId) {
+          return { status: 'skipped', reason: '기다리는 동안 선택된 변형본이 바뀌어 추가 변형을 건너뛰었습니다.' }
+        }
+        const base = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?')
+          .get(refine.baseVariantId, snapshot.id) as MediaVariantRow | undefined
+        if (!base || base.source_sha256 !== sourceHash) {
+          return { status: 'skipped', reason: '기준 변형본을 확인할 수 없습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.' }
+        }
+        await checkFile(base.path, assertCurrent, GENERATED_DIR)
+        assertCurrent()
+        if (await fileDigest(base.path) !== base.sha256) {
+          return { status: 'skipped', reason: '기준 변형본 파일이 변경됐습니다. 다른 결과를 선택해 주세요.' }
+        }
+        assertCurrent()
+        inputPath = base.path
+        inputHash = base.sha256
+      }
       await fs.mkdir(GENERATED_DIR, { recursive: true })
       assertCurrent()
       staging = await fs.mkdtemp(path.join(GENERATED_DIR, `.variant-${snapshot.id}-`))
       assertCurrent()
       // Snapshot the input too: the editor never reads a mutable original after preparation.
-      const input = path.join(staging, `source${path.extname(snapshot.path)}`)
-      await fs.copyFile(snapshot.path, input)
+      const input = path.join(staging, `source${path.extname(inputPath)}`)
+      await fs.copyFile(inputPath, input)
       assertCurrent()
-      if (await fileDigest(input) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
+      if (await fileDigest(input) !== inputHash) throw new DOMException('입력 파일이 변경됐습니다.', 'AbortError')
       assertCurrent()
       const prepped = await prepareForImageEdit(input, staging)
       assertCurrent()
@@ -191,7 +219,8 @@ export async function ensureVariation(
       // Preparation can be slow. Recheck the original immediately before the paid request.
       if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
       assertCurrent()
-      const edited = await editImage({ imagePath: prepped.path, prompt: settings.image_variation_prompt,
+      const edited = await editImage({ imagePath: prepped.path,
+        prompt: refine ? refinePrompt(refine.guide) : settings.image_variation_prompt,
         outDir: staging, outBasename: 'result', signal,
         onWorkSettled: (work) => { azureWork = work.catch(() => {}) },
       })
@@ -214,8 +243,9 @@ export async function ensureVariation(
       assertCurrent()
       db.transaction(() => {
         assertCurrent()
-        const variant = db.prepare(`INSERT INTO media_variants (asset_id, source_sha256, sha256, path, created_at)
-          VALUES (?, ?, ?, ?, ?)`).run(snapshot.id, sourceHash, hash, finalPath, nowIso())
+        const variant = db.prepare(`INSERT INTO media_variants (asset_id, source_sha256, sha256, path, created_at,
+          parent_variant_id, guide) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(snapshot.id, sourceHash, hash, finalPath, nowIso(), refine?.baseVariantId ?? null, refine?.guide ?? null)
         const activated = db.prepare(`UPDATE media_assets SET active_variant_id=?, source_sha256=?,
           variation_attempts=0, note=NULL, variation_token=NULL, variation_started_at=NULL
           WHERE id=? AND variation_token=? AND path=? AND status=? AND deleted_at IS NULL
@@ -229,6 +259,16 @@ export async function ensureVariation(
     } catch (error) {
       if (isAbortError(error) || signal.aborted) return { status: 'cancelled' }
       const filtered = error instanceof ContentFilterError
+      if (refine) {
+        // 기존 변형본이 그대로 등록돼 있으므로 자동 재시도 한도와 카드의 실패 표시는 건드리지 않는다.
+        try { assertCurrent() } catch { return { status: 'cancelled' } }
+        return {
+          status: filtered ? 'filtered' : 'failed',
+          reason: filtered
+            ? 'Azure 안전 필터에 막혔습니다. 수정 요청을 바꿔 다시 시도해 주세요.'
+            : '추가 변형에 실패했습니다. 잠시 후 다시 시도해 주세요.',
+        }
+      }
       const reason = filtered
         ? 'Azure 안전 필터에 막혔습니다. 다른 사진을 선택해 주세요.'
         : '사진 변형에 실패했습니다. 파일과 설정을 확인한 뒤 다시 시도해 주세요.'

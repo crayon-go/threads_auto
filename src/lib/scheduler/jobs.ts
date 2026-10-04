@@ -30,7 +30,7 @@ import { countPendingScreen, screenPending } from '@/lib/services/media-screener
 import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { getPost, type PostRow } from '@/lib/services/queue'
-import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
+import { fetchNewReplies } from '@/lib/services/reply-monitor'
 import { refreshTokenNow } from '@/lib/services/token-manager'
 import { getSettings, hasToken, setSetting } from '@/lib/settings'
 import {
@@ -68,13 +68,6 @@ const MAX_GEN_ATTEMPTS = GENERATION_WINDOW.maxAttempts
 const MAX_PUBLISH_PER_CYCLE = 3
 /** 'publishing' 에 이만큼 머물러 있으면 프로세스가 중단된 것으로 본다 */
 const STUCK_PUBLISH_MINUTES = 30
-/**
- * 한 주기에 만들 답글 초안 수.
- * 답글 20개가 한꺼번에 들어와도 승인 큐가 초안으로 뒤덮이지 않게 제한한다 —
- * 사람이 검토를 포기하면 자동 초안은 전부 무용지물이 된다.
- */
-const MAX_REPLY_DRAFTS_PER_CYCLE = 3
-
 /* ── 2. content-generator ─────────────────────────────────── */
 
 /** 채울 수 없게 된 슬롯을 닫는다 (승인 큐에서 사라지고 이력에는 사유가 남는다) */
@@ -277,8 +270,9 @@ export async function scanMedia(): Promise<void> {
  * 새벽에 몰아 처리하면 낮에 게시할 사진은 이미 통과 상태가 되어 있다. 급하면 미디어 화면의
  * '전체 검사' 로 지금 돌릴 수 있다.
  *
- * 한 회차 60장으로 자르는 이유: 잡 하나가 30분 넘게 붙잡고 있으면 겹침 방지 락에 걸려
- * 다음 잡들이 밀린다. 남은 장수는 로그에 남고 다음 날 이어서 처리된다.
+ * 한 회차 200장으로 자르는 이유: 잡 하나가 30분 넘게 붙잡고 있으면 겹침 방지 락에 걸려
+ * 다음 잡들이 밀린다. 실측 22장 73초라 200장은 11분 안팎이다. 남은 장수는 로그에 남고
+ * 다음 날 이어서 처리된다.
  */
 export async function screenMedia(): Promise<void> {
   const settings = getSettings()
@@ -286,7 +280,7 @@ export async function screenMedia(): Promise<void> {
   if (!isClaudeConfigured()) return
   if (countPendingScreen() === 0) return
 
-  await screenPending(60)
+  await screenPending(200)
 }
 
 /* ── 5. variation-maker ───────────────────────────────────── */
@@ -334,7 +328,8 @@ export async function refreshTokenIfNeeded(): Promise<void> {
 /* ── 7. reply-monitor ─────────────────────────────────────── */
 
 /**
- * 받은 답글을 확인하고 답글 초안을 만든다.
+ * 받은 답글을 확인한다. 초안은 만들지 않는다 — 사람이 댓글 관리 화면에서 '모두 만들기'나
+ * 글별 버튼을 눌러야 만든다.
  *
  * **주기를 코드가 직접 판정한다.** cron 표현식은 스케줄러 등록 시점에 고정되는데
  * `reply_check_interval_min` 은 설정 화면에서 언제든 바뀐다. 그래서 잡은 10분마다
@@ -354,17 +349,7 @@ export async function checkReplies(): Promise<void> {
   // API 오류가 반복되는 동안 10분마다 같은 실패를 되풀이하지 않는다.
   setSetting('last_reply_check_at', toIso(new Date()))
 
-  const fetched = await fetchNewReplies()
-  if (apiPause('replies') || fetched.errors.length) return
-
-  // 초안 생성은 Claude 키가 있을 때만. 목업 답글이 자동 모드에서 나가면 안 된다.
-  if (!isClaudeConfigured()) {
-    logWarn('scheduler', 'Claude 키가 없어 미처리 댓글의 답글 생성을 건너뜁니다')
-    return
-  }
-  const drafts = await draftPendingReplies(MAX_REPLY_DRAFTS_PER_CYCLE)
-  const ok = drafts.filter((d) => d.ok).length
-  if (ok > 0) logInfo('scheduler', `답글 초안 ${ok}건을 만들었습니다`)
+  await fetchNewReplies()
 }
 
 /* ── 9. metrics-collector ─────────────────────────────────── */

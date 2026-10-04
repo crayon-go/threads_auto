@@ -1,3 +1,4 @@
+import { redirect } from 'next/navigation'
 import { Inbox } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui'
 import { postMediaViews } from '@/lib/media/post-preview'
@@ -7,6 +8,7 @@ import { formatSeoul } from '@/lib/time'
 import { hasToken, getSettings } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { isClaudeConfigured } from '@/lib/clients/claude'
+import { queueHref, queueKindOf } from '@/lib/status'
 import { QueueCard } from './queue-card'
 import { GeneratePanel } from './generate-panel'
 
@@ -16,9 +18,11 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   const query = await searchParams
   const postId = typeof query.post === 'string' && /^\d+$/.test(query.post) && Number.isSafeInteger(Number(query.post)) && Number(query.post) > 0 ? Number(query.post) : undefined
   const selected = postId ? getPost(postId) : undefined
+  // 답글은 답글 승인 큐에서 본다 — 예전 링크(/queue?post=답글)도 그리로 보낸다
+  if (selected && queueKindOf(selected.type) === 'reply') redirect(queueHref(selected))
   const posts = query.post !== undefined
     ? selected && ['pending', 'draft'].includes(selected.status) ? [selected] : []
-    : listPosts({ status: ['pending', 'draft'], limit: 50 })
+    : listPosts({ status: ['pending', 'draft'], limit: 50, queue: 'post' })
   const media = postMediaViews(posts.map((p) => p.id))
   const settings = getSettings()
   const canPublish = hasToken() || isMockMode()
@@ -32,8 +36,8 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   return (
     <>
       <PageHeader
-        title="승인 큐"
-        description="생성된 글을 확인하고 승인·수정·거절합니다. 승인 전에는 게시되지 않습니다."
+        title="게시물 승인 큐"
+        description="생성된 글과 이어쓰기를 확인하고 승인·수정·거절합니다. 승인 전에는 게시되지 않습니다. 댓글에 다는 답글은 답글 승인 큐에 있습니다."
         action={<LinkButton href="/posts">직접 작성</LinkButton>}
       />
 
@@ -43,7 +47,7 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
             {selected && !['pending', 'draft'].includes(selected.status) ? '이 글은 더 이상 승인 큐에 없습니다. 게시물 기록에서 현재 상태를 확인하세요.' : !selected ? '게시물을 찾을 수 없습니다.' : '선택한 게시물을 확인하고 있습니다.'}
             <div className="mt-2 flex gap-2">
               {selected ? <LinkButton href={`/posts?post=${selected.id}#post-${selected.id}`}>게시물 기록</LinkButton> : null}
-              <LinkButton href="/queue">전체 승인 큐</LinkButton>
+              <LinkButton href="/queue">게시물 승인 큐</LinkButton>
             </div>
           </Alert>
         ) : null}

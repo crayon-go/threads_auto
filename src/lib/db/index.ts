@@ -220,6 +220,34 @@ const migrations: Migration[] = [
   addHostedObjects,
   // 19) 댓글 수집 체크포인트. 기존 댓글의 완료 여부를 추정하지 않는다.
   addReplySync,
+  // 20) 추가 변형의 계보와 수정 요청. 기존 변형본은 원본에서 바로 만든 것(부모 없음)으로 둔다.
+  (db) => {
+    addColumnIfMissing(db, 'media_variants', 'parent_variant_id', 'INTEGER REFERENCES media_variants(id)')
+    addColumnIfMissing(db, 'media_variants', 'guide', 'TEXT')
+  },
+  // 21) 게시에 쓴 사진은 삭제 대상이 아니라 게시물 → 사용한 이미지에서 본다. 삭제함에 있던 것은 꺼낸다.
+  (db) => {
+    db.prepare("UPDATE media_assets SET deleted_at=NULL WHERE deleted_at IS NOT NULL AND status='used'").run()
+  },
+  // 22) 글 밖에서 쓴 사진의 보관. 상태(status)는 그대로 두고 표시만 한다 — 되돌리면 원래 자리로 간다.
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'set_aside_at', 'TEXT')
+  },
+  // 23) 댓글 관리 — 하트를 눌렀다는 사람의 기록, 응답하지 않을 댓글(만남·연락처·신상)의 사유.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'liked_at', 'TEXT')
+    addColumnIfMissing(db, 'incoming_replies', 'caution_reason', 'TEXT')
+  },
+  // 24) 사람이 주의를 해제한 시각 — 주의 규칙이 다시 표시하지 않게 한다.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'caution_cleared_at', 'TEXT')
+  },
+  // 25) Threads 에서 지워진 댓글 — 처음부터 끝까지 읽은 수집에서 안 보이면 표시한다. 다시 보이면 되살린다.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'seen_scan', 'INTEGER')
+    addColumnIfMissing(db, 'incoming_replies', 'gone_at', 'TEXT')
+    addColumnIfMissing(db, 'reply_sync_state', 'scan_id', 'INTEGER NOT NULL DEFAULT 0')
+  },
 ]
 
 function applySchema(db: Database.Database) {

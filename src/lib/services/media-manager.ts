@@ -42,6 +42,7 @@ export type MediaAssetRow = {
   variation_token: string | null
   variation_started_at: string | null
   deleted_at: string | null
+  set_aside_at: string | null
   import_key: string | null
   import_fingerprint: string | null
 }
@@ -54,7 +55,7 @@ export function listAssets(status?: AssetStatus[]): MediaAssetRow[] {
 
 export function listUsableAssets(kind?: MediaKind): MediaAssetRow[] {
   return getDb().prepare(`SELECT * FROM media_assets WHERE deleted_at IS NULL AND variation_token IS NULL
-    AND status='inbox' AND used_by_post_id IS NULL AND ${USABLE_SCREEN_SQL}${kind ? ' AND kind=?' : ''} ORDER BY id`)
+    AND status='inbox' AND used_by_post_id IS NULL AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL}${kind ? ' AND kind=?' : ''} ORDER BY id`)
     .all(...(kind ? [kind] : [])) as MediaAssetRow[]
 }
 
@@ -187,7 +188,7 @@ export async function saveUpload(originalName: string, bytes: Buffer, subject: A
   const fingerprint = opts.importKey ? createHash('sha256')
     .update(JSON.stringify([1, hash, originalName, subject])).digest('hex') : null
   const reuse = (asset: MediaAssetRow) => {
-    if (!asset.import_fingerprint) return { ok: false as const, error: '이전 업로드의 요청 정보를 확인할 수 없습니다. 미디어 목록과 보관함에서 저장 여부를 확인한 뒤 새 업로드를 선택하세요.' }
+    if (!asset.import_fingerprint) return { ok: false as const, error: '이전 업로드의 요청 정보를 확인할 수 없습니다. 미디어 목록과 삭제함에서 저장 여부를 확인한 뒤 새 업로드를 선택하세요.' }
     if (asset.import_fingerprint !== fingerprint) return { ok: false as const, error: '같은 업로드 요청 키에 다른 파일 내용·이름·분류가 전달됐습니다. 원래 선택으로 재시도하세요.' }
     return { ok: true as const, asset, reused: true as const }
   }
@@ -285,16 +286,49 @@ export function setSubject(assetId: number, subject: Exclude<AssetSubject, null>
   })()
 }
 
+/** 글에 배정되지 않은 사진만 뺀다. 배정된 사진을 빼면 그 글의 첨부가 조용히 비기 때문이다. */
+export function setAside(assetId: number, variationQueued: boolean): { ok: boolean; message: string } {
+  const db = getDb()
+  return db.transaction(() => {
+    const blocked = assetLifecycleError(assetId)
+    if (blocked) return { ok: false, message: blocked }
+    if (variationQueued) return { ok: false, message: '변형이 대기 중입니다. 끝나거나 취소한 뒤 다시 누르세요.' }
+    const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow
+    if (asset.set_aside_at) return { ok: true, message: '이미 보관한 사진입니다.' }
+    if (asset.status !== 'inbox' || asset.used_by_post_id !== null) {
+      return { ok: false, message: asset.status === 'reserved'
+        ? `게시물 #${asset.used_by_post_id} 에 배정된 사진입니다. 그 글에서 사진을 뺀 뒤 다시 누르세요.`
+        : '미사용 사진만 보관할 수 있습니다.' }
+    }
+    const updated = db.prepare(`UPDATE media_assets SET set_aside_at=${SQL_NOW} WHERE id=? AND deleted_at IS NULL
+      AND variation_token IS NULL AND status='inbox' AND used_by_post_id IS NULL AND set_aside_at IS NULL`).run(assetId)
+    if (!updated.changes) return { ok: false, message: '사진 상태가 변경됐습니다. 목록을 새로고침하세요.' }
+    logInfo('media', `보관: #${assetId} ${asset.filename}. 게시에는 쓰지 않습니다.`)
+    return { ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' }
+  }).immediate()
+}
+
+export function unsetAside(assetId: number): { ok: boolean; message: string } {
+  const db = getDb()
+  const asset = db.prepare('SELECT * FROM media_assets WHERE id=? AND deleted_at IS NULL').get(assetId) as MediaAssetRow | undefined
+  if (!asset) return { ok: false, message: '사진을 찾을 수 없습니다.' }
+  if (!asset.set_aside_at) return { ok: true, message: '이미 라이브러리에 있는 사진입니다.' }
+  db.prepare('UPDATE media_assets SET set_aside_at=NULL WHERE id=? AND set_aside_at=?').run(assetId, asset.set_aside_at)
+  logInfo('media', `보관 해제: #${assetId} ${asset.filename}`)
+  return { ok: true, message: '라이브러리로 되돌렸습니다. 다시 글에 쓰일 수 있습니다.' }
+}
+
 export async function trashAsset(assetId: number): Promise<{ ok: boolean; message: string }> {
   const db = getDb()
   return db.transaction(() => {
     const blocked = assetLifecycleError(assetId)
     if (blocked) return { ok: false, message: blocked }
     const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow
+    if (asset.status === 'used') return { ok: false, message: '게시에 쓴 사진은 게시 기록이라 삭제할 수 없습니다. 게시물 → 사용한 이미지에서 확인하세요.' }
     const affected = relatedAssetPosts(assetId)
     for (const post of affected) {
       // Invalidation is the transactional permission gate; published history is immutable.
-      if (!invalidateMediaPost(post.id, '첨부를 목록에서 보관했습니다. 남은 첨부와 본문을 다시 확인하세요.')) continue
+      if (!invalidateMediaPost(post.id, '첨부 사진을 삭제했습니다. 남은 첨부와 본문을 다시 확인하세요.')) continue
       db.prepare('DELETE FROM post_media WHERE post_id=? AND (asset_id=? OR (asset_id IS NULL AND local_path=?))')
         .run(post.id, assetId, asset.path)
       const remaining = db.prepare('SELECT kind FROM post_media WHERE post_id=? ORDER BY position').all(post.id) as { kind: string }[]
@@ -306,8 +340,8 @@ export async function trashAsset(assetId: number): Promise<{ ok: boolean; messag
       status=CASE WHEN status='reserved' THEN 'inbox' ELSE status END,
       used_by_post_id=CASE WHEN status='reserved' THEN NULL ELSE used_by_post_id END
       WHERE id=? AND deleted_at IS NULL`).run(assetId)
-    logInfo('media', `목록에서 보관: ${asset.filename}. 원본과 변형 파일은 보존합니다.`)
-    return { ok: true, message: '목록에서 보관했습니다. 원본과 변형 파일은 그대로 보존합니다.' }
+    logInfo('media', `삭제(삭제함으로 이동): ${asset.filename}. 원본과 변형 파일은 보존합니다.`)
+    return { ok: true, message: '삭제했습니다. 삭제함에서 복원하거나 완전히 지울 수 있습니다.' }
   })()
 }
 
@@ -316,7 +350,7 @@ export async function restoreAsset(assetId: number): Promise<{ ok: boolean; mess
   const db = getDb()
   recoverStuckVariations(assetId)
   const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow | undefined
-  if (!asset) return { ok: false, message: '보관한 미디어를 찾을 수 없습니다.' }
+  if (!asset) return { ok: false, message: '삭제한 미디어를 찾을 수 없습니다.' }
   if (!asset.deleted_at) return { ok: true, message: '이미 목록에 복원된 미디어입니다.' }
   const blocked = assetMutationBlocked(assetId)
   if (blocked || asset.variation_token) return { ok: false, message: blocked ?? '변형 작업을 확인한 뒤 다시 복원하세요.' }
@@ -368,19 +402,103 @@ export async function restoreAsset(assetId: number): Promise<{ ok: boolean; mess
           deleted: asset.deleted_at, path: asset.path, previousHash: asset.source_sha256, previousVariant: asset.active_variant_id,
           status: asset.status, owner: asset.used_by_post_id, screen: asset.screen_state, screened: asset.screened_at, token })
       if (!updated.changes) return { ok: false, message: '미디어 상태가 변경됐습니다. 목록을 새로고침하세요.' }
-      invalidateAssetPosts(assetId, '보관한 사진을 복원했습니다. 첨부와 본문을 다시 확인하고 승인하세요.')
-      logInfo('media', '보관한 미디어를 목록에 복원했습니다', { assetId })
+      invalidateAssetPosts(assetId, '삭제한 사진을 복원했습니다. 첨부와 본문을 다시 확인하고 승인하세요.')
+      logInfo('media', '삭제한 미디어를 목록에 복원했습니다', { assetId })
       return { ok: true, message: asset.status === 'used'
         ? '사용 완료 목록에 복원했습니다. 이미 사용한 사진을 다시 게시 대상으로 바꾸지는 않습니다.'
         : changedSource || activeVariant !== asset.active_variant_id
           ? '목록에 복원했습니다. 파일이 변경되었거나 변형본 확인이 필요해 다시 검사·검토해야 합니다.'
-          : '목록에 복원했습니다. 글을 자동으로 승인하거나 게시하지는 않습니다.' }
+          : asset.set_aside_at
+            ? '보관한 사진에 복원했습니다. 글에는 쓰이지 않습니다.'
+            : '목록에 복원했습니다. 글을 자동으로 승인하거나 게시하지는 않습니다.' }
     }).immediate()
   } catch {
-    return { ok: false, message: '보관한 원본 파일을 확인할 수 없습니다. 파일 위치와 읽기 권한을 확인하세요. 보관 상태는 유지했습니다.' }
+    return { ok: false, message: '삭제한 원본 파일을 확인할 수 없습니다. 파일 위치와 읽기 권한을 확인하세요. 삭제함에 그대로 두었습니다.' }
   } finally {
     db.prepare('UPDATE media_assets SET variation_token=NULL, variation_started_at=NULL WHERE id=? AND variation_token=?').run(assetId, token)
   }
+}
+
+export type PurgeResult = { ok: boolean; message: string; purged: number; kept: number; failed: number }
+
+type PurgeTarget = { asset: MediaAssetRow; variants: { id: number; path: string }[] }
+
+/** Any post row, published or not, is history that must keep its files and FK targets. */
+function purgeKeepReason(asset: MediaAssetRow): string | null {
+  const db = getDb()
+  if (asset.used_by_post_id !== null) return 'post'
+  const referenced = db.prepare(`SELECT 1 FROM post_media m WHERE m.asset_id=@id OR m.local_path=@path
+    OR m.variant_id IN (SELECT id FROM media_variants WHERE asset_id=@id)
+    OR m.generated_path IN (SELECT path FROM media_variants WHERE asset_id=@id) LIMIT 1`).get({ id: asset.id, path: asset.path })
+  if (referenced) return 'post'
+  if (assetMutationBlocked(asset.id)) return 'busy'
+  return null
+}
+
+function pathSharedElsewhere(file: string, assetId: number): boolean {
+  return !!getDb().prepare(`SELECT 1 FROM media_assets WHERE path=@file AND id<>@id
+    UNION ALL SELECT 1 FROM media_variants WHERE path=@file AND asset_id<>@id
+    UNION ALL SELECT 1 FROM post_media WHERE local_path=@file OR generated_path=@file
+    UNION ALL SELECT 1 FROM studio_images WHERE path=@file LIMIT 1`).get({ file, id: assetId })
+}
+
+async function unlinkOwned(file: string): Promise<void> {
+  if (!isInsideMedia(file)) throw new Error('outside media')
+  const stat = await fs.lstat(file).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return null; throw e })
+  if (!stat) return
+  if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error('not a file')
+  await fs.unlink(file).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'ENOENT') throw e })
+}
+
+async function purgeOne(assetId: number): Promise<'purged' | 'kept' | 'failed'> {
+  const db = getDb()
+  const token = `purge:${randomUUID()}`
+  const target = db.transaction((): PurgeTarget | 'kept' => {
+    const asset = db.prepare('SELECT * FROM media_assets WHERE id=? AND deleted_at IS NOT NULL').get(assetId) as MediaAssetRow | undefined
+    if (!asset || asset.variation_token || purgeKeepReason(asset)) return 'kept'
+    db.prepare(`UPDATE media_assets SET variation_token=?, variation_started_at=${SQL_NOW} WHERE id=?`).run(token, assetId)
+    const variants = db.prepare('SELECT id, path FROM media_variants WHERE asset_id=?').all(assetId) as PurgeTarget['variants']
+    return { asset, variants }
+  }).immediate()
+  if (target === 'kept') return 'kept'
+  const release = () => db.prepare('UPDATE media_assets SET variation_token=NULL, variation_started_at=NULL WHERE id=? AND variation_token=?')
+    .run(assetId, token)
+  try {
+    // The source goes last: while it exists a retry can still find and finish this asset.
+    for (const file of [...target.variants.map((v) => v.path), target.asset.path]) {
+      if (!pathSharedElsewhere(file, assetId)) await unlinkOwned(file)
+    }
+  } catch (error) {
+    release()
+    logError('media', `완전 삭제 실패: ${target.asset.filename}. 파일을 지우지 못해 삭제함에 남겼습니다.`, { error })
+    return 'failed'
+  }
+  const done = db.transaction(() => {
+    const asset = db.prepare('SELECT * FROM media_assets WHERE id=? AND variation_token=?').get(assetId, token) as MediaAssetRow | undefined
+    if (!asset || purgeKeepReason(asset)) return false
+    db.prepare('UPDATE media_assets SET active_variant_id=NULL WHERE id=?').run(assetId)
+    db.prepare('UPDATE media_variants SET parent_variant_id=NULL WHERE asset_id=?').run(assetId)
+    db.prepare('DELETE FROM media_variants WHERE asset_id=?').run(assetId)
+    db.prepare('DELETE FROM media_assets WHERE id=?').run(assetId)
+    return true
+  }).immediate()
+  if (!done) { release(); return 'kept' }
+  return 'purged'
+}
+
+/** Irreversible. Rows or files that any post still points at are kept as publication history. */
+export async function purgeArchivedAssets(): Promise<PurgeResult> {
+  recoverStuckVariations()
+  const ids = getDb().prepare('SELECT id FROM media_assets WHERE deleted_at IS NOT NULL ORDER BY id').all() as { id: number }[]
+  const count = { purged: 0, kept: 0, failed: 0 }
+  for (const { id } of ids) count[await purgeOne(id)]++
+  if (!ids.length) return { ok: true, message: '삭제함이 이미 비어 있습니다.', ...count }
+  if (count.purged) logInfo('media', `삭제함 비우기: ${count.purged}개 완전 삭제`, count)
+  const notes = [
+    count.kept ? `${count.kept}개는 글에 쓰였거나 처리 중이라 남겼습니다.` : '',
+    count.failed ? `${count.failed}개는 파일을 지우지 못해 남겼습니다. 활동 로그를 확인하세요.` : '',
+  ].filter(Boolean).join(' ')
+  return { ok: count.failed === 0, message: `${count.purged}개를 완전히 삭제했습니다.${notes ? ` ${notes}` : ''}`, ...count }
 }
 
 export async function reserveAssets(postId: number, count: number, kind: MediaKind, generationGuard?: () => boolean): Promise<MediaAssetRow[]> {
@@ -392,7 +510,8 @@ export async function reserveAssets(postId: number, count: number, kind: MediaKi
   return db.transaction(() => {
     if (generationGuard && !generationGuard()) return []
     const stmt = db.prepare(`UPDATE media_assets SET status='reserved', used_by_post_id=? WHERE id=?
-      AND deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND used_by_post_id IS NULL AND ${USABLE_SCREEN_SQL}`)
+      AND deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND used_by_post_id IS NULL
+      AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL}`)
     const claimed: MediaAssetRow[] = []
     for (const row of ordered) {
       if (claimed.length >= count) break

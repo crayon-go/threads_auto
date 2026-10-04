@@ -18,6 +18,7 @@ export type ActionResult = { ok: boolean; message: string; postId?: number }
 function revalidateAll() {
   revalidatePath('/posts')
   revalidatePath('/queue')
+  revalidatePath('/reply-queue')
   revalidatePath('/replies')
   revalidatePath('/')
 }

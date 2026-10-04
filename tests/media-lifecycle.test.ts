@@ -36,6 +36,7 @@ vi.mock('@/lib/services/media-variants', () => ({
 vi.mock('@/lib/services/media-integrity', () => ({ captureAssetSnapshot: mock.snapshot }))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: mock.digest }))
 vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
+vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
 vi.mock('@/lib/media/categories', async () => import('../src/lib/media/categories'))
 vi.mock('@/lib/media/paths', () => ({
   INBOX_DIR: '/synthetic/media/inbox',
@@ -227,12 +228,11 @@ describe('logical archive', () => {
     addVariant(id)
     const published = addPost('published')
     attach(published, id)
-    db.prepare("UPDATE media_assets SET status='used',used_by_post_id=? WHERE id=?").run(published, id)
     const history = attachments(published)
     const originalPost = post(published)
     const originalFiles = new Map(mock.files)
     const variants = db.prepare('SELECT * FROM media_variants').all()
-    expect(await manager.trashAsset(id)).toEqual({ ok: true, message: '목록에서 보관했습니다. 원본과 변형 파일은 그대로 보존합니다.' })
+    expect(await manager.trashAsset(id)).toEqual({ ok: true, message: '삭제했습니다. 삭제함에서 복원하거나 완전히 지울 수 있습니다.' })
     expect(asset(id).deleted_at).not.toBeNull()
     expect(attachments(published)).toEqual(history)
     expect(post(published)).toEqual(originalPost)
@@ -250,6 +250,20 @@ describe('logical archive', () => {
     expect((await manager.recheck(id)).ok).toBe(false)
     expect((await screener.screenPending()).passed).toBe(0)
     expect(mock.ai).not.toHaveBeenCalled()
+  })
+
+  it('refuses to delete a photo already used by a published post and leaves it visible', async () => {
+    const id = addAsset()
+    addVariant(id)
+    const published = addPost('published')
+    attach(published, id)
+    db.prepare("UPDATE media_assets SET status='used',used_by_post_id=? WHERE id=?").run(published, id)
+    const before = asset(id)
+    const history = attachments(published)
+    expect(await manager.trashAsset(id)).toEqual({ ok: false, message: expect.stringContaining('사용한 이미지') })
+    expect(asset(id)).toEqual(before)
+    expect(attachments(published)).toEqual(history)
+    expect(post(published).status).toBe('published')
   })
 
   it.each([0, 1, 2])('detaches only mutable posts and safely recomputes type with %i remaining attachments', async (remaining) => {
@@ -633,5 +647,55 @@ describe('source identity and screening CAS', () => {
     if (change === 'archive') expect(asset(id).deleted_at).not.toBeNull()
     expect(asset(id).screen_reason).not.toBe('late AI')
     expect(asset(id).category).toBe('food')
+  })
+})
+
+describe('set aside', () => {
+  it('keeps a set-aside photo out of posting, screening and categorization until it is returned', async () => {
+    const pending = addAsset('pending.png')
+    const usable = addAsset('usable.png')
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(pending)
+    db.prepare('UPDATE media_assets SET category=NULL WHERE id=?').run(usable)
+    expect(manager.setAside(pending, false).ok).toBe(true)
+    expect(manager.setAside(usable, false)).toEqual({ ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' })
+    expect(asset(usable)).toMatchObject({ status: 'inbox', used_by_post_id: null, deleted_at: null })
+    expect(manager.setAside(usable, false)).toEqual({ ok: true, message: '이미 보관한 사진입니다.' })
+    expect(manager.listUsableAssets('image')).toEqual([])
+    expect(screener.countPendingScreen()).toBe(0)
+    expect(screener.countScreenStates()).toEqual({ pending: 0, passed: 0, blocked: 0, skipped: 0 })
+    expect(screener.countUncategorized()).toBe(0)
+    expect(await manager.reserveAssets(addPost(), 2, 'image')).toEqual([])
+    expect((await screener.screenPending()).remaining).toBe(0)
+    expect(mock.ai).not.toHaveBeenCalled()
+
+    expect(manager.unsetAside(usable)).toEqual({ ok: true, message: '라이브러리로 되돌렸습니다. 다시 글에 쓰일 수 있습니다.' })
+    expect(manager.unsetAside(usable)).toEqual({ ok: true, message: '이미 라이브러리에 있는 사진입니다.' })
+    expect(manager.listUsableAssets('image').map((a) => a.id)).toEqual([usable])
+    expect(screener.countUncategorized()).toBe(1)
+  })
+
+  it('moves a set-aside photo to the deleted list while keeping its set-aside mark', async () => {
+    const id = addAsset()
+    expect(manager.setAside(id, false).ok).toBe(true)
+    const mark = asset(id).set_aside_at
+    expect((await deleteAsset(id)).ok).toBe(true)
+    expect(asset(id)).toMatchObject({ set_aside_at: mark, status: 'inbox' })
+    expect(asset(id).deleted_at).not.toBeNull()
+    expect(manager.unsetAside(id).ok).toBe(false)
+    expect(manager.setAside(id, false).ok).toBe(false)
+  })
+
+  it('refuses photos assigned to a post, already used, or still being varied', () => {
+    const reserved = addAsset('reserved.png')
+    const owner = addPost()
+    attach(owner, reserved)
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(owner, reserved)
+    expect(manager.setAside(reserved, false)).toEqual({ ok: false, message: expect.stringContaining(`게시물 #${owner}`) })
+    const used = addAsset('used.png')
+    db.prepare("UPDATE media_assets SET status='used' WHERE id=?").run(used)
+    expect(manager.setAside(used, false).ok).toBe(false)
+    const queued = addAsset('queued.png')
+    expect(manager.setAside(queued, true).ok).toBe(false)
+    for (const id of [reserved, used, queued]) expect(asset(id).set_aside_at).toBeNull()
   })
 })

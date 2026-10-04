@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useState, useTransition, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Ban, Check, Pencil, RefreshCw, Send, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
@@ -56,6 +56,7 @@ export function QueueCard({
   media,
   canPublish,
   scheduledLabel,
+  context,
 }: {
   post: PostRow
   /** 이 글과 함께 올라갈 사진·영상 */
@@ -63,6 +64,8 @@ export function QueueCard({
   canPublish: boolean
   /** 서버에서 KST로 포맷한 문구 — 클라이언트에서 다시 계산하지 않는다 */
   scheduledLabel: string
+  /** 본문 위에 보여 줄 맥락 — 답글이면 어느 댓글에 다는 답인지 */
+  context?: ReactNode
 }) {
   const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
@@ -128,6 +131,7 @@ export function QueueCard({
         <Link href={`/posts?post=${post.id}#post-${post.id}`} className="text-primary underline">게시물 #{post.id} 기록</Link>
         {post.parent_post_id ? <Link href={`/posts?post=${post.parent_post_id}#post-${post.parent_post_id}`} className="text-primary underline">원글 확인</Link> : null}
       </div>
+      {context}
 
       {mocked ? (
         <div className="mb-2">

@@ -1,10 +1,14 @@
 'use server'
 
+import path from 'node:path'
 import { revalidatePath } from 'next/cache'
 import { logInfo } from '@/lib/activity-log'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
+import { fileDigest } from '@/lib/media/file-hash'
+import { GENERATED_DIR } from '@/lib/media/paths'
+import { REFINE_GUIDE_MAX } from '@/lib/media/refine'
 import { formatBytes } from '@/lib/media/spec'
 import { isUploadKey, validateBrowserUploads } from '../../lib/media/upload-rules'
 import {
@@ -15,7 +19,8 @@ import {
   scanInbox,
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
-import { invalidateMediaPost } from '@/lib/services/media-bindings'
+import { bindActiveVariantToPendingPosts, invalidateMediaPost } from '@/lib/services/media-bindings'
+import type { MediaVariantRow } from '@/lib/services/media-variants'
 import { getSettings } from '@/lib/settings'
 import type { VariationProgress } from '@/lib/services/variation-queue'
 
@@ -53,34 +58,11 @@ export async function recheckAsset(assetId: number): Promise<ActionResult> {
 
 /* ── 게시 전 사진 검사 ────────────────────────────────────── */
 
-/**
- * 이 사진만 지금 검사한다. 비전 호출 1회라 몇 초 안에 끝나므로 액션 안에서 기다린다.
- */
-export async function screenNow(assetId: number): Promise<ActionResult> {
-  const { rescreenAsset } = await import('@/lib/services/media-screener')
-  const r = await rescreenAsset(assetId)
-  revalidatePath('/media')
-  revalidatePath('/queue')
-  if ('error' in r) return { ok: false, message: `검사 실패: ${r.error}` }
-  if (r.state === 'blocked') return { ok: false, message: `격리했습니다 — ${r.reason ?? '사유 없음'}` }
-  if (r.state === 'skipped') return { ok: true, message: r.reason ?? '검사를 건너뛰었습니다.' }
-  return { ok: true, message: '검사를 통과했습니다. 사진 게시에는 검증된 변형본이 필요합니다.' }
-}
-
 /** AI 가 잘못 막은 사진을 사람이 되살린다. */
 export async function passAsset(assetId: number): Promise<ActionResult> {
   const { approveBlocked } = await import('@/lib/services/media-screener')
   const r = await approveBlocked(assetId)
   revalidatePath('/media')
-  return r
-}
-
-/** 통과한 사진을 사람이 직접 격리한다. */
-export async function quarantineAsset(assetId: number): Promise<ActionResult> {
-  const { blockAsset } = await import('@/lib/services/media-screener')
-  const r = await blockAsset(assetId, '사람이 직접 격리했습니다.')
-  revalidatePath('/media')
-  revalidatePath('/queue')
   return r
 }
 
@@ -194,6 +176,74 @@ export async function queueVariation(assetId: number): Promise<ActionResult> {
   }
 }
 
+/**
+ * 등록된 변형본에 사람이 적은 수정 요청만 반영해 새 결과를 만든다. 대기열에 넣고 즉시 돌아온다.
+ * 결과는 그 사진의 변형 이력에 쌓이고, 만들어지면 바로 등록된 변형본이 된다.
+ */
+export async function refineVariation(assetId: number, baseVariantId: number, guide: string): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || !Number.isSafeInteger(baseVariantId) || typeof guide !== 'string') {
+    return { ok: false, message: '요청이 올바르지 않습니다.' }
+  }
+  const text = guide.trim()
+  if (!text) return { ok: false, message: '어떻게 고칠지 적어 주세요.' }
+  if (text.length > REFINE_GUIDE_MAX) return { ok: false, message: `수정 요청은 ${REFINE_GUIDE_MAX}자까지 적을 수 있습니다.` }
+  const blocked = assetLifecycleError(assetId)
+  if (blocked) return { ok: false, message: blocked }
+  if (!getSettings().image_variation_enabled) return { ok: false, message: '설정에서 사진 변형이 꺼져 있습니다.' }
+  if (!isAzureImageConfigured()) {
+    return { ok: false, message: 'Azure OpenAI 설정이 비어 있습니다. .env.local 을 확인하세요.' }
+  }
+  const { enqueueVariation } = await import('@/lib/services/variation-queue')
+  const r = enqueueVariation(assetId, { force: true, refine: { baseVariantId, guide: text } })
+  if (!r.ok) return r
+  return {
+    ok: true,
+    message: r.started
+      ? '추가 변형을 시작했습니다 (약 2분).'
+      : `대기열에 넣었습니다. 진행 중 ${r.running}장이 끝나면 시작합니다 (대기 ${r.queued}장).`,
+  }
+}
+
+/** 이 사진의 변형 결과 중 하나를 등록된 변형본으로 고른다. 미게시 글은 새 사진으로 다시 확인받는다. */
+export async function selectVariant(assetId: number, variantId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || !Number.isSafeInteger(variantId)) return { ok: false, message: '요청이 올바르지 않습니다.' }
+  const db = getDb()
+  const variant = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?').get(variantId, assetId) as
+    | MediaVariantRow | undefined
+  if (!variant || path.dirname(path.resolve(variant.path)) !== path.resolve(GENERATED_DIR)) {
+    return { ok: false, message: '변형 결과를 찾을 수 없습니다.' }
+  }
+  const bytesOk = await fileDigest(variant.path).then((hash) => hash === variant.sha256, () => false)
+  if (!bytesOk) return { ok: false, message: '변형 결과 파일이 없거나 바뀌었습니다. 다른 결과를 선택하세요.' }
+  const { isVariationQueued } = await import('@/lib/services/variation-queue')
+  const result = db.transaction((): ActionResult => {
+    const blocked = assetLifecycleError(assetId)
+    if (blocked) return { ok: false, message: blocked }
+    if (isVariationQueued(assetId)) return { ok: false, message: '변형이 진행 중이거나 대기 중입니다. 끝난 뒤 다시 고르세요.' }
+    const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow
+    if (asset.kind !== 'image' || !['inbox', 'reserved'].includes(asset.status)) {
+      return { ok: false, message: '이미 사용했거나 현재 상태에서는 변형본을 바꿀 수 없습니다.' }
+    }
+    const current = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?').get(variantId, assetId) as
+      | MediaVariantRow | undefined
+    if (!current || current.path !== variant.path || current.sha256 !== variant.sha256 ||
+        current.source_sha256 !== asset.source_sha256) {
+      return { ok: false, message: '원본이 바뀌어 이 결과는 쓸 수 없습니다.' }
+    }
+    if (asset.active_variant_id === variantId) return { ok: true, message: '이미 등록된 변형본입니다.' }
+    const changed = db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=? AND variation_token IS NULL')
+      .run(variantId, assetId).changes
+    if (changed !== 1) return { ok: false, message: '변형이 진행 중입니다. 끝난 뒤 다시 고르세요.' }
+    bindActiveVariantToPendingPosts(assetId)
+    logInfo('media', `변형본 변경: ${asset.filename} → 결과 #${variantId}`)
+    return { ok: true, message: '이 결과를 변형본으로 등록했습니다.' }
+  }).immediate()
+  revalidatePath('/media')
+  revalidatePath('/queue')
+  revalidatePath('/posts')
+  return result
+}
+
 /** 한 장의 변형을 취소한다. 대기 중이면 빼고, 실행 중이면 요청을 끊는다. */
 export async function cancelVariationAction(assetId: number): Promise<ActionResult> {
   const { cancelVariation } = await import('@/lib/services/variation-queue')
@@ -239,7 +289,7 @@ export async function discardVariation(assetId: number): Promise<ActionResult> {
   return result
 }
 
-/** Logical archive only. Cancellation does not release a still-running variation lease. */
+/** 삭제함으로 옮기기만 한다(soft delete). Cancellation does not release a still-running variation lease. */
 export async function deleteAsset(assetId: number): Promise<ActionResult> {
   const { cancelVariation } = await import('@/lib/services/variation-queue')
   cancelVariation(assetId)
@@ -251,12 +301,38 @@ export async function deleteAsset(assetId: number): Promise<ActionResult> {
   return r
 }
 
+/** 삭제함을 비운다. 되돌릴 수 없다. 글에 쓰인 사진은 게시 기록이라 남긴다. */
+export async function purgeArchivedAction(): Promise<ActionResult> {
+  const { purgeArchivedAssets } = await import('@/lib/services/media-manager')
+  const { ok, message } = await purgeArchivedAssets()
+  for (const route of ['/media', '/studio']) revalidatePath(route)
+  return { ok, message }
+}
+
 export async function restoreAssetAction(assetId: number): Promise<ActionResult> {
   if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '미디어 번호가 올바르지 않습니다.' }
   const { restoreAsset } = await import('@/lib/services/media-manager')
   const result = await restoreAsset(assetId)
   for (const route of ['/media', '/queue', '/posts', '/']) revalidatePath(route)
   return result
+}
+
+/** 프로필 사진처럼 글 밖에서 쓴 사진을 게시 후보에서 뺀다. 미디어 → 보관한 사진에 모인다. */
+export async function setAsideAction(assetId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '미디어 번호가 올바르지 않습니다.' }
+  const { isVariationQueued } = await import('@/lib/services/variation-queue')
+  const { setAside } = await import('@/lib/services/media-manager')
+  const r = setAside(assetId, isVariationQueued(assetId))
+  for (const route of ['/media', '/queue']) revalidatePath(route)
+  return r
+}
+
+export async function unsetAsideAction(assetId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '미디어 번호가 올바르지 않습니다.' }
+  const { unsetAside } = await import('@/lib/services/media-manager')
+  const r = unsetAside(assetId)
+  for (const route of ['/media', '/queue']) revalidatePath(route)
+  return r
 }
 
 /** 인물 유무를 사람이 직접 지정한다 (미분류 자산 정리, 잘못 넣은 폴더 교정). */

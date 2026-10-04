@@ -30,6 +30,7 @@ vi.mock('@/lib/media/paths', () => ({
   },
 }))
 vi.mock('@/lib/media/spec', () => ({ IMAGE_MAX_WIDTH: 1440, IMAGE_MAX_BYTES: 8 * 1024 * 1024 }))
+vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
 vi.mock('@/lib/media/image-prep', () => ({
   prepareImage: state.prepare, prepareForImageEdit: state.prepareEdit, readImageInfoWithDigest: state.info,
   checkImage: (info: { width: number }) => info.width < 320 ? '이미지 폭이 너무 작습니다.' : null,
@@ -66,7 +67,8 @@ beforeEach(() => {
       subject TEXT, category TEXT, created_at TEXT, used_at TEXT, source_sha256 TEXT,
       active_variant_id INTEGER REFERENCES media_variants(id), variation_token TEXT, variation_started_at TEXT, deleted_at TEXT);
     CREATE TABLE media_variants (id INTEGER PRIMARY KEY, asset_id INTEGER REFERENCES media_assets(id),
-      source_sha256 TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);
+      source_sha256 TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL,
+      parent_variant_id INTEGER REFERENCES media_variants(id), guide TEXT);
     INSERT INTO media_assets (id, filename, path, kind, status) VALUES (1, 'same.jpg', '${source}', 'image', 'inbox');`)
   state.files.clear()
   state.dirs.clear()
@@ -480,6 +482,69 @@ describe('registered immutable media variants', () => {
     expect(getAsset().variation_attempts).toBe(2)
     expect(state.files.has(old)).toBe(true)
     expect(variants()).toHaveLength(1)
+  })
+})
+
+describe('guided refinement of the registered variant', () => {
+  type Row = { id: number; path: string; sha256: string; parent_variant_id: number | null; guide: string | null }
+  const refineEdit = (bytes: string) => state.edit.mockImplementationOnce(async (opts: { outDir: string; imagePath: string }) => {
+    expect(state.files.get(opts.imagePath)).toEqual(Buffer.from('png:result'))
+    const file = `${opts.outDir}/result-gen.png`
+    state.files.set(file, Buffer.from(bytes))
+    return { path: file }
+  })
+
+  it('edits the registered variant, not the original, records lineage and activates the result', async () => {
+    const basePath = await create()
+    const base = variants()[0] as Row
+    refineEdit('png:refined')
+    const result = await ensureVariation(getAsset(), { force: true, refine: { baseVariantId: base.id, guide: '액자를 풍경화로' } })
+    expect(result.status).toBe('created')
+    const prompt = state.edit.mock.calls.at(-1)![0].prompt as string
+    expect(prompt).toContain('수정 요청:\n액자를 풍경화로')
+    expect(prompt).not.toContain('Synthetic prompt')
+    const rows = variants() as Row[]
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toMatchObject({ parent_variant_id: base.id, guide: '액자를 풍경화로', sha256: digest(Buffer.from('png:refined')) })
+    expect(rows[0]).toMatchObject({ parent_variant_id: null, guide: null })
+    expect(getAsset().active_variant_id).toBe(rows[1].id)
+    expect(state.files.has(basePath)).toBe(true)
+  })
+
+  it('skips without paying when the registered variant changed while queued', async () => {
+    await create()
+    const base = variants()[0] as Row
+    await ensureVariation(getAsset(), { force: true })
+    const calls = state.edit.mock.calls.length
+    expect(await ensureVariation(getAsset(), { refine: { baseVariantId: base.id, guide: 'x' } })).toEqual({
+      status: 'skipped', reason: '기다리는 동안 선택된 변형본이 바뀌어 추가 변형을 건너뛰었습니다.',
+    })
+    expect(state.edit).toHaveBeenCalledTimes(calls)
+    expect(variants()).toHaveLength(2)
+  })
+
+  it('refuses a tampered base variant file before calling Azure', async () => {
+    const basePath = await create()
+    const base = variants()[0] as Row
+    state.files.set(basePath, Buffer.from('png:tampered'))
+    expect((await ensureVariation(getAsset(), { refine: { baseVariantId: base.id, guide: 'x' } })).status).toBe('skipped')
+    expect(state.edit).toHaveBeenCalledOnce()
+    expect(getAsset().active_variant_id).toBe(base.id)
+  })
+
+  it('keeps the registered variant and the retry budget when refinement fails or is filtered', async () => {
+    await create()
+    const base = variants()[0] as Row
+    const { ContentFilterError } = await import('@/lib/clients/azure-image')
+    state.edit.mockRejectedValueOnce(new ContentFilterError('Synthetic filter'))
+    expect(await ensureVariation(getAsset(), { refine: { baseVariantId: base.id, guide: 'x' } })).toEqual({
+      status: 'filtered', reason: 'Azure 안전 필터에 막혔습니다. 수정 요청을 바꿔 다시 시도해 주세요.',
+    })
+    state.edit.mockRejectedValueOnce(new Error('Synthetic API failure'))
+    expect((await ensureVariation(getAsset(), { refine: { baseVariantId: base.id, guide: 'x' } })).status).toBe('failed')
+    expect(getAsset()).toMatchObject({ active_variant_id: base.id, variation_attempts: 0, note: null, variation_token: null })
+    expect(variants()).toHaveLength(1)
+    expect(state.dirs.size).toBe(0)
   })
 })
 

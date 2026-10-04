@@ -5,35 +5,53 @@ import { useEffect, useState, useTransition } from 'react'
 // next/image 의 Image 와 이름이 겹쳐 별칭을 준다
 import {
   AlertTriangle,
+  BookmarkCheck,
+  Download,
   Image as ImageIcon,
   Loader2,
   Mountain,
   RotateCcw,
-  ScanEye,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
   Undo2,
   UserRound,
+  Wand2,
   X,
 } from 'lucide-react'
 import { Badge } from '@/components/ui'
-import { Button } from '@/components/button'
+import { Button, DownloadButton } from '@/components/button'
+import { Textarea } from '@/components/form'
 import { Overlay } from '@/components/overlay'
+import { REFINE_GUIDE_MAX } from '@/lib/media/refine'
+import type { VariationJobView } from '@/lib/services/variation-queue'
 import {
   cancelVariationAction,
   classifySubject,
   deleteAsset,
   discardVariation,
   passAsset,
-  quarantineAsset,
   queueVariation,
   recheckAsset,
-  screenNow,
+  refineVariation,
+  selectVariant,
+  setAsideAction,
   type ActionResult,
 } from './actions'
 import { useVariationJob } from './variation-tracker'
+
+/** 한 사진의 변형 결과 하나. 원본에서 바로 만든 것은 parentId·guide 가 없다. */
+export type VariantView = {
+  id: number
+  thumbUrl: string | null
+  url: string | null
+  parentId: number | null
+  guide: string | null
+  when: string
+  /** 줄이지 않은 파일 그대로 받는 서명 URL */
+  downloadUrl: string | null
+  downloadName: string
+}
 
 export type AssetView = {
   id: number
@@ -63,6 +81,10 @@ export type AssetView = {
   variationUrl: string | null
   /** 등록된 변형본 썸네일. 원본 대신 카드에 표시한다. */
   variationThumbUrl: string | null
+  /** 등록된 변형본. 없으면 null */
+  activeVariantId: number | null
+  /** 이 사진의 변형 결과 전부 (오래된 순) */
+  variants: VariantView[]
   /** 마지막 변형 실패 사유. 변형본이 없고 실패 기록이 있을 때만 값이 있다 */
   variationError: string | null
   /** 자동 재시도 한도에 도달한 사진. 원본으로 대신 게시하지 않는다. */
@@ -104,7 +126,7 @@ export function AssetCard({
 }) {
   const [result, setResult] = useState<{ at: number; r: ActionResult } | null>(null)
   const [pending, startTransition] = useTransition()
-  // 보관·변형은 각자 진행 상태를 갖는다. 변형 작업의 표시와 보관 버튼이 서로 묶이지 않게 한다.
+  // 삭제·변형은 각자 진행 상태를 갖는다. 변형 작업의 표시와 삭제 버튼이 서로 묶이지 않게 한다.
   const [deleting, startDelete] = useTransition()
   const [varPending, startVariation] = useTransition()
   const [hoverCancel, setHoverCancel] = useState(false)
@@ -113,7 +135,7 @@ export function AssetCard({
   const variation = useVariationJob(asset.id)
   const status = STATUS[asset.status]
   const screen = SCREEN[asset.screen]
-  // 이 카드의 수동 통과·격리 버튼은 미배정 사진에만 표시한다.
+  // 이 카드의 수동 통과 버튼은 미배정 사진에만 표시한다.
   const screenable = asset.status === 'inbox'
 
   function run(fn: () => Promise<ActionResult>, start = startTransition) {
@@ -266,11 +288,12 @@ export function AssetCard({
         {/* 파일명·용량·등록 시각은 카드에서 뺐다 — 훑어보는 화면에서 읽히지 않는 글자다.
             파일명은 크게 보기(오버레이 제목)와 이미지 title 로 남는다. */}
         <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono text-xs text-muted-foreground" title="사진 번호. 활동 로그와 답변에서 이 번호로 가리킵니다">#{asset.id}</span>
           <Badge tone={status.tone}>{status.label}</Badge>
           {screen ? <Badge tone={screen.tone}>{screen.label}</Badge> : null}
           {asset.subject === 'person' ? (
             <Badge tone="info" icon={UserRound}>
-              인물
+              {asset.categoryLabel ?? '인물'}
             </Badge>
           ) : asset.subject === 'scene' ? (
             <Badge tone="neutral" icon={Mountain}>
@@ -328,34 +351,6 @@ export function AssetCard({
               onClick={() => run(() => passAsset(asset.id))}
             >
               통과로 되돌리기
-            </Button>
-          ) : null}
-
-          {screenable && asset.screen === 'passed' ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={ShieldAlert}
-              loading={pending}
-              title="이 사진을 게시 대상에서 제외합니다. 파일 위치는 바뀌지 않습니다"
-              onClick={() => run(() => quarantineAsset(asset.id))}
-            >
-              격리
-            </Button>
-          ) : null}
-
-          {/* 이미 글에 붙은 사진도 판정은 받을 수 있어야 한다 — 승인 전에 "이 사진 올려도 되나"
-              를 확인하는 경로다. 파일은 옮기지 않고 판정만 기록된다. */}
-          {asset.kind === 'image' && asset.status !== 'missing' && asset.status !== 'rejected' ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={ScanEye}
-              loading={pending}
-              title="이 사진 한 장을 지금 검사합니다 (몇 초)"
-              onClick={() => run(() => screenNow(asset.id))}
-            >
-              {asset.screen === 'pending' ? '지금 검사' : '다시 판정'}
             </Button>
           ) : null}
 
@@ -471,7 +466,20 @@ export function AssetCard({
             </Button>
           ) : null}
 
-          {/* 목록에서만 숨긴다. 원본·변형 파일과 게시 이력은 보존한다. */}
+          {asset.status === 'inbox' && !job ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={BookmarkCheck}
+              loading={pending}
+              title="프로필 사진처럼 글 밖에서 쓴 사진을 보관한 사진으로 옮깁니다. 글에는 쓰이지 않고, 그곳에서 보관 해제할 수 있습니다"
+              onClick={() => run(() => setAsideAction(asset.id))}
+            >
+              보관
+            </Button>
+          ) : null}
+
+          {/* 삭제함으로 옮긴다. 완전 삭제는 삭제함에서만 한다. */}
           <Button
             size="sm"
             variant="destructive"
@@ -479,7 +487,7 @@ export function AssetCard({
             loading={deleting}
             title={
               (job ? '진행 중인 변형을 끊고 ' : '') +
-              '라이브러리에서만 숨깁니다. 파일과 게시 이력은 남고, 미게시 글의 첨부는 다시 확인해야 합니다'
+              '삭제함으로 옮깁니다. 그곳에서 복원하거나 완전히 지울 수 있고, 미게시 글의 첨부는 다시 확인해야 합니다'
             }
             onClick={() =>
               run(async () => {
@@ -489,7 +497,7 @@ export function AssetCard({
               }, startDelete)
             }
           >
-            목록에서 보관
+            삭제
           </Button>
         </div>
       </div>
@@ -509,11 +517,18 @@ export function AssetCard({
         </Overlay>
       ) : null}
 
-      {compare && asset.variationUrl && asset.fullUrl ? (
+      {compare && asset.variationUrl && asset.fullUrl && asset.activeVariantId !== null ? (
         <CompareDialog
+          assetId={asset.id}
           filename={asset.filename}
           originalUrl={asset.fullUrl}
           variationUrl={asset.variationUrl}
+          activeVariantId={asset.activeVariantId}
+          variants={asset.variants}
+          job={job}
+          elapsedSec={variation.elapsedSec}
+          refineBlocked={creationBlocked}
+          onQueued={variation.refresh}
           onClose={() => setCompare(false)}
         />
       ) : null}
@@ -522,49 +537,225 @@ export function AssetCard({
 }
 
 /**
- * 원본 vs 변형 대조. 얼굴이 바뀌지 않았는지 사람이 직접 확인해야 하므로
- * 나란히 크게 보여 준다 (겹쳐 놓는 슬라이더보다 차이 판단이 쉽다).
+ * 원본 vs 변형 대조. 얼굴이 바뀌지 않았는지 사람이 직접 확인해야 하므로 나란히 크게 보여 준다
+ * (겹쳐 놓는 슬라이더보다 차이 판단이 쉽다). 아래 줄은 이 사진의 변형 결과 전부이고, 누르면
+ * 그 결과가 등록된 변형본이 된다. 마음에 안 드는 부분은 수정 요청을 적어 등록된 변형본에서
+ * 다시 만든다 — 결과는 줄 끝에 붙고 바로 등록된다.
  */
 function CompareDialog({
+  assetId,
   filename,
   originalUrl,
   variationUrl,
+  activeVariantId,
+  variants,
+  job,
+  elapsedSec,
+  refineBlocked,
+  onQueued,
   onClose,
 }: {
+  assetId: number
   filename: string
   originalUrl: string
   variationUrl: string
+  activeVariantId: number
+  variants: VariantView[]
+  job: VariationJobView | null
+  elapsedSec: number
+  refineBlocked: string | null
+  onQueued: () => void
   onClose: () => void
 }) {
+  const [guide, setGuide] = useState('')
+  // 고른 결과는 등록본이 바뀌어 새 props 가 올 때까지 유지한다. 액션 응답 직후 지우면 새 props 가
+  // 오기 전 한 프레임 동안 이전 등록본이 다시 보여 1→2→1 로 깜빡인다.
+  const [pick, setPick] = useState<{ id: number; from: number } | null>(null)
+  const [message, setMessage] = useState<(ActionResult & { at: number }) | null>(null)
+  const [selecting, startSelect] = useTransition()
+  const [queueing, startQueue] = useTransition()
+  const variation = useVariationJob(assetId)
+  const shownId = pick && pick.from === activeVariantId ? pick.id : activeVariantId
+  const index = variants.findIndex((v) => v.id === shownId)
+  const shown = index >= 0 ? variants[index] : null
+  const shownUrl = shown?.url ?? variationUrl
+  const busy = Boolean(job) || selecting || queueing
+  // 요청 응답과 대기열의 완료 결과 중 나중 것을 보여 준다
+  const recent = variation.recent && (!message || variation.recent.at > message.at) ? variation.recent : message
+  const numberOf = (id: number | null) => {
+    const i = variants.findIndex((v) => v.id === id)
+    return i >= 0 ? i + 1 : null
+  }
+  const fullUrls = variants.map((v) => v.url ?? '').join('\n')
+  // 결과를 번갈아 누를 때 큰 이미지를 그때 받지 않도록 미리 받아 둔다
+  useEffect(() => {
+    for (const url of fullUrls.split('\n')) {
+      if (!url) continue
+      const img = new window.Image()
+      img.src = url
+      img.decode?.().catch(() => {})
+    }
+  }, [fullUrls])
+
+  function choose(id: number) {
+    if (busy || id === activeVariantId) return
+    setPick({ id, from: activeVariantId })
+    startSelect(async () => {
+      const r = await selectVariant(assetId, id)
+      setMessage({ ...r, at: Date.now() })
+      if (!r.ok) setPick(null)
+    })
+  }
+
+  function submit() {
+    const text = guide.trim()
+    if (!text || busy || refineBlocked) return
+    startQueue(async () => {
+      const r = await refineVariation(assetId, activeVariantId, text)
+      setMessage({ ...r, at: Date.now() })
+      if (r.ok) setGuide('')
+      onQueued()
+    })
+  }
+
   return (
     <Overlay label={`${filename} 원본과 변형 비교`} onClose={onClose}>
       <div
-        className="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border bg-card"
+        className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border bg-card"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
           <p className="truncate font-mono text-xs">{filename}</p>
-          <Button size="sm" variant="ghost" icon={X} onClick={onClose}>
-            닫기
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            {shown?.downloadUrl ? (
+              <DownloadButton
+                href={shown.downloadUrl}
+                filename={shown.downloadName}
+                icon={Download}
+                title="줄이지 않은 변형본 파일을 그대로 받습니다"
+              >
+                결과 {index + 1} 다운로드
+              </DownloadButton>
+            ) : null}
+            <Button size="sm" variant="ghost" icon={X} onClick={onClose}>
+              닫기
+            </Button>
+          </div>
         </div>
-        <div className="grid gap-2 overflow-auto p-3 sm:grid-cols-2">
-          <figure className="m-0">
-            <figcaption className="mb-1 text-xs font-semibold text-muted-foreground">원본 (참고용, 게시 안 함)</figcaption>
-            {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 이고 크기가 가변이라 next/image 최적화가 무의미하다 */}
-            <img src={originalUrl} alt={`${filename} 원본`} className="w-full rounded-[var(--radius-md)]" />
-          </figure>
-          <figure className="m-0">
-            <figcaption className="mb-1 text-xs font-semibold text-muted-foreground">
-              등록된 변형본
-            </figcaption>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={variationUrl} alt={`${filename} 변형`} className="w-full rounded-[var(--radius-md)]" />
-          </figure>
+        <div className="flex flex-col gap-3 overflow-auto p-3">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <figure className="m-0">
+              <figcaption className="mb-1 text-xs font-semibold text-muted-foreground">원본 (참고용, 게시 안 함)</figcaption>
+              {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 이고 크기가 가변이라 next/image 최적화가 무의미하다 */}
+              <img src={originalUrl} alt={`${filename} 원본`} className="max-h-[60vh] w-full rounded-[var(--radius-md)] object-contain" />
+            </figure>
+            <figure className="m-0">
+              <figcaption className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                등록된 변형본{index >= 0 ? ` · 결과 ${index + 1}/${variants.length}` : ''}
+                {selecting ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
+              </figcaption>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={shownUrl} alt={`${filename} 변형`} className="max-h-[60vh] w-full rounded-[var(--radius-md)] object-contain" />
+              {/* 모든 결과의 설명을 한 칸에 겹쳐 두고 지금 것만 보인다 — 칸 높이가 가장 긴 설명에 맞춰
+                  고정돼, 결과를 번갈아 눌러도 전체 문장을 보여 주면서 창이 흔들리지 않는다. */}
+              <div className="mt-1 grid text-xs text-muted-foreground">
+                {(shown ? variants : [null]).map((v) => (
+                  <p key={v?.id ?? 'none'} className={`m-0 [grid-area:1/1] ${v && v.id !== shown?.id ? 'invisible' : ''}`}>
+                    {v?.guide ? `결과 ${numberOf(v.parentId) ?? '?'}에 수정 요청: ${v.guide}` : '원본에서 만든 변형입니다.'}
+                  </p>
+                ))}
+              </div>
+            </figure>
+          </div>
+
+          {variants.length > 1 || job ? (
+            <div>
+              <p className="mb-1 text-xs font-semibold text-muted-foreground">
+                변형 결과 {variants.length}개 — 누르면 그 결과를 등록합니다
+              </p>
+              <ul className="flex gap-2 overflow-x-auto pb-1">
+                {variants.map((v, i) => {
+                  const active = v.id === shownId
+                  return (
+                    <li key={v.id} className="shrink-0">
+                      <button
+                        type="button"
+                        aria-label={`결과 ${i + 1}${v.id === activeVariantId ? ' (등록됨)' : ''}`}
+                        aria-pressed={v.id === activeVariantId}
+                        title={v.guide ? `${i + 1}. ${v.guide} (${v.when})` : `${i + 1}. 원본에서 만든 변형 (${v.when})`}
+                        // 고르는 중에는 흐리게 하지 않는다 — 누를 때마다 줄 전체가 깜빡인다. 중복 선택은 choose 가 막는다.
+                        disabled={(Boolean(job) || queueing) && v.id !== activeVariantId}
+                        onClick={() => choose(v.id)}
+                        className={`relative block h-20 w-20 overflow-hidden rounded-[var(--radius-md)] border-2 bg-muted transition-[border-color,opacity] disabled:cursor-not-allowed disabled:opacity-60 ${
+                          active ? 'border-primary' : 'border-transparent hover:border-border'
+                        }`}
+                      >
+                        {v.thumbUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={v.thumbUrl} alt="" className="h-full w-full object-cover" />
+                        ) : null}
+                        <span className="tnum absolute top-0.5 left-0.5 rounded bg-black/60 px-1 text-[10px] font-semibold text-white">
+                          {i + 1}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+                {job ? (
+                  <li className="shrink-0">
+                    <div className="flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-[var(--radius-md)] border-2 border-dashed border-primary text-center text-[11px] text-primary">
+                      <Loader2 size={16} className={job.state === 'running' ? 'animate-spin' : ''} aria-hidden />
+                      <span className="tnum">{job.state === 'running' ? `${elapsedSec}초` : `대기 ${job.position}`}</span>
+                    </div>
+                  </li>
+                ) : null}
+              </ul>
+            </div>
+          ) : null}
+
+          <form
+            className="flex flex-col gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault()
+              submit()
+            }}
+          >
+            <label htmlFor={`refine-${assetId}`} className="text-xs font-semibold">
+              수정 요청 — 등록된 변형본(결과 {numberOf(activeVariantId) ?? '?'})에서 이 부분만 고칩니다
+            </label>
+            <Textarea
+              id={`refine-${assetId}`}
+              rows={3}
+              maxLength={REFINE_GUIDE_MAX}
+              value={guide}
+              onChange={(e) => setGuide(e.target.value)}
+              placeholder="예: 왼쪽 액자를 바다 풍경화로 바꿔 주세요. 스카프 매듭 모양은 그대로 두세요."
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                icon={Wand2}
+                loading={queueing}
+                disabled={!guide.trim() || busy || Boolean(refineBlocked)}
+                title={refineBlocked ?? '대기열에 넣습니다. 1장에 약 2분·약 $0.26 이 듭니다'}
+              >
+                추가 변형
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                {job
+                  ? job.state === 'running'
+                    ? `${job.refine ? '추가 변형' : '변형'} 중 ${elapsedSec}초 — 보통 2분 걸리고, 끝나면 바로 등록됩니다`
+                    : `대기 ${job.position}번째 — 앞 작업이 끝나면 시작합니다`
+                  : refineBlocked ?? '1장에 약 2분·약 $0.26. 결과는 위 줄에 추가되고 바로 등록됩니다.'}
+              </span>
+            </div>
+            <p className={`min-h-4 text-xs ${recent?.ok === false ? 'text-destructive' : 'text-muted-foreground'}`}>{recent?.message}</p>
+          </form>
         </div>
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
-          얼굴·체형·옷차림이 바뀌었다면 &lsquo;변형 선택 해제&rsquo; 후 다시 만드세요.
-          파일과 게시 이력은 남으며, 미게시 글은 다시 확인해야 합니다. 원본은 게시하지 않습니다.
+          얼굴·체형·옷차림이 바뀌었다면 다른 결과를 고르거나 수정 요청으로 고치세요. 등록된 변형본을 바꾸면
+          이 사진이 붙은 미게시 글은 다시 확인해야 합니다. 원본은 게시하지 않습니다.
         </p>
       </div>
     </Overlay>

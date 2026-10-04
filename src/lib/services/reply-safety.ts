@@ -3,11 +3,13 @@ import { releasePostAssets } from '@/lib/services/media-bindings'
 import type { PostRow } from '@/lib/services/queue'
 import { nowIso } from '@/lib/time'
 import { replySyncBlockReason } from '@/lib/services/reply-sync'
+import { replyLevel } from '@/lib/services/reply-level'
 
 type Target = {
   threads_reply_id: string; parent_reply_id: string | null; root_post_id: number | null
   status: string; is_spam: number; hidden_at: string | null; hide_status: string | null
-  is_reply_owned_by_me: number; replied_post_id: number | null
+  is_reply_owned_by_me: number; replied_post_id: number | null; caution_reason: string | null
+  gone_at: string | null
 }
 
 /** Incoming owned children are evidence even if the local target status was reset. */
@@ -24,10 +26,13 @@ export function replyPublishBlockReason(post: PostRow, opts: { checkCollection?:
   const target = db.prepare('SELECT * FROM incoming_replies WHERE threads_reply_id=?').get(post.reply_to_threads_id) as Target | undefined
   if (!target || target.replied_post_id !== post.id || target.status !== 'drafted' ||
       target.root_post_id !== post.parent_post_id || target.is_reply_owned_by_me) {
-    return '답글 대상이나 초안 연결이 변경됐습니다. 답글 관리에서 다시 확인하세요.'
+    return '답글 대상이나 초안 연결이 변경됐습니다. 댓글 관리에서 다시 확인하세요.'
   }
   const root = db.prepare("SELECT threads_media_id FROM posts WHERE id=? AND status='published'").get(target.root_post_id) as { threads_media_id: string } | undefined
   if (!root?.threads_media_id) return '원글의 게시 정보를 확인할 수 없어 답글을 중단했습니다.'
+  if (target.gone_at) return 'Threads에서 지워진 댓글이라 답글을 게시하지 않습니다.'
+  if (target.caution_reason) return '주의 댓글(만남·연락처·신상 질문·정체 의심)이라 답글을 게시하지 않습니다.'
+  if (replyLevel(target) !== 'comment') return '대댓글에는 답글을 게시하지 않습니다. 하트만 눌러 주세요.'
   return conversationBlockReason(target.threads_reply_id) ??
     (opts.checkCollection === false ? null : replySyncBlockReason(target.root_post_id))
 }

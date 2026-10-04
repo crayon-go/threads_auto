@@ -105,10 +105,15 @@ it('preserves an ignored parent and blocks newer descendants after reconciling i
     VALUES ('descendant',?,'external','Newer question',0,strftime('%Y-%m-%dT%H:%M:%SZ','now','+1 second'))`).run(rootId)
   const blocked = conversationBlockReason('descendant')
   expect(blocked).not.toBeNull()
+  // 아직 Threads 에 있는 댓글들 — 응답에 없으면 지워진 것으로 본다
+  mocks.conversation.mockResolvedValueOnce([
+    { id: 'target', text: 'Question', replied_to: { id: 'root' } },
+    { id: 'descendant', text: 'Newer question', replied_to: { id: 'external' } },
+  ])
 
   await fetchNewReplies()
 
-  expect(getReply(id)).toEqual(ignored)
+  expect({ ...getReply(id), seen_scan: null }).toEqual(ignored)
   expect(getReply(id)?.status).toBe('ignored')
   expect(hasObservedOwnedAnswer('target')).toBe(true)
   expect(conversationBlockReason('descendant')).toBe(blocked)
@@ -180,7 +185,7 @@ it('checks persisted owned answers in the final publication transaction despite 
   expect(api.publishContainer).not.toHaveBeenCalled()
 })
 
-it('preserves legitimate local publication linkage and allows a new follow-up below the answer', async () => {
+it('preserves legitimate local publication linkage and only hearts a follow-up below the answer', async () => {
   const rootId = root()
   const id = incoming(rootId)
   const postId = await approved(id)
@@ -188,10 +193,18 @@ it('preserves legitimate local publication linkage and allows a new follow-up be
   observeOwned(rootId, 'local-answer')
   const next = Number(db.prepare(`INSERT INTO incoming_replies(threads_reply_id,root_post_id,parent_reply_id,text,spam_score)
     VALUES ('follow-up',?,'local-answer','Another question',0)`).run(rootId).lastInsertRowid)
-  const followUpId = await approved(next)
+  expect(await draftReplyFor(next, { forceStatus: 'pending' })).toMatchObject({ ok: false, error: expect.stringContaining('대댓글') })
+  expect(await draftPendingReplies()).toEqual([])
+  // A follow-up draft approved before this rule must not be sent either.
+  const legacy = createDraft({ type: 'reply', text: 'Legacy follow-up answer', reply_to_threads_id: 'follow-up', parent_post_id: rootId }, { forceStatus: 'approved' })
+  if (!legacy.ok) throw new Error(legacy.error)
+  db.prepare("UPDATE incoming_replies SET status='drafted',replied_post_id=? WHERE id=?").run(legacy.id, next)
+  mocks.conversation.mockResolvedValueOnce([
+    { id: 'target', text: 'Question', replied_to: { id: 'root' } },
+    { id: 'follow-up', text: 'Another question', replied_to: { id: 'local-answer' } },
+  ])
   await fetchNewReplies()
   expect(getReply(id)).toMatchObject({ status: 'responded', replied_post_id: postId })
   expect(getPost(postId)).toMatchObject({ status: 'published', threads_media_id: 'local-answer' })
-  expect(getPost(followUpId)?.status).toBe('approved')
-  expect(replyPublishBlockReason(getPost(followUpId)!)).toBeNull()
+  expect(replyPublishBlockReason(getPost(legacy.id)!)).toContain('대댓글')
 })

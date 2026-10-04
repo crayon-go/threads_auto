@@ -28,8 +28,8 @@ import {
   type VariationOutcome,
 } from '@/lib/services/media-manager'
 import { USABLE_SCREEN_SQL } from '@/lib/services/media-screener'
-import { assetMutationBlocked, invalidateMediaPost } from '@/lib/services/media-bindings'
-import { recoverStuckVariations } from '@/lib/services/media-variants'
+import { bindActiveVariantToPendingPosts } from '@/lib/services/media-bindings'
+import { recoverStuckVariations, type VariationRefine } from '@/lib/services/media-variants'
 
 /** 동시에 돌리는 변형 수. Azure 기본 쿼터(분당 5장)와 1장당 ~2분을 곱하면 여유가 있다. */
 export const VARIATION_CONCURRENCY = 5
@@ -40,6 +40,8 @@ type Job = {
   state: 'queued' | 'running'
   /** 사람이 눌렀으면 실패 한도를 무시한다. 잡이 넣은 것은 한도를 지킨다 */
   force: boolean
+  /** 추가 변형이면 기준 변형본과 수정 요청 */
+  refine: VariationRefine | null
   queuedAt: number
   startedAt: number | null
   controller: AbortController
@@ -81,6 +83,8 @@ export type VariationJobView = {
   position: number
   /** 실행 시작 시각(epoch ms). 대기 중이면 null */
   startedAt: number | null
+  /** 수정 요청을 반영하는 추가 변형인지 */
+  refine: boolean
 }
 
 export type VariationProgress = {
@@ -102,6 +106,7 @@ export function variationProgress(): VariationProgress {
       state: j.state,
       position: j.state === 'queued' ? ++position : 0,
       startedAt: j.startedAt,
+      refine: j.refine !== null,
     })
   }
   return { jobs, recent: s.recent, concurrency: VARIATION_CONCURRENCY }
@@ -121,15 +126,25 @@ export type EnqueueResult =
  * 변형을 대기열에 넣는다. 자리가 있으면 바로 시작한다. 즉시 돌아온다.
  * 이미 들어 있으면 그대로 두고 알려 준다 (두 번 눌러도 두 번 만들지 않는다).
  */
-export function enqueueVariation(assetId: number, opts: { force?: boolean } = {}): EnqueueResult {
+export function enqueueVariation(
+  assetId: number,
+  opts: { force?: boolean; refine?: VariationRefine } = {},
+): EnqueueResult {
   recoverStuckVariations(assetId)
   const s = state()
   const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as
     | MediaAssetRow
     | undefined
   if (!asset) return { ok: false, message: '자산을 찾을 수 없습니다.' }
-  if (asset.deleted_at || asset.status === 'used') return { ok: false, message: '보관했거나 이미 사용한 사진은 변형하지 않습니다.' }
+  if (asset.deleted_at || asset.status === 'used') return { ok: false, message: '삭제했거나 이미 사용한 사진은 변형하지 않습니다.' }
   if (asset.kind !== 'image') return { ok: false, message: '비디오는 변형하지 않습니다.' }
+  if (opts.refine) {
+    // 같은 사진에는 작업이 하나만 들어간다. 조용히 무시하면 적은 수정 요청이 사라진 줄 모른다.
+    if (s.jobs.has(assetId)) return { ok: false, message: '이 사진의 변형이 아직 진행 중입니다. 끝난 뒤 다시 요청하세요.' }
+    if (asset.active_variant_id !== opts.refine.baseVariantId) {
+      return { ok: false, message: '선택된 변형본이 바뀌었습니다. 화면을 새로고침한 뒤 다시 요청하세요.' }
+    }
+  }
 
   if (!s.jobs.has(assetId)) {
     s.jobs.set(assetId, {
@@ -137,6 +152,7 @@ export function enqueueVariation(assetId: number, opts: { force?: boolean } = {}
       filename: asset.filename,
       state: 'queued',
       force: opts.force ?? false,
+      refine: opts.refine ?? null,
       queuedAt: Date.now(),
       startedAt: null,
       controller: new AbortController(),
@@ -229,13 +245,15 @@ async function runJob(job: Job) {
       return
     }
 
-    const r = await ensureVariation(asset, { force: job.force, signal: job.controller.signal })
+    const r = await ensureVariation(asset, {
+      force: job.force, signal: job.controller.signal, refine: job.refine ?? undefined,
+    })
 
     // Registered variants are immutable history. Never unlink them from queue completion.
     if ((r.status === 'created' || r.status === 'cached') && !job.controller.signal.aborted) {
-      attachToPendingPosts(job.assetId, r.path)
+      getDb().transaction(() => bindActiveVariantToPendingPosts(job.assetId)).immediate()
     }
-    remember({ assetId: job.assetId, ...describe(r, job.filename) })
+    remember({ assetId: job.assetId, ...describe(r, job.filename, Boolean(job.refine)) })
   } catch (e) {
     logError('media', `변형 작업 예외: ${job.filename}`, { error: e })
     remember({ assetId: job.assetId, ok: false, message: '변형 중 예외가 났습니다. 로그를 확인하세요.' })
@@ -245,44 +263,19 @@ async function runJob(job: Job) {
   }
 }
 
-/**
- * 이 사진이 **아직 올라가지 않은** 글에 원본으로 붙어 있으면 변형본으로 바꿔 준다.
- *
- * attachToPost 는 붙이는 시점의 변형본만 본다. 글 생성 직후에 변형을 넣으면 승인 전에
- * 만들어지는데, 그때 post_media 를 고쳐 주지 않으면 승인 큐에 "원본 그대로 올라갑니다" 가
- * 그대로 남고 실제로도 원본이 올라간다. 게시된 글은 기록이라 건드리지 않는다.
- */
-function attachToPendingPosts(assetId: number, generatedPath: string): void {
-  const db = getDb()
-  db.transaction(() => {
-    if (assetMutationBlocked(assetId)) return
-    const variant = db.prepare(`SELECT v.* FROM media_variants v JOIN media_assets a ON a.active_variant_id=v.id
-      WHERE a.id=? AND a.deleted_at IS NULL AND v.asset_id=a.id AND v.path=? AND v.source_sha256=a.source_sha256`)
-      .get(assetId, generatedPath) as { id: number; source_sha256: string; sha256: string; path: string } | undefined
-    if (!variant) return
-    const targets = db.prepare(`SELECT DISTINCT p.id FROM posts p JOIN post_media m ON m.post_id=p.id
-      WHERE m.asset_id=? AND m.kind='image' AND m.variant_id IS NULL
-      AND p.status IN ('draft','pending','approved','failed')`).all(assetId) as { id: number }[]
-    for (const target of targets) {
-      if (!invalidateMediaPost(target.id, '최종 사진이 준비됐습니다. 본문과 사진을 함께 확인하고 다시 승인하세요.')) continue
-      db.prepare(`UPDATE post_media SET variant_id=?, generated_path=?, source_sha256=?, media_sha256=?,
-        alt_text=NULL, r2_key=NULL, r2_url=NULL WHERE post_id=? AND asset_id=? AND variant_id IS NULL`)
-        .run(variant.id, variant.path, variant.source_sha256, variant.sha256, target.id, assetId)
-    }
-  }).immediate()
-}
-
-function describe(r: VariationOutcome, filename: string): { ok: boolean; message: string } {
+function describe(r: VariationOutcome, filename: string, refine: boolean): { ok: boolean; message: string } {
   switch (r.status) {
     case 'created':
-      logInfo('media', `변형 완료: ${filename}`)
-      return { ok: true, message: '변형을 만들었습니다.' }
+      logInfo('media', `${refine ? '추가 변형' : '변형'} 완료: ${filename}`)
+      return { ok: true, message: refine ? '추가 변형을 만들어 등록했습니다.' : '변형을 만들었습니다.' }
     case 'cached':
       return { ok: true, message: '이미 변형본이 있습니다.' }
     case 'cancelled':
       return { ok: true, message: '취소했습니다. 진행 중이던 요청은 과금됐을 수 있습니다.' }
     case 'filtered':
-      return { ok: false, message: `안전 필터에 막혀 사진 게시를 보류합니다. (${r.reason})` }
+      return refine
+        ? { ok: false, message: `추가 변형이 안전 필터에 막혔습니다. 기존 변형본은 그대로입니다. (${r.reason})` }
+        : { ok: false, message: `안전 필터에 막혀 사진 게시를 보류합니다. (${r.reason})` }
     case 'skipped':
       return { ok: false, message: r.reason }
     case 'failed':
@@ -304,7 +297,7 @@ export async function enqueueNextAutoVariation(): Promise<string | null> {
   const candidates = getDb()
     .prepare(
       `SELECT * FROM media_assets
-        WHERE status IN ('inbox','reserved') AND deleted_at IS NULL AND variation_token IS NULL
+        WHERE status IN ('inbox','reserved') AND deleted_at IS NULL AND set_aside_at IS NULL AND variation_token IS NULL
           AND ${USABLE_SCREEN_SQL} AND kind='image' AND variation_attempts < ?
         ORDER BY id`,
     )

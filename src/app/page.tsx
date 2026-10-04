@@ -9,6 +9,7 @@ import {
   Inbox,
   KeyRound,
   MessageCircle,
+  MessageSquareReply,
   Settings as SettingsIcon,
 } from 'lucide-react'
 import {
@@ -22,7 +23,7 @@ import {
   StatusBadge,
 } from '@/components/ui'
 import { QuotaCard } from '@/components/quota-card'
-import { countByStatus, todaysSchedule } from '@/lib/services/queue'
+import { countByStatus, getPendingCount, todaysSchedule } from '@/lib/services/queue'
 import { tokenStatus } from '@/lib/services/token-status'
 import { getSettings } from '@/lib/settings'
 import { getPersona } from '@/lib/services/persona'
@@ -41,6 +42,8 @@ export default function HomePage() {
   const token = tokenStatus(settings)
   const persona = getPersona()
   const counts = countByStatus()
+  const pendingPosts = getPendingCount('post')
+  const pendingReplies = getPendingCount('reply')
   const ready = integrationReadiness()
   const blockedAt = isMockMode() ? null : apiBlockedAt()
   const pause = isMockMode() ? null : apiPause()
@@ -134,7 +137,7 @@ export default function HomePage() {
             label="승인 대기"
             value={counts.pending}
             tone={counts.pending > 0 ? 'warn' : 'default'}
-            sub={counts.pending > 0 ? '승인 큐에서 확인하세요' : '대기 중인 글 없음'}
+            sub={counts.pending > 0 ? `게시물 ${pendingPosts} · 답글 ${pendingReplies}` : '대기 중인 글 없음'}
           />
           <Stat
             label="팔로워"
@@ -155,7 +158,7 @@ export default function HomePage() {
               icon={CalendarClock}
               action={
                 <Link href="/queue" className="text-xs text-primary underline">
-                  승인 큐
+                  게시물 승인 큐
                 </Link>
               }
             >
@@ -240,18 +243,24 @@ export default function HomePage() {
           <QuotaCard />
         </Suspense>
 
-        <div className="grid gap-3 lg:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <NavCard
             href="/queue"
             icon={Inbox}
-            title="승인 큐"
-            description={counts.pending > 0 ? `${counts.pending}건 대기 중` : '대기 중인 글 없음'}
+            title="게시물 승인 큐"
+            description={pendingPosts > 0 ? `${pendingPosts}건 대기 중` : '대기 중인 글 없음'}
+          />
+          <NavCard
+            href="/reply-queue"
+            icon={MessageSquareReply}
+            title="답글 승인 큐"
+            description={pendingReplies > 0 ? `${pendingReplies}건 대기 중` : '대기 중인 답글 없음'}
           />
           <NavCard
             href="/replies"
             icon={MessageCircle}
-            title="답글 관리"
-            description="대화 맥락에 맞는 답글을 확인합니다"
+            title="댓글 관리"
+            description="내 글에 달린 댓글에 하트와 답글을 챙깁니다"
           />
           <NavCard
             href="/analytics"

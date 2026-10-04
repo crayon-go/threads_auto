@@ -100,7 +100,7 @@ it('rechecks the incoming state after container preparation, before publishing',
   expect(api.publishContainer).not.toHaveBeenCalled()
 })
 
-it('walks through our previous reply to the earlier peer comment without duplicating the root', async () => {
+it('walks through our previous reply to the earlier peer comment but does not answer the follow-up', async () => {
   const id = incoming()
   const postId = await approvedReply(id)
   db.prepare("UPDATE posts SET status='published',threads_media_id='our-reply' WHERE id=?").run(postId)
@@ -109,9 +109,13 @@ it('walks through our previous reply to the earlier peer comment without duplica
   expect(conversationHistory(getReply(next)!)).toEqual([
     { from: 'them', text: '어떻게 생각하세요?' }, { from: 'me', text: '그 부분은 저도 공감해요.' },
   ])
-  const nestedPost = await approvedReply(next)
+  // A follow-up under our answer only gets a heart; a draft left over from before that rule is still cancelled.
+  expect(await draftReplyFor(next, { forceStatus: 'pending' })).toMatchObject({ ok: false, error: expect.stringContaining('대댓글') })
+  const legacy = createDraft({ type: 'reply', text: '예전 대댓글 답', reply_to_threads_id: 'next', parent_post_id: getReply(id)!.root_post_id }, { forceStatus: 'approved' })
+  if (!legacy.ok) throw new Error(legacy.error)
+  db.prepare("UPDATE incoming_replies SET status='drafted',replied_post_id=? WHERE id=?").run(legacy.id, next)
   expect(markSpam(id, true)).toMatchObject({ ok: true })
-  expect(getPost(nestedPost)?.status).toBe('rejected')
+  expect(getPost(legacy.id)?.status).toBe('rejected')
   expect(getPost(postId)?.status).toBe('published')
 })
 
@@ -136,11 +140,11 @@ it('does not auto-reply to unclassified comments and holds review-needed replies
   expect(getPost(result.postId)).toMatchObject({ status: 'pending', error: expect.stringContaining('사실 확인 필요') })
 })
 
-it('processes a known pending comment even when the latest fetch added nothing', async () => {
+it('only collects on the scheduled check and leaves drafting to the person', async () => {
   const id = incoming()
   await checkReplies()
-  expect(getReply(id)?.status).toBe('drafted')
-  expect(mocks.generate).toHaveBeenCalledTimes(1)
+  expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null })
+  expect(mocks.generate).not.toHaveBeenCalled()
 })
 
 it('does not revive months-old comments automatically after a restart', async () => {

@@ -272,34 +272,50 @@ describe('manual reply approval protection', () => {
     expect(replies()).toEqual([])
   })
 
-  it.each(['text', 'ownership', 'parent', 'deleted', 'local-text', 'missing-arrives'])('discards changed ancestor history during generation: %s', async (change) => {
+  // Only comments directly on my post or self-thread get a reply, so the ancestor is my own self-thread.
+  it.each(['text', 'ownership', 'parent', 'deleted', 'local-text'])('discards changed self-thread history during generation: %s', async (change) => {
     const id = incoming()
     const rootId = getReply(id)!.root_post_id
     db.prepare("UPDATE incoming_replies SET parent_reply_id='ancestor' WHERE id=?").run(id)
     if (change === 'local-text') {
       db.prepare(`INSERT INTO posts(type,text,status,threads_media_id,reply_to_threads_id)
-        VALUES ('reply','Earlier answer','published','ancestor','synthetic-root')`).run()
-    } else if (change !== 'missing-arrives') {
-      db.prepare(`INSERT INTO incoming_replies(threads_reply_id,root_post_id,parent_reply_id,text)
-        VALUES ('ancestor',?,'synthetic-root','Earlier question')`).run(rootId)
+        VALUES ('self_thread','Earlier thread','published','ancestor','synthetic-root')`).run()
+    } else {
+      db.prepare(`INSERT INTO incoming_replies(threads_reply_id,root_post_id,parent_reply_id,text,is_reply_owned_by_me)
+        VALUES ('ancestor',?,'synthetic-root','Earlier thread',1)`).run(rootId)
     }
     const finish = deferredGeneration()
     const pending = draftReplyFor(id)
-    const history = generate.mock.calls[0][0].history
-    expect(history).toEqual(change === 'missing-arrives' ? [] : [{ from: change === 'local-text' ? 'me' : 'them', text: change === 'local-text' ? 'Earlier answer' : 'Earlier question' }])
+    expect(generate.mock.calls[0][0].history).toEqual([{ from: 'me', text: 'Earlier thread' }])
     if (change === 'text') db.prepare("UPDATE incoming_replies SET text='Changed ancestor' WHERE threads_reply_id='ancestor'").run()
-    if (change === 'ownership') db.prepare("UPDATE incoming_replies SET is_reply_owned_by_me=1 WHERE threads_reply_id='ancestor'").run()
+    if (change === 'ownership') db.prepare("UPDATE incoming_replies SET is_reply_owned_by_me=0 WHERE threads_reply_id='ancestor'").run()
     if (change === 'parent') {
       db.prepare("INSERT INTO incoming_replies(threads_reply_id,root_post_id,text) VALUES ('older',?,'Older context')").run(rootId)
       db.prepare("UPDATE incoming_replies SET parent_reply_id='older' WHERE threads_reply_id='ancestor'").run()
     }
     if (change === 'deleted') db.prepare("DELETE FROM incoming_replies WHERE threads_reply_id='ancestor'").run()
     if (change === 'local-text') db.prepare("UPDATE posts SET text='Changed local answer' WHERE threads_media_id='ancestor'").run()
-    if (change === 'missing-arrives') db.prepare("INSERT INTO incoming_replies(threads_reply_id,root_post_id,text) VALUES ('ancestor',?,'Late context')").run(rootId)
     finish()
     expect(await pending).toMatchObject({ ok: false })
     expect(replies().filter((post) => post.status !== 'published')).toEqual([])
     expect(generate).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['another comment', "INSERT INTO incoming_replies(threads_reply_id,root_post_id,parent_reply_id,text) VALUES ('ancestor',?,'synthetic-root','Earlier question')"],
+    ['our reply', "INSERT INTO posts(type,text,status,threads_media_id,reply_to_threads_id,parent_post_id) VALUES ('reply','Earlier answer','published','ancestor','other',?)"],
+    ['an unknown parent', null],
+  ])('refuses a follow-up under %s without calling the model', async (_label, sql) => {
+    const id = incoming()
+    db.prepare("UPDATE incoming_replies SET parent_reply_id='ancestor' WHERE id=?").run(id)
+    if (sql) db.prepare(sql).run(getReply(id)!.root_post_id)
+    expect(await draftReplyFor(id, { forceStatus: 'pending' })).toMatchObject({ ok: false, error: expect.stringContaining('대댓글') })
+    expect(generate).not.toHaveBeenCalled()
+    expect(replies().filter((post) => post.status !== 'published')).toEqual([])
+    const reply = getReply(id)!
+    const data = new FormData()
+    for (const [key, value] of Object.entries({ reply_id: String(id), text: 'Human reply', reply_text: reply.text ?? '', draft_id: '', revision: '' })) data.set(key, value)
+    expect(await writeReplyAction(null, data)).toMatchObject({ ok: false, message: expect.stringContaining('대댓글') })
   })
 
   it('passes the captured persona and discards a result after persona changes', async () => {

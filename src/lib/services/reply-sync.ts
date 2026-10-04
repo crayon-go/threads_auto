@@ -8,6 +8,7 @@ export type ReplySyncRow = {
   post_id: number; media_id: string; credential_fingerprint: string; next_cursor: string | null
   seen_cursors: string; status: 'pending' | 'complete' | 'blocked'; pages_read: number; revision: number
   last_checked_at: string | null; last_completed_at: string | null; error: string | null
+  scan_id: number
 }
 
 export function captureReplyCredential(): ConversationCredential {
@@ -34,7 +35,7 @@ export function replySyncBlockReason(postId: number | null): string | null {
   if (!parent || parent.threads_media_id !== state.media_id || state.credential_fingerprint !== replyCredentialFingerprint(captureReplyCredential())) {
     return '계정 또는 원글 연결이 변경됐습니다. 댓글을 다시 수집한 뒤 답글을 확인하세요.'
   }
-  return state.status === 'complete' ? null : '댓글 전체 수집이 끝나지 않아 이 원글의 답글을 보류합니다. 답글 관리에서 수집 상태를 확인하세요.'
+  return state.status === 'complete' ? null : '댓글 전체 수집이 끝나지 않아 이 원글의 답글을 보류합니다. 댓글 관리에서 수집 상태를 확인하세요.'
 }
 
 export type ReplySyncView = {
@@ -59,7 +60,7 @@ export function resetReplySync(postId: number, expectedRevision: number): { ok: 
       .get(postId) as { threads_media_id: string | null } | undefined
     if (!parent?.threads_media_id) return { ok: false, message: '수집할 원글의 게시 정보를 확인할 수 없습니다.' }
     const changed = getDb().prepare(`UPDATE reply_sync_state SET media_id=?,credential_fingerprint=?,next_cursor=NULL,
-      seen_cursors='[]',status='pending',pages_read=0,revision=revision+1,last_checked_at=NULL,last_completed_at=NULL,error=NULL
+      seen_cursors='[]',status='pending',pages_read=0,revision=revision+1,scan_id=scan_id+1,last_checked_at=NULL,last_completed_at=NULL,error=NULL
       WHERE post_id=? AND revision=?`)
       .run(parent.threads_media_id, replyCredentialFingerprint(captureReplyCredential()), postId, expectedRevision)
     return changed.changes === 1

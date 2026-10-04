@@ -239,6 +239,22 @@ describe('hash-bound tunnel signatures and serving', () => {
     expect(verifyMediaSignature('media/a.jpg', 100, signMediaPath('media/a.jpg', 100), 100)).not.toBeNull()
   })
 
+  it('keeps preview URLs stable within an hour so re-renders hit the browser cache', () => {
+    const expiry = (url: string) => Number(new URL(url, 'https://app.example.invalid').searchParams.get('e'))
+    try {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-01-15T03:00:01Z'))
+      const first = mediaPreviewUrl(final, 100, digest)!
+      vi.setSystemTime(new Date('2026-01-15T03:59:59Z'))
+      expect(mediaPreviewUrl(final, 100, digest)).toBe(first)
+      expect(expiry(first) - Date.now() / 1000).toBeGreaterThanOrEqual(12 * 3600)
+      vi.setSystemTime(new Date('2026-01-15T04:00:01Z'))
+      expect(mediaPreviewUrl(final, 100, digest)).not.toBe(first)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([undefined, 100])('returns HTTP 409, not a wrong image, with width %s', async (width) => {
     fake.files.set(final, Buffer.from('replacement image'))
     const response = await GET(request(final, digest, width))

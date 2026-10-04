@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Menu,
   MessageCircle,
+  MessageSquareReply,
   ScrollText,
   Settings,
   UserRound,
@@ -33,13 +34,18 @@ type NavItem = {
    * 검사 패널을 공유한다. 라우트를 쪼개면 그 공통 부분이 화면마다 갈라진다.
    */
   children?: { view: string; label: string }[]
+  /** 승인 대기 수를 옆에 띄운다 — 게시물과 답글은 큐가 따로라 수도 따로 센다 */
+  badge?: keyof PendingCounts
 }
+
+export type PendingCounts = { posts: number; replies: number }
 
 const NAV: NavItem[] = [
   { href: '/', label: '홈', icon: LayoutDashboard },
-  { href: '/queue', label: '승인 큐', icon: Inbox },
-  { href: '/posts', label: '게시물', icon: FileText },
-  { href: '/replies', label: '답글 관리', icon: MessageCircle },
+  { href: '/posts', label: '게시물', icon: FileText, children: [{ view: 'images', label: '사용한 이미지' }] },
+  { href: '/queue', label: '게시물 승인 큐', icon: Inbox, badge: 'posts' },
+  { href: '/replies', label: '댓글 관리', icon: MessageCircle },
+  { href: '/reply-queue', label: '답글 승인 큐', icon: MessageSquareReply, badge: 'replies' },
   {
     href: '/media',
     label: '미디어',
@@ -49,6 +55,8 @@ const NAV: NavItem[] = [
       { view: 'scene', label: '인물 없음' },
       { view: 'person', label: '인물' },
       { view: 'blocked', label: '격리' },
+      { view: 'aside', label: '보관한 사진' },
+      { view: 'archived', label: '삭제함' },
     ],
   },
   { href: '/studio', label: '이미지 생성', icon: Wand2 },
@@ -73,7 +81,7 @@ export function AppShell({
   headerStatus,
   children,
 }: {
-  pendingCount: number
+  pendingCount: PendingCounts
   headerStatus: ReactNode
   children: ReactNode
 }) {
@@ -151,7 +159,7 @@ export function AppShell({
  * Suspense 를 요구하므로 이 조각만 떼어 감싼다 (지금 모든 페이지가 force-dynamic 이라
  * 실제로 지연되지는 않는다).
  */
-function NavListWithView(props: { pathname: string; pendingCount: number }) {
+function NavListWithView(props: { pathname: string; pendingCount: PendingCounts }) {
   return (
     <Suspense fallback={<NavList {...props} view="" />}>
       <NavListInner {...props} />
@@ -159,7 +167,7 @@ function NavListWithView(props: { pathname: string; pendingCount: number }) {
   )
 }
 
-function NavListInner(props: { pathname: string; pendingCount: number }) {
+function NavListInner(props: { pathname: string; pendingCount: PendingCounts }) {
   const view = useSearchParams().get('view') ?? ''
   return <NavList {...props} view={view} />
 }
@@ -170,13 +178,14 @@ function NavList({
   view,
 }: {
   pathname: string
-  pendingCount: number
+  pendingCount: PendingCounts
   view: string
 }) {
   return (
     <nav aria-label="주요 메뉴" className="flex flex-col gap-0.5 p-2">
-      {NAV.map(({ href, label, icon: Icon, children }) => {
+      {NAV.map(({ href, label, icon: Icon, children, badge }) => {
         const active = isActive(pathname, href)
+        const count = badge ? pendingCount[badge] : 0
         return (
           <div key={href} className="flex flex-col gap-0.5">
             <Link
@@ -190,7 +199,7 @@ function NavList({
             >
               <Icon size={18} aria-hidden />
               <span className="flex-1">{label}</span>
-              {href === '/queue' && pendingCount > 0 ? (
+              {count > 0 ? (
                 <span
                   className="tnum inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[13px] font-semibold"
                   style={{
@@ -198,7 +207,7 @@ function NavList({
                     color: 'var(--status-pending)',
                   }}
                 >
-                  {pendingCount}
+                  {count}
                 </span>
               ) : null}
             </Link>

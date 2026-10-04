@@ -29,7 +29,7 @@ export const metadata: Metadata = {
 const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('threads-auto-theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark')}}catch(e){}})()`
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const pendingCount = getPendingCount()
+  const pendingCount = { posts: getPendingCount('post'), replies: getPendingCount('reply') }
 
   return (
     <html lang="ko" suppressHydrationWarning>

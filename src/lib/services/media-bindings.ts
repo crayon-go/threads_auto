@@ -20,6 +20,35 @@ export function invalidateMediaPost(postId: number, message: string): boolean {
     .run(message, nowIso(), postId).changes === 1
 }
 
+/**
+ * 아직 올라가지 않은 글의 첨부를 이 사진의 현재 등록 변형본으로 맞추고, 그 글은 다시 확인받게 한다.
+ * 원본으로 붙어 있던 글과 예전 변형본으로 붙어 있던 글 모두 대상이다. 게시된 글은 기록이라 건드리지 않는다.
+ * 호출하는 쪽의 트랜잭션 안에서 부른다.
+ */
+export function bindActiveVariantToPendingPosts(assetId: number): void {
+  const db = getDb()
+  if (assetMutationBlocked(assetId)) return
+  const variant = db.prepare(`SELECT v.* FROM media_variants v JOIN media_assets a ON a.active_variant_id=v.id
+    WHERE a.id=? AND a.deleted_at IS NULL AND v.asset_id=a.id AND v.source_sha256=a.source_sha256`)
+    .get(assetId) as { id: number; source_sha256: string; sha256: string; path: string } | undefined
+  if (!variant) return
+  const targets = db.prepare(`SELECT p.id, MAX(m.variant_id IS NOT NULL) AS replaced FROM posts p
+    JOIN post_media m ON m.post_id=p.id
+    WHERE m.asset_id=? AND m.kind='image' AND (m.variant_id IS NULL OR m.variant_id<>?)
+      AND p.status IN ('draft','pending','approved','failed') GROUP BY p.id`)
+    .all(assetId, variant.id) as { id: number; replaced: number }[]
+  for (const target of targets) {
+    const message = target.replaced
+      ? '최종 사진이 바뀌었습니다. 본문과 사진을 함께 확인하고 다시 승인하세요.'
+      : '최종 사진이 준비됐습니다. 본문과 사진을 함께 확인하고 다시 승인하세요.'
+    if (!invalidateMediaPost(target.id, message)) continue
+    db.prepare(`UPDATE post_media SET variant_id=?, generated_path=?, source_sha256=?, media_sha256=?,
+      alt_text=NULL, r2_key=NULL, r2_url=NULL WHERE post_id=? AND asset_id=? AND kind='image'
+        AND (variant_id IS NULL OR variant_id<>?)`)
+      .run(variant.id, variant.path, variant.source_sha256, variant.sha256, target.id, assetId, variant.id)
+  }
+}
+
 /** Structural validation is synchronous; file bytes are checked by media-integrity before sending. */
 export function mediaBindingError(postId: number, allowAvailable = false): string | null {
   const post = getPost(postId)

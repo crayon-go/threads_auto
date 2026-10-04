@@ -17,7 +17,7 @@ const actions = vi.hoisted(() => ({
 }))
 const replies = vi.hoisted(() => ({
   writeReplyAction: vi.fn(), draftNow: vi.fn(), ignore: vi.fn(), reset: vi.fn(),
-  setSpam: vi.fn(), toggleHide: vi.fn(),
+  setSpam: vi.fn(), toggleHide: vi.fn(), setLikedAction: vi.fn(), setCautionAction: vi.fn(),
 }))
 vi.mock('../src/app/posts/actions', () => actions)
 vi.mock('../src/app/replies/actions', () => replies)
@@ -118,7 +118,7 @@ it('saves a direct reply as a pending draft and links the returned post without 
   fireEvent.change(screen.getByLabelText('직접 쓸 답글'), { target: { value: 'My reply' } })
   await act(async () => fireEvent.submit(screen.getByLabelText('직접 쓸 답글').closest('form')!))
   expect(Object.fromEntries(replies.writeReplyAction.mock.calls[0][1] as FormData)).toEqual({ reply_id: '12', text: 'My reply', reply_text: 'Original comment', draft_id: '', revision: '' })
-  expect(screen.getByRole('link', { name: '게시물 #88 확인' }).getAttribute('href')).toBe('/queue?post=88#post-88')
+  expect(screen.getByRole('link', { name: '게시물 #88 확인' }).getAttribute('href')).toBe('/reply-queue?post=88#post-88')
   expect(screen.queryByLabelText('직접 쓸 답글')).toBeNull()
   expect(actions.publishNowAction).not.toHaveBeenCalled()
 })
@@ -154,4 +154,31 @@ it('does not label a cancelled local draft as sent when the comment was answered
   expect(screen.getByText(/게시 완료됐다는 의미는 아닙니다/)).toBeDefined()
   expect(screen.queryByRole('link', { name: '보낸 답글 기록' })).toBeNull()
   expect(screen.getByRole('link', { name: '답글 초안 확인' })).toBeDefined()
+})
+
+it('opens the comment itself and records the heart in one click, with a way back', async () => {
+  replies.setLikedAction.mockResolvedValue({ ok: true, message: 'Recorded' })
+  const props: ReplyCardProps = {
+    id: 21, author: 'reader', text: 'Nice post', permalink: 'https://threads.example/c21', status: 'responded',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: null, draftStatusLabel: null, draftStatus: null, draftPostId: null, draftRevision: null,
+    own: false, claudeReady: false, canCallApi: true, likeEligible: true, liked: false,
+    followUps: [{ id: 22, author: 'reader', text: 'Thanks', replyTo: 'me', timeLabel: 'now', openHref: 'https://threads.example/c22',
+      liked: false, likeEligible: true, cautionReason: null, isSpam: false, hidden: false, depth: 3 }],
+  }
+  const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
+  const links = screen.getAllByRole('link', { name: '하트 누르러 가기' })
+  expect(links.map(a => [a.getAttribute('href'), a.getAttribute('target')])).toEqual([
+    ['https://threads.example/c21', '_blank'], ['https://threads.example/c22', '_blank'],
+  ])
+  // 같은 곳을 여는 'Threads에서 열기' 는 따로 두지 않는다
+  expect(screen.queryByRole('link', { name: 'Threads에서 열기' })).toBeNull()
+  await act(async () => { fireEvent.click(links[0]) })
+  expect(replies.setLikedAction).toHaveBeenCalledExactlyOnceWith(21, true)
+
+  rerender(<Frame><ReplyCard {...props} liked /></Frame>)
+  expect(screen.getByRole('button', { name: '하트 눌렀음' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('link', { name: 'Threads에서 열기' }).getAttribute('href')).toBe('https://threads.example/c21')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '하트 눌렀음' })) })
+  expect(replies.setLikedAction).toHaveBeenLastCalledWith(21, false)
 })

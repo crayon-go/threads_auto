@@ -10,14 +10,14 @@ import { MediaIntegrityError, verifyPostMedia } from '../src/lib/services/media-
 import { publishPost, setMediaUrlResolver } from '../src/lib/services/publisher'
 import { generateNewPost } from '../src/lib/services/content-generator'
 import { enqueueNextAutoVariation, enqueueVariation, variationProgress } from '../src/lib/services/variation-queue'
-import { queueVariation } from '../src/app/media/actions'
+import { queueVariation, refineVariation, selectVariant } from '../src/app/media/actions'
 import type { MediaAssetRow, VariationOutcome } from '../src/lib/services/media-manager'
 
 const fake = vi.hoisted(() => ({
   bytes: new Map<string, Buffer>(),
   reads: [] as string[],
   forbidden: [] as string[],
-  ensure: vi.fn<(asset: MediaAssetRow, opts?: { force?: boolean; signal?: AbortSignal }) => Promise<VariationOutcome>>(),
+  ensure: vi.fn<(asset: MediaAssetRow, opts?: { force?: boolean; signal?: AbortSignal; refine?: { baseVariantId: number; guide: string } }) => Promise<VariationOutcome>>(),
   cleanup: vi.fn<() => Promise<void>>(),
   ai: vi.fn(),
 }))
@@ -36,6 +36,7 @@ vi.mock('@/lib/services/media-screener', () => ({
 vi.mock('@/lib/media/file-hash', async () => import('../src/lib/media/file-hash'))
 vi.mock('@/lib/media/paths', async () => import('../src/lib/media/paths'))
 vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
+vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
 vi.mock('@/lib/media/image-prep', async () => import('../src/lib/media/image-prep'))
 vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: () => true }))
 vi.mock('@/lib/clients/claude', () => ({
@@ -306,7 +307,7 @@ describe('publisher with real binding and byte verification', () => {
 })
 
 describe('variation queue, binding and recovery', () => {
-  it.each(['created', 'cached'] as const)('%s binds only unbound mutable rows, invalidating approval but retaining chosen variants and history', async (status) => {
+  it.each(['created', 'cached'] as const)('%s rebinds unpublished rows to the new active variant, invalidating approval but retaining published history', async (status) => {
     const owned = addAsset('queue', false)
     const pending = draft([owned])
     const approved = draft([owned], 'approved')
@@ -319,7 +320,7 @@ describe('variation queue, binding and recovery', () => {
     const posted = draft([owned])
     db.prepare("UPDATE posts SET status='published' WHERE id=?").run(posted)
     db.prepare('UPDATE media_assets SET used_by_post_id=? WHERE id=?').run(approved, owned)
-    const preserved = [chosen, posted, postedUnbound].map((id) => ({ post: getPost(id), media: getPostMedia(id) }))
+    const preserved = [posted, postedUnbound].map((id) => ({ post: getPost(id), media: getPostMedia(id) }))
     const active = addVariant(owned, 'active')
     const registry = db.prepare('SELECT * FROM media_variants ORDER BY id').all()
     const files = new Map(fake.bytes)
@@ -330,15 +331,16 @@ describe('variation queue, binding and recovery', () => {
     await vi.runAllTimersAsync()
     expect(fake.ensure).toHaveBeenCalledTimes(1)
     expect(variationProgress()).toMatchObject({ jobs: [], recent: [{ assetId: owned, ok: true }] })
-    for (const id of [pending, approved]) {
+    for (const id of [pending, approved, chosen]) {
       expect(getPostMedia(id)[0]).toMatchObject({ asset_id: owned, variant_id: active, generated_path: final,
         source_sha256: asset(owned).source_sha256, media_sha256: hash(fake.bytes.get(final)!),
         alt_text: null, r2_key: null, r2_url: null })
       expect(getPost(id)).toMatchObject({ status: 'pending', content_revision: id === approved ? 5 : 1,
         threads_container_id: null, container_fingerprint: null, publish_checked_at: null, text: 'Synthetic caption' })
     }
-    expect([chosen, posted, postedUnbound].map((id) => ({ post: getPost(id), media: getPostMedia(id) }))).toEqual(preserved)
-    expect(getPostMedia(chosen)[0].variant_id).toBe(chosenVariant)
+    expect([posted, postedUnbound].map((id) => ({ post: getPost(id), media: getPostMedia(id) }))).toEqual(preserved)
+    expect(getPostMedia(posted)[0].variant_id).toBe(chosenVariant)
+    expect(getPost(chosen)?.error).toContain('최종 사진이 바뀌었습니다')
     expect(db.prepare('SELECT * FROM media_variants ORDER BY id').all()).toEqual(registry)
     expect(fake.bytes).toEqual(files)
     await expect(verifyPostMedia(approved)).resolves.toBeUndefined()
@@ -410,5 +412,53 @@ describe('variation queue, binding and recovery', () => {
       expect.objectContaining({ force: entry === 'manual', signal: expect.any(AbortSignal) }))
     expect(asset(fresh)).toEqual(beforeFresh)
     expect(variationProgress().jobs).toEqual([])
+  })
+})
+
+describe('choosing and refining the registered variant', () => {
+  it('registers an earlier result, rebinding unpublished posts but leaving published history', async () => {
+    const owned = addAsset('choose')
+    const first = asset(owned).active_variant_id!
+    const second = addVariant(owned, 'second')
+    const pending = draft([owned])
+    const posted = draft([owned])
+    db.prepare("UPDATE posts SET status='published' WHERE id=?").run(posted)
+    const history = getPostMedia(posted)
+    expect(await selectVariant(owned, first)).toEqual({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })
+    expect(asset(owned).active_variant_id).toBe(first)
+    expect(getPostMedia(pending)[0]).toMatchObject({ variant_id: first, alt_text: null, r2_key: null })
+    expect(getPost(pending)?.error).toContain('최종 사진이 바뀌었습니다')
+    expect(getPostMedia(posted)).toEqual(history)
+    expect(getPostMedia(posted)[0].variant_id).toBe(second)
+    expect(await selectVariant(owned, first)).toEqual({ ok: true, message: '이미 등록된 변형본입니다.' })
+  })
+
+  it.each(['tampered', 'other-asset', 'stale-source', 'leased'] as const)('refuses to register a %s result', async (kind) => {
+    const owned = addAsset(`refuse-${kind}`)
+    const first = asset(owned).active_variant_id!
+    const second = addVariant(owned, 'second')
+    let target = first
+    if (kind === 'tampered') fake.bytes.set(db.prepare('SELECT path FROM media_variants WHERE id=?').pluck().get(first) as string, Buffer.from('changed'))
+    if (kind === 'other-asset') target = asset(addAsset('someone-else')).active_variant_id!
+    if (kind === 'stale-source') db.prepare("UPDATE media_variants SET source_sha256='old' WHERE id=?").run(first)
+    if (kind === 'leased') db.prepare("UPDATE media_assets SET variation_token='busy',variation_started_at=? WHERE id=?")
+      .run(new Date().toISOString(), owned)
+    expect((await selectVariant(owned, target)).ok).toBe(false)
+    expect(asset(owned).active_variant_id).toBe(second)
+  })
+
+  it('queues one guided refinement of the registered variant and rejects a stale or duplicate request', async () => {
+    const owned = addAsset('refine')
+    const active = asset(owned).active_variant_id!
+    const older = addVariant(owned, 'older')
+    db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(active, owned)
+    expect((await refineVariation(owned, active, '   ')).ok).toBe(false)
+    expect((await refineVariation(owned, older, '액자만 바꿔 주세요')).ok).toBe(false)
+    expect((await refineVariation(owned, active, '액자만 바꿔 주세요')).ok).toBe(true)
+    expect((await refineVariation(owned, active, '한 번 더')).ok).toBe(false)
+    expect((await selectVariant(owned, older)).ok).toBe(false)
+    await vi.runAllTimersAsync()
+    expect(fake.ensure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: owned }),
+      expect.objectContaining({ force: true, refine: { baseVariantId: active, guide: '액자만 바꿔 주세요' } }))
   })
 })

@@ -4,7 +4,7 @@ import { useActionState, useState } from 'react'
 import { Save, X } from 'lucide-react'
 import { updatePostAction, type ActionResult } from '@/app/posts/actions'
 import type { PostRow } from '@/lib/services/queue'
-import { TEXT_LIMIT, validateTopicTag } from '@/lib/status'
+import { TEXT_LIMIT, queueHref, validateTopicTag } from '@/lib/status'
 import { parseDbTime } from '@/lib/time'
 import { ACTION_NETWORK_ERROR, useActionNotice } from './action-notice'
 import { Button, SubmitButton } from './button'
@@ -30,7 +30,7 @@ export function PostEditor({ post, onDone, disabled = false }: {
     let result: ActionResult
     try { result = await updatePostAction(prev, data) }
     catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
-    notify({ ...result, postId: post.id, ...(result.ok ? { href: `/queue?post=${post.id}#post-${post.id}` } : {}) })
+    notify({ ...result, postId: post.id, ...(result.ok ? { href: queueHref(post) } : {}) })
     if (result.ok) onDone()
     return result
   }, null)

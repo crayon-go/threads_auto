@@ -113,7 +113,12 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
   hidden_at            TEXT,              -- 수동 '숨기기' 실행 시각
   replied_post_id      INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 우리가 단 답글
   status               TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','drafted','responded','ignored')),
-  fetched_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+  fetched_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  liked_at             TEXT,              -- Threads 에서 하트를 눌렀다고 사람이 표시한 시각. API 에 좋아요가 없다
+  caution_reason       TEXT,              -- 만남·연락처·신상 질문·정체 의심. 하트도 답글도 하지 않고 표시만 한다
+  caution_cleared_at   TEXT,              -- 사람이 주의를 해제한 시각. 주의 규칙이 다시 표시하지 않는다
+  seen_scan            INTEGER,           -- 마지막으로 이 댓글을 본 수집 회차 (reply_sync_state.scan_id)
+  gone_at              TEXT               -- 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다. 화면에서 뺀다
 );
 CREATE INDEX IF NOT EXISTS idx_incoming_status ON incoming_replies(status);
 CREATE INDEX IF NOT EXISTS idx_incoming_root   ON incoming_replies(root_post_id);
@@ -129,7 +134,8 @@ CREATE TABLE IF NOT EXISTS reply_sync_state (
   revision INTEGER NOT NULL DEFAULT 0,
   last_checked_at TEXT,
   last_completed_at TEXT,
-  error TEXT
+  error TEXT,
+  scan_id INTEGER NOT NULL DEFAULT 0       -- 처음부터 다시 읽을 때마다 1씩 오른다. 0 은 회차 기록 전에 시작한 수집
 );
 CREATE INDEX IF NOT EXISTS idx_reply_sync_status ON reply_sync_state(status,last_checked_at);
 
@@ -182,6 +188,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
   variation_token TEXT,
   variation_started_at TEXT,
   deleted_at TEXT,
+  -- 보관한 사진: 글 밖에서 쓴 사진(프로필 사진 등). 값이 있으면 게시 배정·자동 변형·검사에서 뺀다.
+  set_aside_at TEXT,
   import_key TEXT UNIQUE,
   import_fingerprint TEXT
 );
@@ -193,7 +201,9 @@ CREATE TABLE IF NOT EXISTS media_variants (
   source_sha256 TEXT NOT NULL,
   sha256 TEXT NOT NULL,
   path TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  parent_variant_id INTEGER REFERENCES media_variants(id),
+  guide TEXT
 );
 
 -- 이미지 생성(/studio) 잡. 고품질 8장이 8분 넘게 걸려 Server Action 안에서 끝낼 수 없다.

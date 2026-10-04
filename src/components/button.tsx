@@ -20,6 +20,10 @@ const SIZE_CLASS: Record<Size, string> = {
   md: 'min-h-[44px] md:min-h-[36px] px-3.5 text-[15px]',
 }
 
+/** 버튼처럼 보여야 하는 링크용 — 새 탭을 열어야 해서 <button> 으로 감쌀 수 없는 경우 */
+export const buttonClass = (variant: Variant = 'secondary', size: Size = 'md') =>
+  `inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-md)] font-semibold whitespace-nowrap no-underline transition-[background-color,box-shadow,filter] duration-[180ms] ease-out ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]}`
+
 export function Button({
   children,
   variant = 'secondary',
@@ -50,6 +54,37 @@ export function Button({
       ) : null}
       {children}
     </button>
+  )
+}
+
+/** 버튼 모양의 다운로드 링크. 같은 출처 URL 이어야 download 파일명이 적용된다. */
+export function DownloadButton({
+  href,
+  filename,
+  children,
+  icon: Icon,
+  variant = 'secondary',
+  size = 'sm',
+  title,
+}: {
+  href: string
+  filename: string
+  children: ReactNode
+  icon?: LucideIcon
+  variant?: Variant
+  size?: Size
+  title?: string
+}) {
+  return (
+    <a
+      href={href}
+      download={filename}
+      title={title}
+      className={buttonClass(variant, size)}
+    >
+      {Icon ? <Icon size={14} aria-hidden /> : null}
+      {children}
+    </a>
   )
 }
 

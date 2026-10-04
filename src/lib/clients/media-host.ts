@@ -91,8 +91,9 @@ export function verifyMediaSignature(
 export function mediaPreviewUrl(localPath: string, maxWidth?: number, expectedSha256?: string): string | null {
   if (!isInsideMedia(localPath)) return null
   const relPath = relativeToProject(localPath)
-  // 화면을 열어 둔 채 오래 두더라도 이미지가 깨지지 않을 만큼만 (12시간)
-  const expires = Math.floor(Date.now() / 1000) + 12 * 60 * 60
+  // 12시간 이상 유효. 정시로 올려 한 시간 안에는 같은 URL 이 나오게 한다 — 다시 그릴 때마다
+  // URL 이 바뀌면 브라우저가 캐시를 못 쓰고 모든 이미지를 새로 받아 화면이 깜빡인다.
+  const expires = Math.ceil((Date.now() / 1000 + 12 * 60 * 60) / 3600) * 3600
   const qs = new URLSearchParams({ p: relPath, e: String(expires), s: signMediaPath(relPath, expires, expectedSha256) })
   if (expectedSha256 !== undefined) qs.set('h', expectedSha256)
   if (maxWidth) qs.set('w', String(maxWidth))

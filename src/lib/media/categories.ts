@@ -29,7 +29,25 @@ export function isCategoryKey(v: unknown): v is CategoryKey {
   return typeof v === 'string' && v in CATEGORIES
 }
 
-/** DB 에 저장된 키를 화면용 한글 라벨로. 모르는 값이면 null (배지를 달지 않는다). */
-export function categoryLabel(key: string | null): string | null {
+/**
+ * 인물 사진의 카테고리. 사람이 등록할 때 정한다 — AI 판정 목록(CATEGORY_KEYS)에 넣으면
+ * 인물 없는 사진에도 이 키가 매겨지므로 따로 둔다.
+ */
+export const PERSON_CATEGORIES = {
+  stewardess: '스튜어디스',
+} as const
+
+export type PersonCategoryKey = keyof typeof PERSON_CATEGORIES
+
+export function isPersonCategoryKey(v: unknown): v is PersonCategoryKey {
+  return typeof v === 'string' && Object.hasOwn(PERSON_CATEGORIES, v)
+}
+
+/**
+ * DB 에 저장된 키를 화면용 한글 라벨로. 모르는 값이면 null (배지를 달지 않는다).
+ * 인물 사진은 검사가 인물 없는 사진용 키를 채워 둘 수 있어 인물 카테고리만 인정한다.
+ */
+export function categoryLabel(key: string | null, subject?: string | null): string | null {
+  if (subject === 'person') return isPersonCategoryKey(key) ? PERSON_CATEGORIES[key] : null
   return isCategoryKey(key) ? CATEGORIES[key] : null
 }

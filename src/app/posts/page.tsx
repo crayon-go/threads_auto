@@ -4,13 +4,14 @@ import { Card, EmptyState, PageHeader, StatusBadge, Table, Td, Th } from '@/comp
 import { MediaStrip } from '@/components/media-strip'
 import { postMediaViews } from '@/lib/media/post-preview'
 import { getPost, listPosts } from '@/lib/services/queue'
-import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, STATUS_META, type PostStatus } from '@/lib/status'
+import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, STATUS_META, queueHref, type PostStatus } from '@/lib/status'
 import { formatSeoul } from '@/lib/time'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { ComposeForm } from './compose-form'
 import { PostRow } from './row-actions'
+import { UsedImages } from './used-images'
 
 export const dynamic = 'force-dynamic'
 
@@ -27,8 +28,12 @@ const COLUMN_COUNT = 7
  */
 const NARROW_HIDE = 'hidden whitespace-nowrap xl:table-cell'
 
-export default async function PostsPage({ searchParams }: { searchParams: Promise<{ post?: string | string[]; status?: string | string[] }> }) {
+export default async function PostsPage({ searchParams }: { searchParams: Promise<{ post?: string | string[]; status?: string | string[]; view?: string | string[]; page?: string | string[] }> }) {
   const query = await searchParams
+  if (query.view === 'images') {
+    const page = typeof query.page === 'string' && /^\d{1,6}$/.test(query.page) ? Math.max(1, Number(query.page)) : 1
+    return <UsedImages page={page} />
+  }
   const postId = typeof query.post === 'string' && /^\d+$/.test(query.post) && Number.isSafeInteger(Number(query.post)) && Number(query.post) > 0 ? Number(query.post) : undefined
   const status = typeof query.status === 'string' && Object.hasOwn(STATUS_META, query.status) ? query.status as PostStatus : undefined
   const selected = postId ? getPost(postId) : undefined
@@ -57,8 +62,9 @@ export default async function PostsPage({ searchParams }: { searchParams: Promis
           {(Object.keys(STATUS_META) as PostStatus[]).map((value) => (
             <Link key={value} href={`/posts?status=${value}`} className="text-primary underline" aria-current={status === value ? 'page' : undefined}>{STATUS_META[value].label}</Link>
           ))}
-          <Link href="/queue" className="text-primary underline">승인 큐</Link>
-          <Link href="/replies" className="text-primary underline">답글 관리</Link>
+          <Link href="/queue" className="text-primary underline">게시물 승인 큐</Link>
+          <Link href="/reply-queue" className="text-primary underline">답글 승인 큐</Link>
+          <Link href="/replies" className="text-primary underline">댓글 관리</Link>
         </nav>
         {query.post !== undefined ? <p className="text-xs text-muted-foreground">{postId ? `게시물 #${postId} 조회` : '올바른 게시물 ID가 아닙니다.'}</p> : null}
 
@@ -146,7 +152,7 @@ export default async function PostsPage({ searchParams }: { searchParams: Promis
                             </details>
                             <div className="mt-1 flex flex-wrap gap-2 text-xs">
                               <Link href={`/posts?post=${p.id}#post-${p.id}`} className="text-primary underline">#{p.id} 기록</Link>
-                              {['pending', 'draft'].includes(p.status) ? <Link href={`/queue?post=${p.id}#post-${p.id}`} className="text-primary underline">승인 큐</Link> : null}
+                              {['pending', 'draft'].includes(p.status) ? <Link href={queueHref(p)} className="text-primary underline">승인 큐</Link> : null}
                               {p.parent_post_id ? <Link href={`/posts?post=${p.parent_post_id}#post-${p.parent_post_id}`} className="text-primary underline">원글</Link> : null}
                             </div>
                             {/* 좁은 화면에서 숨긴 열을 여기서 대신 보여준다 */}

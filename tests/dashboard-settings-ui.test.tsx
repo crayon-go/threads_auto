@@ -21,7 +21,7 @@ vi.mock('@/lib/env', () => ({
 }))
 vi.mock('@/lib/api-block', () => ({ apiPause: mocks.pause, apiBlockedAt: mocks.blockedAt }))
 vi.mock('@/lib/services/queue', () => ({
-  todaysSchedule: mocks.schedule, countByStatus: () => ({ pending: 0, failed: 0 }),
+  todaysSchedule: mocks.schedule, countByStatus: () => ({ pending: 0, failed: 0 }), getPendingCount: () => 0,
 }))
 vi.mock('@/lib/services/persona', () => ({ getPersona: () => ({ name: 'Test' }) }))
 vi.mock('@/lib/activity-log', () => ({ recentLogs: () => [] }))
