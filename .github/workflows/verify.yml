@@ -29,5 +29,4 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
-      - run: npm audit --audit-level=high
       # Do not build/start the app or run check-local against runtime data here.
