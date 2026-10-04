@@ -36,18 +36,18 @@ export type CommentGroup = {
   rootPublishedAt: string | null
   comments: CommentItem[]
   /** 필터와 무관한 이 글 전체의 수 — 접힌 상태에서도 남은 일을 보여 준다 */
-  counts: { total: number; replyWaiting: number; drafted: number; likeWaiting: number; caution: number; blank: number }
+  counts: { total: number; replyWaiting: number; drafted: number; likeWaiting: number; caution: number; blank: number; declined: number }
   /** 아직 초안이 없는 답글 대기 댓글 — 필터와 무관하다. '이 글 답글 초안 만들기' 가 이 순서로 만든다 */
   draftTargets: number[]
 }
 
-export type CommentFilter = 'all' | 'reply' | 'like' | 'caution' | 'blank'
+export type CommentFilter = 'all' | 'reply' | 'like' | 'caution' | 'blank' | 'declined'
 
 /**
  * 댓글 하나가 들어가는 칸. 칸끼리 겹치지 않아서 합이 전체 댓글 수와 맞는다.
  * 하트 대기는 다른 축이라 여기에 넣지 않는다 (답글 대기이면서 하트 대기일 수 있다).
  */
-export type CommentBucket = 'reply' | 'drafted' | 'blank' | 'follow_up' | 'caution' | 'spam' | 'responded' | 'ignored'
+export type CommentBucket = 'reply' | 'drafted' | 'blank' | 'follow_up' | 'caution' | 'spam' | 'responded' | 'declined' | 'ignored'
 
 type Row = ReplyView & { draft_permalink: string | null }
 type OwnPost = { threads_media_id: string; type: string; text: string; reply_to_threads_id: string | null }
@@ -83,6 +83,8 @@ export function bucketOf(c: CommentItem): CommentBucket {
   if (c.level === 'follow_up') return 'follow_up'
   if (c.status === 'drafted') return 'drafted'
   if (c.status === 'new') return 'reply'
+  // 답글 승인 큐에서 거절한 댓글 — 사람이 응답하지 않기로 한 것 중 따로 본다
+  if (c.declined_at) return 'declined'
   return 'ignored'
 }
 
@@ -91,6 +93,7 @@ function matches(c: CommentItem, filter: CommentFilter): boolean {
   if (filter === 'like') return likeEligible(c) && !c.liked_at
   if (filter === 'caution') return Boolean(c.caution_reason)
   if (filter === 'blank') return bucketOf(c) === 'blank'
+  if (filter === 'declined') return bucketOf(c) === 'declined'
   return true
 }
 
@@ -181,6 +184,7 @@ function buildGroups(rootLimit: number): CommentGroup[] {
       likeWaiting: all.filter(c => likeEligible(c) && !c.liked_at).length,
       caution: all.filter(c => c.caution_reason).length,
       blank: all.filter(c => bucketOf(c) === 'blank').length,
+      declined: all.filter(c => bucketOf(c) === 'declined').length,
     }
     // 오래된 댓글부터 — 먼저 단 사람이 먼저 답을 받는다
     const draftTargets = all.filter(c => bucketOf(c) === 'reply')
@@ -214,7 +218,7 @@ export function replyDraftTargets(): number[] {
 }
 
 export function commentStats(): CommentStats {
-  const buckets: Record<CommentBucket, number> = { reply: 0, drafted: 0, blank: 0, follow_up: 0, caution: 0, spam: 0, responded: 0, ignored: 0 }
+  const buckets: Record<CommentBucket, number> = { reply: 0, drafted: 0, blank: 0, follow_up: 0, caution: 0, spam: 0, responded: 0, declined: 0, ignored: 0 }
   let total = 0
   let likeWaiting = 0
   for (const group of buildGroups(-1)) {

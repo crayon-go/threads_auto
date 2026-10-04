@@ -15,6 +15,7 @@ import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
 import type { VoiceKey } from '@/lib/services/voice'
 import { regenerateAction } from './actions'
+import { regenerateReplyAction } from '../replies/actions'
 import {
   approveAction,
   publishNowAction,
@@ -84,6 +85,9 @@ export function QueueCard({
   const needsConfirmation = Boolean(post.publication_uncertain || (post.threads_container_id && !post.container_fingerprint))
   const editable = ['draft', 'pending', 'approved', 'failed', 'rejected'].includes(post.status)
   const busy = pending || regenerating || Boolean(post.generation_token) || needsConfirmation || !editable
+  // 답글은 댓글에 맞춰 새로 쓴다 — 말투 선택은 글에만 있다. 거절은 "이 댓글엔 답하지 않는다" 는 뜻이다.
+  const isReply = post.type === 'reply'
+  const canRegenerate = post.type === 'post' || isReply
 
   async function report(fn: () => Promise<ActionResult>) {
     let result: ActionResult
@@ -222,15 +226,19 @@ export function QueueCard({
               size="sm"
               icon={RefreshCw}
               loading={regenerating}
-              disabled={busy || editing || rejecting || post.type !== 'post'}
+              disabled={busy || editing || rejecting || !canRegenerate}
               title={
-                empty
-                  ? 'AI로 본문을 생성합니다 (30~60초)'
-                  : '같은 미디어로 본문만 다시 씁니다 (30~60초)'
+                isReply
+                  ? '같은 댓글에 답글 초안을 새로 만듭니다 (30~60초). 지금 초안은 취소됩니다'
+                  : empty
+                    ? 'AI로 본문을 생성합니다 (30~60초)'
+                    : '같은 미디어로 본문만 다시 씁니다 (30~60초)'
               }
               onClick={() =>
                 startRegenerate(() =>
-                  report(() => regenerateAction(post.id, {
+                  report(() => isReply
+                    ? regenerateReplyAction(post.id, post.content_revision)
+                    : regenerateAction(post.id, {
                       voice: nextVoice === '' ? undefined : (nextVoice as VoiceKey),
                       expectedRevision: post.content_revision,
                     })),
@@ -240,26 +248,28 @@ export function QueueCard({
             >
               {regenerating ? `생성 중… ${regenSec}초` : empty ? 'AI 생성' : '다시 생성'}
             </Button>
-            <select
-              aria-label="다시 생성할 때 쓸 말투"
-              value={nextVoice}
-              onChange={(e) => setNextVoice(e.target.value)}
-              disabled={busy || editing || rejecting || post.type !== 'post'}
-              className="min-h-[36px] cursor-pointer rounded-[var(--radius-md)] border border-border bg-card px-2 text-[13px] text-muted-foreground disabled:opacity-60"
-            >
-              {VOICE_CHOICES.map((v) => (
-                <option key={v.value} value={v.value}>
-                  {v.label}
-                </option>
-              ))}
-            </select>
+            {isReply ? null : (
+              <select
+                aria-label="다시 생성할 때 쓸 말투"
+                value={nextVoice}
+                onChange={(e) => setNextVoice(e.target.value)}
+                disabled={busy || editing || rejecting || post.type !== 'post'}
+                className="min-h-[36px] cursor-pointer rounded-[var(--radius-md)] border border-border bg-card px-2 text-[13px] text-muted-foreground disabled:opacity-60"
+              >
+                {VOICE_CHOICES.map((v) => (
+                  <option key={v.value} value={v.value}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <Button
               size="sm"
               variant="ghost"
               icon={Ban}
               loading={pending}
               disabled={busy}
-              title="사유를 적으면 다음 글을 쓸 때 반영됩니다 (선택)"
+              title={isReply ? '이 댓글에는 답글을 달지 않습니다 (응답 거절). 사유를 적으면 다음 답글 초안에 반영됩니다 (선택)' : '사유를 적으면 다음 글을 쓸 때 반영됩니다 (선택)'}
               onClick={() => setRejecting((v) => !v)}
             >
               거절
@@ -286,7 +296,7 @@ export function QueueCard({
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') setRejecting(false)
                 }}
-                placeholder="왜 거절하는지 (선택) — 예: 퇴사했는데 회사 이야기라서"
+                placeholder={isReply ? '왜 거절하는지 (선택) — 예: 너무 길고 설명조라서' : '왜 거절하는지 (선택) — 예: 퇴사했는데 회사 이야기라서'}
                 className="min-w-0 flex-1 basis-60"
               />
               <Button type="submit" size="sm" variant="destructive" icon={Ban} loading={pending} disabled={busy}>
@@ -298,9 +308,15 @@ export function QueueCard({
             </form>
           ) : null}
 
+          {rejecting && isReply ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              거절하면 이 댓글은 &apos;응답 거절&apos;로 옮겨 답글을 달지 않습니다. 하트는 그대로 누를 수 있습니다. 초안만 바꾸려면 &apos;다시 생성&apos;이나 &apos;수정&apos;을 쓰세요.
+            </p>
+          ) : null}
+
           {regenerating ? (
             <p aria-live="polite" className="mt-2 text-xs text-muted-foreground">
-              본문을 쓰는 중입니다. 보통 30~60초 걸립니다.
+              {isReply ? '댓글에 맞는 답글을 새로 쓰는 중입니다.' : '본문을 쓰는 중입니다.'} 보통 30~60초 걸립니다.
             </p>
           ) : null}
         </>

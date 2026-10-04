@@ -13,6 +13,7 @@ vi.mock('next/navigation', async (importOriginal) => ({ ...await importOriginal<
 vi.mock('../src/app/posts/actions', () => ({ approveAction: vi.fn(), publishNowAction: vi.fn(), rejectAction: vi.fn(), updatePostAction: vi.fn() }))
 vi.mock('../src/app/queue/actions', () => ({ regenerateAction: vi.fn(), generatePostAction: vi.fn(), generateSelfThreadAction: vi.fn(), suggestTagAction: vi.fn() }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => false }))
+vi.mock('../src/app/replies/actions', () => ({ regenerateReplyAction: vi.fn() }))
 vi.mock('@/lib/media/post-preview', () => ({ postMediaViews: () => new Map() }))
 vi.mock('@/lib/services/media-manager', () => ({ listUsableAssets: () => [] }))
 
@@ -59,6 +60,12 @@ it('shows each reply with the comment it answers and my post', async () => {
   expect(html).toContain(`href="/replies?reply=1#reply-1"`)
   expect(html).toContain(`id="post-${ids.reply}"`)
   expect(html).not.toContain('Synthetic pending post')
+  // 답글은 말투 없이 같은 댓글에 다시 만든다
+  expect(html).not.toContain('다시 생성할 때 쓸 말투')
+  const regenerate = html.match(/<button[^>]*title="같은 댓글에 답글 초안을 새로 만듭니다[^>]*>/)?.[0]
+  expect(regenerate).toBeDefined()
+  expect(regenerate).not.toContain('disabled=""')
+  expect(html).toContain('응답 거절')
   db.prepare("UPDATE incoming_replies SET gone_at='2026-01-01T00:00:00Z'").run()
   expect(await page(ReplyQueuePage)).toContain('Threads에서 지워진 댓글입니다')
 })

@@ -128,3 +128,15 @@ it('treats every animal as someone else\'s and flags owner phrasing for review',
   fake.result = { ...valid, text: '제 강아지는 아니고 카페에서 만난 아이예요!' }
   expect(await generateReplyText(input)).not.toHaveProperty('reviewReason')
 })
+
+it('passes replies a person declined, with their reasons, only when there are some', async () => {
+  const declined = [{ comment: 'Synthetic comment', reply: 'Synthetic long lecture', reason: '너무 길고 설명조' }]
+  await generateReplyText({ ...input, declined })
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(JSON.parse(prompt.split('\n')[1]).declined).toEqual(declined)
+  expect(prompt).toContain('reason 이 지적한 점을 피하고')
+  await generateReplyText({ ...input, declined: [] })
+  const [plain] = fake.ai.mock.calls[1] as [string]
+  expect(JSON.parse(plain.split('\n')[1])).not.toHaveProperty('declined')
+  expect(plain).not.toContain('declined')
+})

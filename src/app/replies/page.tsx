@@ -24,6 +24,7 @@ const FILTERS: { key: CommentFilter; label: string }[] = [
   { key: 'like', label: '하트 대기' },
   { key: 'caution', label: '주의' },
   { key: 'blank', label: '본문 없음' },
+  { key: 'declined', label: '응답 거절' },
 ]
 
 /** 전체 댓글 내역 — 칸의 합이 전체 댓글 수와 맞는다. 필터가 있는 칸은 누르면 그 댓글만 본다. */
@@ -35,7 +36,8 @@ const BUCKETS: { key: CommentBucket; label: string; filter?: CommentFilter; hint
   { key: 'caution', label: '주의', filter: 'caution', hint: '만남·연락처·신상 질문, 사진·정체 의심. 표시만 합니다' },
   { key: 'spam', label: '스팸·숨김', hint: '스팸으로 판정했거나 숨긴 댓글' },
   { key: 'responded', label: '답변 완료', hint: '답글을 단 댓글' },
-  { key: 'ignored', label: '응답 안 함', hint: '사람이 응답하지 않기로 한 댓글' },
+  { key: 'declined', label: '응답 거절', filter: 'declined', hint: '답글 승인 큐에서 초안을 거절한 댓글. 답글은 달지 않고 하트만 챙깁니다' },
+  { key: 'ignored', label: '응답 안 함', hint: '무시했거나 AI가 답할 필요 없다고 본 댓글' },
 ]
 
 const hiddenOf = (r: CommentItem) =>
@@ -47,6 +49,7 @@ function GroupSummary({ c }: { c: CommentGroup['counts'] }) {
     c.replyWaiting ? `답글 대기 ${c.replyWaiting}` : '',
     c.drafted ? `초안 생성 ${c.drafted}` : '',
     c.likeWaiting ? `하트 대기 ${c.likeWaiting}` : '',
+    c.declined ? `응답 거절 ${c.declined}` : '',
   ].filter(Boolean).join(' · ')
   return (
     <>
@@ -255,6 +258,8 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                       level={r.level}
                       replyTo={r.reply_to}
                       cautionReason={r.caution_reason}
+                      declined={r.declined_at !== null}
+                      declineReason={r.decline_reason}
                       liked={r.liked_at !== null}
                       likeEligible={likeEligible(r)}
                       selfThreadText={r.self_thread_text}

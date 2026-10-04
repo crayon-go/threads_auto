@@ -138,9 +138,13 @@ export async function approveAction(postId: number, expectedRevision: number): P
 export async function rejectAction(postId: number, reason: string | undefined, expectedRevision: number): Promise<ActionResult> {
   if (!Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
   const trimmed = reason?.trim().slice(0, 300) || null
+  const reply = getPost(postId)?.type === 'reply'
   const r = rejectPost(postId, trimmed, expectedRevision)
   revalidateAll()
   if (!r.ok) return { ok: false, message: r.error }
+  if (reply) {
+    return { ok: true, message: `거절했습니다. 이 댓글은 '응답 거절'로 옮겼습니다.${trimmed ? ' 사유는 다음 답글 초안을 만들 때 반영됩니다.' : ''}` }
+  }
   return {
     ok: true,
     message: trimmed ? '거절했습니다. 사유는 다음 글을 쓸 때 반영됩니다.' : '거절했습니다.',

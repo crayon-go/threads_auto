@@ -84,6 +84,9 @@ export type ReplyCardProps = {
   level?: 'comment' | 'follow_up'
   replyTo?: string | null
   cautionReason?: string | null
+  /** 답글 승인 큐에서 초안을 거절한 댓글 — 답글은 달지 않는다 */
+  declined?: boolean
+  declineReason?: string | null
   liked?: boolean
   likeEligible?: boolean
   /** 이어쓰기에 달린 댓글이면 그 이어쓰기 본문 */
@@ -267,7 +270,7 @@ export function ReplyCard(props: ReplyCardProps) {
           {props.author ? `@${props.author}` : '비공개 사용자'}
         </span>
         <Badge tone={responded ? 'success' : status === 'ignored' ? 'neutral' : 'info'}>
-          {REPLY_STATUS_LABEL[status] ?? status}
+          {props.declined ? '응답 거절' : REPLY_STATUS_LABEL[status] ?? status}
         </Badge>
         {followUp ? <Badge>{replyToLabel(props.replyTo)}</Badge> : null}
         {caution ? <ThreadFlag kind="caution">주의 · {caution}</ThreadFlag> : null}
@@ -295,6 +298,11 @@ export function ReplyCard(props: ReplyCardProps) {
 
       <CommentText text={props.text} />
       {caution ? <CautionNote reason={caution} /> : null}
+      {props.declined ? (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          답글 초안을 거절해 이 댓글에는 답글을 달지 않습니다.{props.declineReason ? ` 사유: ${props.declineReason}` : ''}
+        </p>
+      ) : null}
 
       {isSpam && props.spamReason ? (
         <p className="mt-1.5 text-xs text-muted-foreground">
@@ -308,7 +316,7 @@ export function ReplyCard(props: ReplyCardProps) {
       {props.draftText ? (
         <div className={`${props.draftStatus === 'rejected' ? 'bg-muted' : 'thread-mine'} mt-2 rounded-[var(--radius-md)] p-2`}>
           <p className={`mb-1 text-xs font-semibold ${props.draftStatus === 'rejected' ? 'text-muted-foreground' : 'text-[var(--thread-mine)]'}`}>
-            {draftPublished ? '내가 단 답글' : props.draftStatus === 'rejected' ? '취소된 답글 초안' : '내 답글 초안'}{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
+            {draftPublished ? '내가 단 답글' : props.draftStatus === 'rejected' ? (props.declined ? '거절한 답글 초안' : '취소된 답글 초안') : '내 답글 초안'}{props.draftStatusLabel ? ` · ${props.draftStatusLabel}` : ''}
           </p>
           {responded && !draftPublished ? <p className="mb-1 text-xs text-muted-foreground">이미 답변한 댓글입니다. 아래 초안이 게시 완료됐다는 의미는 아닙니다.</p> : null}
           <p className="text-[15px] whitespace-pre-wrap">{props.draftText}</p>
@@ -408,10 +416,12 @@ export function ReplyCard(props: ReplyCardProps) {
             icon={RotateCcw}
             loading={pending}
             disabled={busy || writing}
-            title="기존 미게시 초안을 취소하고 다시 확인합니다. 숨김·스팸 상태는 별도로 해제해야 합니다."
+            title={props.declined
+              ? '응답 거절을 풀고 답글 대기로 되돌립니다. 거절한 초안은 다시 쓰지 않습니다'
+              : '기존 미게시 초안을 취소하고 다시 확인합니다. 숨김·스팸 상태는 별도로 해제해야 합니다.'}
             onClick={() => run(() => reset(id))}
           >
-            {props.draftText ? '초안 취소·다시 확인' : '미확인으로 표시'}
+            {props.declined ? '거절 취소' : props.draftText ? '초안 취소·다시 확인' : '미확인으로 표시'}
           </Button>
         ) : (
           <Button

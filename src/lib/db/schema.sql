@@ -118,7 +118,9 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
   caution_reason       TEXT,              -- 만남·연락처·신상 질문·정체 의심. 하트도 답글도 하지 않고 표시만 한다
   caution_cleared_at   TEXT,              -- 사람이 주의를 해제한 시각. 주의 규칙이 다시 표시하지 않는다
   seen_scan            INTEGER,           -- 마지막으로 이 댓글을 본 수집 회차 (reply_sync_state.scan_id)
-  gone_at              TEXT               -- 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다. 화면에서 뺀다
+  gone_at              TEXT,              -- 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다. 화면에서 뺀다
+  declined_at          TEXT,              -- 답글 초안을 사람이 거절한 시각. 이 댓글에는 답하지 않는다 (status='ignored')
+  decline_reason       TEXT               -- 거절 사유. 있으면 다음 답글 초안에 '이런 답글은 피한다' 로 넘긴다
 );
 CREATE INDEX IF NOT EXISTS idx_incoming_status ON incoming_replies(status);
 CREATE INDEX IF NOT EXISTS idx_incoming_root   ON incoming_replies(root_post_id);

@@ -224,7 +224,7 @@ describe('grouped comment view', () => {
     // 내 답글도 한 단계 — 내 답글에 단 말은 대대댓글, 그 밑은 한 단계 더
     expect(first.follow_ups.map(f => f.depth)).toEqual([3, 2, 4])
     expect([onThread.depth, first.depth]).toEqual([1, 1])
-    expect(a.counts).toEqual({ total: 5, replyWaiting: 1, drafted: 0, likeWaiting: 5, caution: 0, blank: 0 })
+    expect(a.counts).toEqual({ total: 5, replyWaiting: 1, drafted: 0, likeWaiting: 5, caution: 0, blank: 0, declined: 0 })
     expect(groups[0].counts).toMatchObject({ total: 1, caution: 1, likeWaiting: 0 })
     expect([a.draftTargets, groups[0].draftTargets]).toEqual([[ids.onThread], []])
   })
@@ -248,7 +248,7 @@ describe('grouped comment view', () => {
     seed()
     expect(commentStats()).toEqual({
       replyWaiting: 1, drafted: 0, likeWaiting: 5, caution: 1, responded: 1, total: 6,
-      buckets: { reply: 1, drafted: 0, blank: 0, follow_up: 3, caution: 1, spam: 0, responded: 1, ignored: 0 },
+      buckets: { reply: 1, drafted: 0, blank: 0, follow_up: 3, caution: 1, spam: 0, responded: 1, declined: 0, ignored: 0 },
     })
   })
 

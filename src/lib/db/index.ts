@@ -248,6 +248,11 @@ const migrations: Migration[] = [
     addColumnIfMissing(db, 'incoming_replies', 'gone_at', 'TEXT')
     addColumnIfMissing(db, 'reply_sync_state', 'scan_id', 'INTEGER NOT NULL DEFAULT 0')
   },
+  // 26) 응답 거절 — 사람이 답글 초안을 거절한 댓글. 다시 답글 대기로 잡지 않고, 사유는 다음 답글 초안에 넘긴다.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'declined_at', 'TEXT')
+    addColumnIfMissing(db, 'incoming_replies', 'decline_reason', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

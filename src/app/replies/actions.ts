@@ -104,6 +104,24 @@ export async function draftNow(replyId: number): Promise<ActionResult> {
   }
 }
 
+/** 답글 승인 큐의 '다시 생성' — 지금 초안을 취소하고 같은 댓글에 새 초안을 만든다. */
+export async function regenerateReplyAction(postId: number, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || !Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  if (!isClaudeConfigured()) return { ok: false, message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
+  const { regenerateReplyDraft } = await import('@/lib/services/reply-monitor')
+  const r = await regenerateReplyDraft(postId, expectedRevision)
+  revalidateAll()
+  if (r.ok) {
+    return { ok: true, postId: r.postId, message: r.reviewReason
+      ? `새 답글 초안을 만들었습니다. 확인이 필요합니다: ${r.reviewReason} (#${r.postId})`
+      : `새 답글 초안을 만들었습니다. (#${r.postId})` }
+  }
+  if (r.skipped) return { ok: true, message: `AI가 답하지 않는 게 낫다고 판단해 응답 안 함으로 옮겼습니다: ${r.error}` }
+  if (r.flagged) return { ok: false, message: r.error }
+  return { ok: false, message: r.reset ? `새 초안을 만들지 못했습니다: ${r.error} 댓글은 답글 대기로 돌아갔습니다.` : r.error,
+    ...(r.postId ? { postId: r.postId } : {}) }
+}
+
 export type BulkDraftResult = { outcome: 'made' | 'skipped' | 'flagged' | 'failed'; message: string; postId?: number }
 
 /**

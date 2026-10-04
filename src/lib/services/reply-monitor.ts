@@ -30,7 +30,7 @@ import {
 } from '@/lib/clients/threads'
 import { getDb } from '@/lib/db'
 import { createDraft, updateDraft } from '@/lib/services/composer'
-import { generateReplyText } from '@/lib/services/content-generator'
+import { generateReplyText, type DeclinedReply } from '@/lib/services/content-generator'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { SQL_NOW, sqlTime } from '@/lib/time'
 import { mutationBlocked } from '@/lib/services/post-safety'
@@ -64,6 +64,8 @@ export type IncomingReplyRow = {
   seen_scan: number | null
   /** 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다 */
   gone_at: string | null
+  declined_at: string | null
+  decline_reason: string | null
 }
 
 /** 답글을 훑을 기간. 오래된 글의 대화는 이미 식었고 API 호출만 늘어난다. */
@@ -772,6 +774,7 @@ export async function draftReplyFor(
     authorUsername: reply.author_username,
     history,
     persona,
+    declined: recentDeclinedReplies(),
   })
   if (!gen.ok && gen.outcome !== 'unknown' && gen.outcome !== 'invalid_output') return { ok: false, error: gen.error }
   const inspectionError = gen.ok ? '' : `Claude ${gen.outcome}: ${gen.error} 자동 재시도를 중단했습니다. 비용이 발생했을 수 있습니다. 빈 답글을 직접 작성하거나 초기화한 뒤 다시 생성을 요청하세요.`
@@ -836,6 +839,17 @@ export async function draftReplyFor(
   return { ok: true, postId: created.id, text: gen.text, mocked: gen.mocked, ...(gen.reviewReason ? { reviewReason: gen.reviewReason } : {}) }
 }
 
+/**
+ * 사람이 사유를 적고 거절한 답글. 다음 초안에 '이런 답글은 피한다' 로 넘긴다.
+ * 사유 없이 거절한 것은 넘기지 않는다 — 그건 "이 댓글엔 답하지 않겠다" 일 뿐 답글이 나빴다는 뜻이 아니다.
+ */
+export function recentDeclinedReplies(limit = 8): DeclinedReply[] {
+  return getDb().prepare(`SELECT i.text AS comment, p.text AS reply, i.decline_reason AS reason
+    FROM incoming_replies i JOIN posts p ON p.id=i.replied_post_id
+    WHERE i.declined_at IS NOT NULL AND trim(COALESCE(i.decline_reason,''))<>'' AND trim(p.text)<>''
+    ORDER BY i.declined_at DESC, i.id DESC LIMIT ?`).all(limit) as DeclinedReply[]
+}
+
 export type RequestedDraftResult = DraftReplyResult & { flagged?: 'spam' | 'caution' }
 
 /**
@@ -856,6 +870,24 @@ export async function draftRequestedReply(replyId: number): Promise<RequestedDra
     if (verdict.score === null) return { ok: false, error: `스팸 여부를 판정하지 못해 초안을 만들지 않았습니다: ${verdict.reason}` }
   }
   return draftReplyFor(replyId, { forceStatus: 'pending' })
+}
+
+/**
+ * 답글 승인 큐의 '다시 생성'. 이 댓글에는 답하되 초안만 바꾸고 싶을 때 쓴다 (거절은 '응답 거절').
+ *
+ * 지금 초안을 취소하고 같은 댓글에 새로 만든다. 새 초안을 못 만들면 댓글은 답글 대기로 남는다 —
+ * 답하려던 댓글이니 응답 안 함으로 보내지 않는다.
+ */
+export async function regenerateReplyDraft(postId: number, expectedRevision: number): Promise<RequestedDraftResult & { reset?: boolean }> {
+  const post = getPost(postId)
+  if (!post || post.type !== 'reply' || !post.reply_to_threads_id) return { ok: false, error: '답글 초안을 찾을 수 없습니다.' }
+  if (post.content_revision !== expectedRevision) return { ok: false, error: '초안이 변경됐습니다. 새 내용을 확인하세요.' }
+  if (!['draft', 'pending', 'approved'].includes(post.status) || post.generation_token) return { ok: false, error: '다시 만들 수 없는 상태입니다.' }
+  const reply = getDb().prepare('SELECT * FROM incoming_replies WHERE threads_reply_id=?').get(post.reply_to_threads_id) as IncomingReplyRow | undefined
+  if (!reply || reply.replied_post_id !== post.id || reply.status !== 'drafted') return { ok: false, error: '이 초안이 댓글의 현재 답글 초안이 아닙니다. 댓글 관리에서 확인하세요.' }
+  const reset = resetReply(reply.id)
+  if (!reset.ok) return { ok: false, error: reset.message }
+  return { ...await draftRequestedReply(reply.id), reset: true }
 }
 
 /**
@@ -967,10 +999,10 @@ export function resetReply(replyId: number): { ok: boolean; message: string } {
   const cancelled = cancelReplyDrafts(reply.threads_reply_id, '다시 확인하기 위해 기존 답글 초안을 취소했습니다.')
   if (cancelled.unconfirmed) return { ok: false, message: '전송 중인 답글의 결과를 먼저 확인하세요.' }
   const res = getDb()
-    .prepare("UPDATE incoming_replies SET status='new', replied_post_id=NULL WHERE id=? AND status IN ('ignored','drafted')")
+    .prepare("UPDATE incoming_replies SET status='new', replied_post_id=NULL, declined_at=NULL, decline_reason=NULL WHERE id=? AND status IN ('ignored','drafted')")
     .run(replyId)
   return res.changes === 1
-    ? { ok: true, message: `미확인으로 되돌렸습니다. 기존 초안은 재사용하지 않습니다.${cancellationNote(cancelled)}` }
+    ? { ok: true, message: `${reply.declined_at ? '응답 거절을 풀고 답글 대기로' : '미확인으로'} 되돌렸습니다. 기존 초안은 재사용하지 않습니다.${cancellationNote(cancelled)}` }
     : { ok: false, message: '되돌릴 수 없는 상태입니다.' }
   }).immediate()
 }

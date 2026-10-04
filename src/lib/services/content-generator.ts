@@ -1301,7 +1301,11 @@ export type ReplyDraftInput = {
    * 없으면 첫 답글이다. 이게 없으면 두 번째 답글에서 같은 되질문을 또 하게 된다.
    */
   history?: { from: 'me' | 'them'; text: string }[]
+  /** 사람이 사유를 적고 거절한 답글 (최근 것부터) — 같은 실수를 되풀이하지 않게 한다 */
+  declined?: DeclinedReply[]
 }
+
+export type DeclinedReply = { comment: string; reply: string; reason: string }
 
 /**
  * 받은 답글에 달 답글을 생성한다.
@@ -1329,6 +1333,9 @@ export async function generateReplyText(
       replyText: reply.slice(0, 600),
       authorUsername: input.authorUsername,
       history: (input.history ?? []).slice(-6).map((h) => ({ from: h.from, text: h.text.slice(0, 500) })),
+      ...(input.declined?.length ? { declined: input.declined.slice(0, 8).map((d) => ({
+        comment: d.comment.slice(0, 300), reply: d.reply.slice(0, 300), reason: d.reason.slice(0, 300),
+      })) } : {}),
     }),
   ]
 
@@ -1347,6 +1354,9 @@ export async function generateReplyText(
     '- 해시태그는 넣지 않는다.',
     '- 사실·맥락·말투 확인이 필요하면 needs_review=true와 reason에 검토 사유를 쓴다. 문제가 없으면 false와 빈 reason을 쓴다.',
   )
+  if (input.declined?.length) {
+    parts.push('- declined 는 사람이 거절한 내 답글과 그 사유다. reason 이 지적한 점을 피하고, 그 답글의 문장이나 패턴을 따라 쓰지 않는다.')
+  }
 
   // Provider omissions preserve a nonempty draft for review, never implicit approval.
   const Schema = z.object({
