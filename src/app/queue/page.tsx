@@ -5,10 +5,11 @@ import { postMediaViews } from '@/lib/media/post-preview'
 import { getPost, listPosts } from '@/lib/services/queue'
 import { listUsableAssets } from '@/lib/services/media-manager'
 import { formatSeoul } from '@/lib/time'
+import { backgroundStatus } from '@/lib/services/background-work'
 import { hasToken, getSettings } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { isClaudeConfigured } from '@/lib/clients/claude'
-import { queueHref, queueKindOf } from '@/lib/status'
+import { inQueue, queueHref, queueKindOf } from '@/lib/status'
 import { QueueCard } from './queue-card'
 import { GeneratePanel } from './generate-panel'
 
@@ -21,11 +22,12 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   // 답글은 답글 승인 큐에서 본다 — 예전 링크(/queue?post=답글)도 그리로 보낸다
   if (selected && queueKindOf(selected.type) === 'reply') redirect(queueHref(selected))
   const posts = query.post !== undefined
-    ? selected && ['pending', 'draft'].includes(selected.status) ? [selected] : []
-    : listPosts({ status: ['pending', 'draft'], limit: 50, queue: 'post' })
+    ? selected && inQueue(selected) ? [selected] : []
+    : listPosts({ status: ['pending', 'draft', 'approved', 'publishing'], limit: 50, queue: 'post' }).filter(inQueue)
   const media = postMediaViews(posts.map((p) => p.id))
   const settings = getSettings()
   const canPublish = hasToken() || isMockMode()
+  const work = backgroundStatus()
 
   // 첨부 선택지에 실제 재고를 보여 준다 — 없는 사진을 고르고 나서야 알게 되는 걸 막는다.
   // 검사를 통과한 것만 센다 (검사 대기·격리된 사진은 배정되지 않는다)
@@ -36,18 +38,17 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   return (
     <>
       <PageHeader
-        title="게시물 승인 큐"
-        description="생성된 글과 이어쓰기를 확인하고 승인·수정·거절합니다. 승인 전에는 게시되지 않습니다. 댓글에 다는 답글은 답글 승인 큐에 있습니다."
+        title="메시지 승인 큐"
+        description="생성된 글과 이어쓰기를 확인하고 승인하거나 고치거나 삭제합니다. 승인 전에는 게시되지 않습니다. 댓글에 다는 답글은 답글 승인 큐에 있습니다."
         action={<LinkButton href="/posts">직접 작성</LinkButton>}
       />
-
       <div className="flex flex-col gap-3">
         {query.post !== undefined ? (
           <Alert tone="info" title={postId ? `게시물 #${postId}` : '올바른 게시물 ID가 아닙니다.'}>
-            {selected && !['pending', 'draft'].includes(selected.status) ? '이 글은 더 이상 승인 큐에 없습니다. 게시물 기록에서 현재 상태를 확인하세요.' : !selected ? '게시물을 찾을 수 없습니다.' : '선택한 게시물을 확인하고 있습니다.'}
+            {selected && !inQueue(selected) ? '이 글은 더 이상 승인 큐에 없습니다. 게시물 기록에서 현재 상태를 확인하세요.' : !selected ? '게시물을 찾을 수 없습니다.' : '선택한 게시물을 확인하고 있습니다.'}
             <div className="mt-2 flex gap-2">
               {selected ? <LinkButton href={`/posts?post=${selected.id}#post-${selected.id}`}>게시물 기록</LinkButton> : null}
-              <LinkButton href="/queue">게시물 승인 큐</LinkButton>
+              <LinkButton href="/queue">메시지 승인 큐</LinkButton>
             </div>
           </Alert>
         ) : null}
@@ -88,6 +89,7 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
                   scheduledLabel={
                     p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'
                   }
+                  publishPosition={work.publishOrder.includes(p.id) ? work.publishOrder.indexOf(p.id) : null}
                 />
               </li>
             ))}

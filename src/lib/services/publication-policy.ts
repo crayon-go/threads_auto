@@ -6,8 +6,13 @@ import type { PostRow } from '@/lib/services/queue'
 export const CONTENT_FRESH_MINUTES = 120
 export type PublicationGate = { kind: 'wait' | 'review'; message: string }
 
-/** Called before preparation and again in the transaction immediately before sending. */
-export function publicationGate(post: PostRow, now = new Date()): PublicationGate | null {
+/**
+ * Called before preparation and again in the transaction immediately before sending.
+ *
+ * `manual` — 사람이 버튼(바로 게시·승인하고 게시·작성하고 게시)을 눌렀다. 게시 가능 시간은 스케줄러가 알아서
+ * 올릴 때의 규칙이라 이때는 보지 않는다 (사용자가 정한 것: "수동으로 누르는 경우는 시간 제한 없어").
+ */
+export function publicationGate(post: PostRow, now = new Date(), opts: { manual?: boolean } = {}): PublicationGate | null {
   const checked = parseDbTime(post.content_checked_at ?? post.created_at)
   const scheduled = parseDbTime(post.scheduled_at)
   if (!checked || (post.scheduled_at !== null && !scheduled)) {
@@ -32,7 +37,7 @@ export function publicationGate(post: PostRow, now = new Date()): PublicationGat
     return { kind: 'wait', message: '게시 시간·하루 상한·최소 간격 설정을 확인하세요.' }
   }
   const local = seoulParts(now)
-  if (local.hour < start || local.hour >= end) {
+  if (!opts.manual && (local.hour < start || local.hour >= end)) {
     return { kind: 'wait', message: `게시 가능 시간은 한국 시간 ${start}:00부터 ${end}:00 전까지입니다. 허용 시간에 다시 확인합니다.` }
   }
   const db = getDb()

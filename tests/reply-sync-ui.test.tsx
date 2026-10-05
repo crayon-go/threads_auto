@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/services/reply-monitor', () => ({ fetchNewReplies: mocks.fetch, draftPendingReplies: mocks.draft }))
 vi.mock('@/lib/services/comment-threads', () => ({
-  listCommentGroups: mocks.replies, commentStats: mocks.counts, likeEligible: () => true, replyDraftTargets: () => [],
+  listCommentGroups: mocks.replies, commentStats: mocks.counts, replyDraftTargets: () => [],
 }))
 vi.mock('@/lib/services/reply-sync', () => ({ listReplySyncForView: mocks.list, resetReplySync: mocks.reset }))
 vi.mock('@/lib/settings', () => ({ hasToken: mocks.token, getSettings: mocks.settings }))
@@ -44,7 +44,8 @@ beforeEach(() => {
   mocks.claude.mockReturnValue(false)
   mocks.settings.mockReturnValue(DEFAULT_SETTINGS)
   mocks.replies.mockReturnValue([])
-  mocks.counts.mockReturnValue({ replyWaiting: 0, drafted: 0, likeWaiting: 0, caution: 0, responded: 0, total: 0, buckets: {} })
+  mocks.counts.mockReturnValue({ replyWaiting: 0, drafted: 0, caution: 0, responded: 0, total: 0,
+    buckets: { reply: 0, drafted: 0, blank: 0, follow_up: 0, caution: 0, spam: 0, responded: 0, declined: 0, ignored: 0 } })
   mocks.draft.mockReset().mockResolvedValue([])
 })
 afterEach(cleanup)
@@ -146,7 +147,7 @@ describe('local reset action', () => {
 
 describe('collection progress UI', () => {
   it('renders incomplete progress above comments without fetching or resetting on page load', async () => {
-    mocks.replies.mockReturnValue([{ rootPostId: 1, rootText: 'Root', rootPermalink: null, rootPublishedAt: null, counts: { total: 1, replyWaiting: 1, drafted: 0, likeWaiting: 1, caution: 0, blank: 0 }, draftTargets: [],
+    mocks.replies.mockReturnValue([{ rootPostId: 1, rootText: 'Root', rootPermalink: null, rootPublishedAt: null, counts: { total: 1, replyWaiting: 1, drafted: 0, caution: 0, blank: 0, declined: 0 }, draftTargets: [],
       comments: [{ id: 10, status: 'new', is_spam: 0, hidden_at: null, liked_at: null, fetched_at: '2026-01-15T10:00:00Z', follow_ups: [] }] }])
     render(<ActionNoticeProvider>{await RepliesPage({ searchParams: Promise.resolve({ reply: '10' }) })}</ActionNoticeProvider>)
     expect(mocks.replies).toHaveBeenCalledWith({ filter: 'all', replyId: 10 })

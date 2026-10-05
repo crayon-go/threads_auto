@@ -543,8 +543,9 @@ export type ThreadsReply = {
   hide_status?: HideStatus
 }
 
+// media_url·thumbnail_url — 댓글에 단 사진을 답글 초안이 함께 보도록 받는다
 const REPLY_FIELDS =
-  'id,text,username,permalink,timestamp,media_type,shortcode,has_replies,' +
+  'id,text,username,permalink,timestamp,media_type,media_url,thumbnail_url,shortcode,has_replies,' +
   'root_post,replied_to,is_reply,is_reply_owned_by_me,hide_status'
 
 type Paged<T> = {

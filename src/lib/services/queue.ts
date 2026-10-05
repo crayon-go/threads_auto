@@ -36,6 +36,11 @@ export type PostRow = {
   content_revision: number
   generation_token: string | null
   generation_started_at: string | null
+  /** 게시 대기열 — '바로 게시' 요청. 서버가 뒤에서 하나씩 올린다 */
+  publish_requested_at: string | null
+  publish_request_revision: number | null
+  publish_error: string | null
+  publish_started_at: string | null
   container_fingerprint: string | null
   publication_uncertain: number
   content_checked_at: string | null

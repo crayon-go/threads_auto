@@ -8,6 +8,7 @@ import { addMediaIdentity } from '@/lib/db/media-identity-migration'
 import { addStudioWorkflow } from '@/lib/db/studio-workflow-migration'
 import { addRequestReceipts } from '@/lib/db/request-receipts-migration'
 import { addReviewSafety } from '@/lib/db/review-safety-migration'
+import { mergeDeletionRule } from '@/lib/deletion-rule-merge'
 import { addHostedObjects } from '@/lib/db/hosted-objects-migration'
 import { addReplySync } from '@/lib/db/reply-sync-migration'
 
@@ -248,10 +249,51 @@ const migrations: Migration[] = [
     addColumnIfMissing(db, 'incoming_replies', 'gone_at', 'TEXT')
     addColumnIfMissing(db, 'reply_sync_state', 'scan_id', 'INTEGER NOT NULL DEFAULT 0')
   },
-  // 26) 응답 거절 — 사람이 답글 초안을 거절한 댓글. 다시 답글 대기로 잡지 않고, 사유는 다음 답글 초안에 넘긴다.
+  // 26) 응답 거절 — 사람이 답글 초안을 거절한 댓글. 다시 생성 대기로 잡지 않고, 사유는 다음 답글 초안에 넘긴다.
   (db) => {
     addColumnIfMissing(db, 'incoming_replies', 'declined_at', 'TEXT')
     addColumnIfMissing(db, 'incoming_replies', 'decline_reason', 'TEXT')
+  },
+  // 27) 댓글에 단 사진 — 화면에 보여 주고 답글 초안이 함께 본다. 사진만 있는 댓글은 본문 없음이 아니다.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'media_type', 'TEXT')
+    addColumnIfMissing(db, 'incoming_replies', 'media_url', 'TEXT')
+  },
+  // 28) 화면과 떼어 낸 느린 작업 — 게시 요청과 답글 초안 요청. 버튼은 요청만 남기고 서버가 뒤에서 차례로 처리한다.
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'publish_requested_at', 'TEXT')
+    addColumnIfMissing(db, 'posts', 'publish_request_revision', 'INTEGER')
+    addColumnIfMissing(db, 'posts', 'publish_error', 'TEXT')
+    addColumnIfMissing(db, 'posts', 'publish_started_at', 'TEXT')
+    for (const col of ['draft_requested_at', 'draft_started_at', 'draft_finished_at', 'draft_outcome', 'draft_error']) {
+      addColumnIfMissing(db, 'incoming_replies', col, 'TEXT')
+    }
+    addColumnIfMissing(db, 'incoming_replies', 'draft_batch', 'INTEGER')
+  },
+  // 29) 승인 큐의 '삭제' — 글은 바로 지우고, 사유를 적었을 때만 사유를 남겨 다음 생성에 쓴다. (30 에서 deletion_rules 로 바뀐다)
+  (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS deletion_notes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_type  TEXT NOT NULL,              -- post | self_thread
+  text       TEXT NOT NULL,              -- 지운 글 본문 (사유와 함께 보여 줘야 무엇이 문제였는지 안다)
+  reason     TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);`)
+  },
+  // 30) 삭제 사유를 글마다 쌓지 않고 '쓰지 말 것' 목록 하나로 모은다. 예전 거절 사유와 29 의 메모도 합쳐 옮긴다.
+  (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS deletion_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, example TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))`)
+    const old = [
+      ...(db.prepare(`SELECT reject_reason AS reason, text FROM posts WHERE type<>'reply' AND status='rejected'
+        AND trim(COALESCE(reject_reason,''))<>'' ORDER BY updated_at`).all() as { reason: string; text: string }[]),
+      ...(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='deletion_notes'").get()
+        ? db.prepare('SELECT reason, text FROM deletion_notes ORDER BY id').all() as { reason: string; text: string }[] : []),
+    ]
+    for (const o of old) mergeDeletionRule(db, o.reason, o.text)
+    db.exec('DROP TABLE IF EXISTS deletion_notes')
   },
 ]
 

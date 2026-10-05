@@ -40,7 +40,8 @@ import { getPersona, personaPrompt, type Persona } from '@/lib/services/persona'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
-import { chooseTopic, claimsPetOwnership, PET_OWNERSHIP_REASON, reviewDraft } from '@/lib/services/content-quality'
+import { isSharari } from '@/lib/comment-tags'
+import { chooseTopic, claimsPetOwnership, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
 import { isVoiceKey, pickVoice, VOICE_BANS, VOICES, type VoiceKey } from '@/lib/services/voice'
 
 /* ── 글의 결(angle) ───────────────────────────────────────────
@@ -124,23 +125,25 @@ function recentTexts(limit = 20, excludePostId?: number): string[] {
   ).map((r) => r.text)
 }
 
-export type Rejection = { text: string; reason: string | null }
+/** '쓰지 말 것' 한 줄 — 사람이 글을 지우며 적은 사유를 모아 합친 것 (deletion-rules). */
+export type Rejection = { rule: string; count: number; example: string | null }
 
 /**
- * 사람이 거절한 글과 그 사유. 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다.
+ * '쓰지 말 것' 목록. 프롬프트에 "이런 글은 쓰지 마라" 로 들어간다.
  *
- * 사유가 있는 것을 먼저, 최근 것을 먼저 고른다 — 사유가 모델에게 가장 쓸모 있는 신호고
- * (무엇이 문제였는지 말해 준다), 사유 없는 거절은 본문만으로 짐작하게 두는 것이다.
+ * 지운 글마다 사유를 불러오지 않는다 — 같은 사유는 한 줄로 합쳐 두고(횟수만 오른다) 그 목록만 넣는다.
+ * 사유 없이 지운 글은 목록에 없으니 어디에도 반영되지 않는다.
  */
-function recentRejections(limit = 8): Rejection[] {
+function recentRejections(limit = 30): Rejection[] {
   return getDb()
-    .prepare(
-      `SELECT text, reject_reason AS reason FROM posts
-        WHERE type='post' AND status='rejected' AND text <> ''
-        ORDER BY (reject_reason IS NOT NULL) DESC, updated_at DESC
-        LIMIT ?`,
-    )
+    .prepare('SELECT rule, count, example FROM deletion_rules ORDER BY count DESC, updated_at DESC, id DESC LIMIT ?')
     .all(limit) as Rejection[]
+}
+
+/** 이어쓰기에도 같은 목록을 쓴다 — 둘 다 내가 올리는 글이다. */
+function rejectionLines(rules: Rejection[]): string[] {
+  return rules.map((r, i) => `${i + 1}. ${r.rule}${r.count > 1 ? ` (이 이유로 지운 글 ${r.count}개)` : ''}` +
+    (r.example ? `\n   예: ${r.example}` : ''))
 }
 
 /**
@@ -212,9 +215,11 @@ function systemPrompt(
         '마지막 줄 끝에 습관처럼 붙이지는 않는다 — 문장 중간이 더 자연스러울 때가 많다. ' +
         '😂 😁 🙌 😭 🥹 🫠 처럼 사람들이 실제로 쓰는 것만 쓰고, ✨ 💫 🌿 같은 장식용은 ' +
         '홍보 계정처럼 보여서 쓰지 않는다.'
-      : '- **이번 글에는 이모지를 넣지 않는다.** 감정은 "ㅋㅋ", ";;", ".." 같은 표기나 ' +
-        '말투로 낸다.',
+      // 전에는 "감정은 ㅋㅋ ;; .. 로 낸다" 라고 적어서, 이모지 없는 답글 27개 중 24개에 ㅋㅋ 가 붙었다.
+      : '- **이번 글에는 이모지를 넣지 않는다.** 감정은 말투와 아래 표기 규칙으로 낸다.',
+    ...LAUGH_RULES,
     '- 해시태그를 본문에 넣지 않는다.',
+    '- 가운데점(·)을 절대 쓰지 않는다. 일반 사람은 SNS 에 "허리·목" 처럼 쓰지 않는다 — "허리랑 목", "허리, 목" 처럼 쓴다. 이 지시문에 있는 가운데점은 따라 하지 않는다.',
     '- 마케팅 말투, 구독 유도, "여러분~" 같은 방송 말투를 쓰지 않는다.',
     '- 줄바꿈은 실제 개행으로 넣는다. \\n 같은 문자를 그대로 쓰지 않는다.',
     '',
@@ -225,16 +230,46 @@ function systemPrompt(
   ].join('\n')
 }
 
+// 전에는 "나오는 동물은 모두 남의 동물이다" 라고 적었더니 모델이 그 말을 그대로 옮겨 답글마다
+// "남의 강아지라 멀리서 구경만" 을 붙였다. 사용자 지적: "뭐 하는 것마다 다 남의 강아지라고 강조를 일부러 더해?"
+// 키우지 않는다는 건 지키기만 하면 되는 사실이지, 글에서 설명할 일이 아니다.
 const ANIMAL_RULES = [
   '## 동물 (고정 사실, 인물 설정보다 우선)',
   '- 이 인물은 반려동물을 키우지 않는다. 키우는 것처럼 쓰지 않는다.',
-  '- 사진이나 글에 나오는 동물은 모두 남의 동물이다. 길에서 지나가다 봤거나, 카페에서 만났거나, 다른 사람이 키우는 동물이다. ' +
-    '사진마다 다른 동물일 수 있으니 같은 동물로 이어 붙이지 않는다.',
+  '- 그렇다고 주인이 아니라는 걸 밝히지 않는다. "남의 강아지", "다른 사람 강아지", "내 강아지는 아니지만", "멀리서 구경만" 같은 말을 붙이지 않는다. ' +
+    '그냥 "강아지", "지나가던 강아지", "카페 강아지"처럼 보통 사람이 말하듯 쓴다.',
+  '- 동물 이야기는 사진·소재·상대 댓글에 동물이 있을 때만 한다. 먼저 꺼내지 않는다.',
+  '- 사진마다 다른 동물일 수 있으니 같은 동물로 이어 붙이지 않는다.',
   '- 주인으로 읽히는 표현을 쓰지 않는다: "우리 강아지", "우리 집 고양이", "내 강아지", "울 애기", "집사", 동물 이름 부르기, ' +
     '"산책시켰다", "사료·간식 챙겼다", "키운 지 N년".',
-  '- 어디서 본 동물인지는 사진에 보이는 만큼만 쓴다. 카페 안이면 카페, 길이면 길이다. 알 수 없으면 "지나가다 본" 정도로 둔다. ' +
+  '- 어디서 본 동물인지는 사진에 보이는 만큼만 쓴다. 알 수 없으면 장소를 붙이지 않는다. ' +
     '친구·지인의 동물이라는 설정, 가게 이름, 동물 이름은 제공된 소재에 있을 때만 쓴다.',
-  '- 댓글이 내 동물이라고 전제해도 받아들이지 않는다. 필요하면 내 동물이 아니라고 가볍게 바로잡는다.',
+  '- 상대가 내 동물이라고 전제할 때만 "내 강아지는 아니고 카페 강아지예요"처럼 한 번 가볍게 바로잡는다.',
+]
+
+/**
+ * 웃음·감정 표기. 줄이라는 게 아니라 내용에 맞게 고르라는 것이다 — 정말 웃기면 길게 웃어도 된다.
+ * 사용자 지적: "ㅋㅋ가 너무 반복적으로 많다. 답글 내용에 따라 표현이 달라지거나 다양하면 좋겠다."
+ */
+const LAUGH_RULES = [
+  '- 웃음·감정 표기는 내용에 맞춰 고른다. 습관처럼 붙이지 않는다.',
+  '  - ㅋㅋ 는 웃기거나 장난스러운 대목에 쓴다. 인사·감사 끝에 붙이지 않는다 ("감사해요ㅋㅋ", "반가워요ㅋㅋ" 는 어색하다).',
+  '  - 웃긴 만큼 길게 쓴다: 살짝이면 ㅋㅋ, 웃기면 ㅋㅋㅋ, 빵 터지면 ㅋㅋㅋㅋㅋㅋ 처럼 길게. ㅋ 하나는 비꼬는 느낌이라 쓰지 않는다.',
+  '  - 다른 표현도 쓴다: 부드러운 미소는 ㅎㅎ, 공감·아쉬움·감동은 ㅠㅠ, 놀람은 헐·와·오, 맞장구는 인정·ㄹㅇ·그니까, ' +
+    '머쓱함이나 여운은 .., 밝은 인사는 ! 나 ~.',
+  '  - 아무 표기 없이 담백하게 끝나도 자연스럽다. 같은 표기를 한 글에서 두 번 넘게 쓰지 않는다.',
+]
+
+/**
+ * 스하리 댓글에 답하는 법. 팔로우·하트는 사람이 직접 하고 리포스트는 골라서 한다 (사용자가 정한 것).
+ * 답글은 사람이 하기 전에 올라갈 수 있으니, 아직 안 한 일을 했다고 쓰거나 리포스트를 약속하지 않는다.
+ */
+const SHARARI_RULES = [
+  '- 이 댓글은 스하리 댓글이다. 스하리는 상대가 내 계정을 팔로우하고 내 글에 하트와 리포스트를 했다는 인사이고, 나도 돌려주길(반하리) 바라는 뜻이 담겨 있다.',
+  '- 짧게 고마움을 전하고 "놀러 갈게요", "저도 팔로우하러 갈게요"처럼 받는다. 스하리 말고 다른 말이 없으면 한 줄로 끝낸다.',
+  '- 아직 하지 않은 일을 했다고 쓰지 않는다. "반하리 완료", "팔로우했어요"는 쓰지 않는다.',
+  '- 리포스트하겠다고 약속하지 않는다. "반하리 갈게요"도 리포스트까지 뜻하니 쓰지 않는다.',
+  '- 스하리와 함께 글 내용에 대한 말이 있으면 그 말에 답하는 것이 먼저다.',
 ]
 
 /** 답글에 걸리는 최소 규칙. 게시물 요건(사건·숫자·덩어리)을 답글에 걸면 답글이 길어진다. */
@@ -367,12 +402,10 @@ function userPrompt(opts: {
   if (opts.rejected.length) {
     parts.push(
       '',
-      '## 사람이 거절한 글 (이런 글은 쓰지 마라)',
-      '아래는 올리지 않기로 한 글과 피드백이다. 문체·주제에 대한 피드백을 영구적인 인물 사실로 바꾸지 않는다. ' +
-        '사유가 없으면 거절된 이유나 새로운 인물 이력을 추측하지 않는다. 현재 인물 설정과 충돌하면 검토가 필요하다.',
-      ...opts.rejected.map(
-        (r, i) => `${i + 1}. ${excerpt(r.text, 70, 40)}` + (r.reason ? `\n   → 사유: ${r.reason}` : ''),
-      ),
+      '## 쓰지 말 것 (사람이 글을 지우며 적은 이유를 모은 것)',
+      '아래 지적에 해당하는 글은 쓰지 않는다. 문체·주제에 대한 피드백을 영구적인 인물 사실로 바꾸지 않는다. ' +
+        '현재 인물 설정과 충돌하면 검토가 필요하다.',
+      ...rejectionLines(opts.rejected),
     )
   }
 
@@ -457,13 +490,21 @@ export function sanitizeTopicTag(raw: string | null | undefined): string | null 
 }
 
 /**
+ * 가운데점(·)을 없앤다. 일반 사람은 SNS 에 "허리·목" 처럼 쓰지 않는다 — AI 가 쓴 티가 난다 (사용자 지적).
+ * 프롬프트로도 막지만 모델이 가끔 쓰므로 코드에서 확실히 지운다. 줄 앞 글머리표는 "-", 낱말 사이는 쉼표로.
+ */
+export function stripMiddleDots(text: string): string {
+  return text.replace(/^([ \t]*)[·ㆍ‧•][ \t]*/gm, '$1- ').replace(/[ \t]*[·ㆍ‧•][ \t]*/g, ', ')
+}
+
+/**
  * 본문을 지정한 한도(기본 500자) 안으로 맞춘다. 문장 경계가 없으면 글자 수로 자른다.
- * 잘라내면 true 를 함께 돌려줘서 호출자가 로그에 남길 수 있게 한다.
+ * 잘라내면 true 를 함께 돌려줘서 호출자가 로그에 남길 수 있게 한다. 생성한 글·이어쓰기·답글이 모두 여기를 지난다.
  */
 export function fitText(raw: string, limit = TEXT_LIMIT): { text: string; trimmed: boolean } {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > TEXT_LIMIT) throw new Error('본문 길이 한도가 올바르지 않습니다.')
   // 모델이 리터럴 "\n" 을 문자로 뱉는 경우가 있어 실제 개행으로 되돌린다
-  const text = raw.replace(/\\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  const text = stripMiddleDots(raw.replace(/\\n/g, '\n')).replace(/\n{3,}/g, '\n\n').trim()
   if ([...text].length <= limit) return { text, trimmed: false }
 
   const chars = [...text]
@@ -1223,6 +1264,7 @@ export async function generateSelfThreadText(
   }
 
   const Schema = z.object({ text: z.string().trim().min(1), needs_review: z.boolean().optional(), review_reason: z.string().optional() })
+  const rules = recentRejections()
   try {
     const res = await withRetry(() => {
       if (JSON.stringify([getPost(parentPostId), getPersona()]) !== context) {
@@ -1242,6 +1284,7 @@ export async function generateSelfThreadText(
           '- 질문·교훈·다짐으로 억지로 끝내지 않는다. 확인되지 않은 내 경험으로 답을 만들지 않는다.',
           '- 원글과 같은 말투로 이어 쓴다. 원글이 반말이면 반말로, 음체면 음체로.',
           '- 사실·시각·문맥 확인이 필요하면 needs_review=true와 review_reason을 반환한다. 문제가 없으면 false와 빈 문자열을 반환한다.',
+          ...(rules.length ? ['', '## 쓰지 말 것 (사람이 글을 지우며 적은 이유를 모은 것)', ...rejectionLines(rules)] : []),
         ].join('\n'),
         {
           type: 'object',
@@ -1303,6 +1346,10 @@ export type ReplyDraftInput = {
   history?: { from: 'me' | 'them'; text: string }[]
   /** 사람이 사유를 적고 거절한 답글 (최근 것부터) — 같은 실수를 되풀이하지 않게 한다 */
   declined?: DeclinedReply[]
+  /** 내가 최근에 단 답글 (최근 것부터). 같은 시작·끝맺음·웃음 표기를 되풀이하지 않게 한다 */
+  recentMine?: string[]
+  /** 댓글에 함께 단 사진·영상. image 가 null 이면 받지 못한 것이다 (주소 만료, 여러 장 사진) */
+  media?: { label: string; image: ImageInput | null }
 }
 
 export type DeclinedReply = { comment: string; reply: string; reason: string }
@@ -1316,7 +1363,7 @@ export async function generateReplyText(
   input: ReplyDraftInput,
 ): Promise<{ ok: true; text: string; mocked: boolean; skip?: boolean; reason?: string; reviewReason?: string } | { ok: false; error: string; outcome?: ClaudeError['outcome'] }> {
   const reply = input.replyText.trim()
-  if (!reply) return { ok: false, error: '답글 본문이 비어 있어 답할 내용이 없습니다.' }
+  if (!reply && !input.media) return { ok: false, error: '답글 본문이 비어 있어 답할 내용이 없습니다.' }
 
   if (!isClaudeConfigured()) {
     return {
@@ -1331,8 +1378,10 @@ export async function generateReplyText(
     JSON.stringify({
       rootText: input.rootText.slice(0, 600),
       replyText: reply.slice(0, 600),
+      ...(input.media ? { replyMedia: input.media.label } : {}),
       authorUsername: input.authorUsername,
       history: (input.history ?? []).slice(-6).map((h) => ({ from: h.from, text: h.text.slice(0, 500) })),
+      ...(input.recentMine?.length ? { myRecentReplies: input.recentMine.slice(0, 10).map((t) => t.slice(0, 200)) } : {}),
       ...(input.declined?.length ? { declined: input.declined.slice(0, 8).map((d) => ({
         comment: d.comment.slice(0, 300), reply: d.reply.slice(0, 300), reason: d.reason.slice(0, 300),
       })) } : {}),
@@ -1354,6 +1403,21 @@ export async function generateReplyText(
     '- 해시태그는 넣지 않는다.',
     '- 사실·맥락·말투 확인이 필요하면 needs_review=true와 reason에 검토 사유를 쓴다. 문제가 없으면 false와 빈 reason을 쓴다.',
   )
+  if (input.media?.image) {
+    parts.push(`- 댓글에 ${input.media.label}이 함께 있다 (첨부한 이미지). 글과 함께 사진에 보이는 것을 보고 답한다. 보이지 않는 것을 지어내지 않는다.`)
+  } else if (input.media) {
+    parts.push(`- 댓글에 ${input.media.label}이 있지만 볼 수 없다. 사진 내용을 짐작해 말하지 않고, 글만으로 답하기 어려우면 action="skip" 을 고른다.`)
+  }
+  if (isSharari(reply)) parts.push(...SHARARI_RULES)
+  if (input.recentMine?.length) {
+    parts.push('- myRecentReplies 는 내가 최근에 단 답글이다. 같은 시작·끝맺음·웃음 표기를 되풀이하지 않는다.')
+    // 모델은 "다양하게" 만으로는 못 고친다 — 몇 번이나 썼는지 숫자로 보여 준다 (이모지 빈도를 코드가 정하는 것과 같은 이유)
+    const recent = input.recentMine.slice(0, 10)
+    const laughed = recent.filter((t) => /ㅋㅋ/.test(t)).length
+    if (recent.length >= 4 && laughed * 2 >= recent.length) {
+      parts.push(`- 최근 내 답글 ${recent.length}개 중 ${laughed}개에 ㅋㅋ 가 있었다. 이번 답글은 웃긴 대목이 분명할 때만 ㅋㅋ 를 쓰고, 아니면 다른 표현이나 담백한 문장으로 쓴다.`)
+    }
+  }
   if (input.declined?.length) {
     parts.push('- declined 는 사람이 거절한 내 답글과 그 사유다. reason 이 지적한 점을 피하고, 그 답글의 문장이나 패턴을 따라 쓰지 않는다.')
   }
@@ -1384,6 +1448,7 @@ export async function generateReplyText(
         {
           // 이모지는 상대가 썼을 때만 쓴다 — 대화에서는 빈도가 아니라 상대를 따라가는 게 맞다.
           system,
+          ...(input.media?.image ? { images: [input.media.image] } : {}),
           toolName: 'write_reply',
           toolDescription: '답글 또는 무응답 결정과 검토 여부를 반환한다.',
           maxTokens: 2000,
@@ -1403,7 +1468,12 @@ export async function generateReplyText(
     if ([...res.text.trim()].length > 120 || [...fitted.text].length > 120 || fitted.trimmed) {
       reviewReasons.push('답글이 120자를 초과합니다. 내용을 확인하고 줄여 주세요.')
     }
+    if (isSharari(reply) && /반\s*하\s*리|리포스트|팔로우\s*했|완료/.test(fitted.text)) {
+      reviewReasons.push('스하리 답글에 아직 하지 않은 반하리나 리포스트를 약속하거나 했다고 썼습니다.')
+    }
+    if (input.media && !input.media.image) reviewReasons.push(`댓글의 ${input.media.label}을 보지 못하고 글만 보고 썼습니다.`)
     if (claimsPetOwnership(fitted.text)) reviewReasons.push(PET_OWNERSHIP_REASON)
+    if (stressesNotMine(fitted.text)) reviewReasons.push(NOT_MINE_REASON)
     const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
     const normalized = normalize(fitted.text)
     if ([...normalized].length >= 8 && input.history?.some((h) => h.from === 'me' && normalize(h.text) === normalized)) {

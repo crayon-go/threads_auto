@@ -12,6 +12,7 @@ import {
   Menu,
   MessageCircle,
   MessageSquareReply,
+  MessageSquareText,
   ScrollText,
   Settings,
   UserRound,
@@ -42,10 +43,12 @@ export type PendingCounts = { posts: number; replies: number }
 
 const NAV: NavItem[] = [
   { href: '/', label: '홈', icon: LayoutDashboard },
-  { href: '/posts', label: '게시물', icon: FileText, children: [{ view: 'images', label: '사용한 이미지' }] },
-  { href: '/queue', label: '게시물 승인 큐', icon: Inbox, badge: 'posts' },
+  { href: '/posts', label: '메시지', icon: FileText, children: [{ view: 'images', label: '사용한 이미지' }] },
+  { href: '/queue', label: '메시지 승인 큐', icon: Inbox, badge: 'posts' },
   { href: '/replies', label: '댓글 관리', icon: MessageCircle },
   { href: '/reply-queue', label: '답글 승인 큐', icon: MessageSquareReply, badge: 'replies' },
+  // 내가 단 답글의 게시 현황. '메시지' 는 내가 올리는 글만 본다
+  { href: '/my-replies', label: '내 답글', icon: MessageSquareText },
   {
     href: '/media',
     label: '미디어',

@@ -13,6 +13,12 @@ export type PostType = 'post' | 'reply' | 'self_thread'
 /** 승인 큐는 둘로 나뉜다 — 내 글(게시물·이어쓰기)과 댓글에 다는 답글. */
 export type QueueKind = 'post' | 'reply'
 export const queueKindOf = (type: string): QueueKind => type === 'reply' ? 'reply' : 'post'
+/** 승인 대기, 그리고 '바로 게시' 를 눌러 올라가기를 기다리는 글 — 다 올라갈 때까지 큐 카드에 진행이 보인다. */
+export const inQueue = (p: { status: string; publish_requested_at: string | null }) =>
+  ['pending', 'draft'].includes(p.status) || p.publish_requested_at !== null || p.status === 'publishing'
+/** 글 하나의 기록으로 가는 링크 — 답글은 '내 답글' 메뉴, 그 밖은 '메시지' 메뉴. */
+export const recordHref = (post: { id: number; type: string }) =>
+  `${queueKindOf(post.type) === 'reply' ? '/my-replies' : '/posts'}?post=${post.id}#post-${post.id}`
 /** 승인 대기 글 하나로 가는 링크. 답글이면 답글 승인 큐로 보낸다. */
 export const queueHref = (post: { id: number; type: string }) =>
   `${queueKindOf(post.type) === 'reply' ? '/reply-queue' : '/queue'}?post=${post.id}#post-${post.id}`

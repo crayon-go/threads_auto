@@ -9,6 +9,7 @@ import { getPost, type PostRow } from '@/lib/services/queue'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType, type PostType } from '@/lib/status'
 import { SQL_NOW, nowIso, sqlTime } from '@/lib/time'
+import { mergeDeletionRule } from '@/lib/deletion-rule-merge'
 import { mutationBlocked } from '@/lib/services/post-safety'
 import { reacquirePostAssets, releasePostAssets } from '@/lib/services/media-bindings'
 import { replyPublishBlockReason } from '@/lib/services/reply-safety'
@@ -262,7 +263,7 @@ export function rejectPost(
     .run(reason?.trim() || null, id, post.content_revision)
   if (res.changes !== 1) return { ok: false, error: '거절할 수 없는 상태입니다.' }
   releasePostAssets(id)
-  // 답글 초안을 거절했다 = 이 댓글에는 답하지 않겠다. 답글 대기로 되돌리지 않고 '응답 거절' 로 둔다.
+  // 답글 초안을 거절했다 = 이 댓글에는 답하지 않겠다. 생성 대기로 되돌리지 않고 '응답 거절' 로 둔다.
   if (post.type === 'reply' && post.reply_to_threads_id) {
     getDb().prepare(`UPDATE incoming_replies SET status='ignored', declined_at=${SQL_NOW}, decline_reason=?
       WHERE threads_reply_id=? AND (replied_post_id=? OR replied_post_id IS NULL) AND status IN ('new','drafted')`)
@@ -270,6 +271,24 @@ export function rejectPost(
   }
   logInfo('composer', `거절 #${id}`, reason ? { reason } : undefined)
   return { ok: true }
+  }).immediate()
+}
+
+/**
+ * 승인 큐의 '삭제'. 글을 바로 지운다 — 게시물 기록에도 남지 않는다.
+ * 사유를 적으면 '쓰지 말 것' 목록에 넣는다 — 같은 사유가 있으면 합친다. 사유가 없으면 아무 데도 남기지 않는다.
+ */
+export function discardPost(id: number, reason: string | null, expectedRevision: number): { ok: true; noted: boolean; ruleId: number | null; merged: boolean } | { ok: false; error: string } {
+  return getDb().transaction((): { ok: true; noted: boolean; ruleId: number | null; merged: boolean } | { ok: false; error: string } => {
+    const post = getPost(id)
+    if (!post) return { ok: false, error: '게시물을 찾을 수 없습니다.' }
+    if (post.type === 'reply') return { ok: false, error: '답글 초안은 삭제하지 않고 거절합니다. 답글 승인 큐에서 거절하세요.' }
+    const note = reason?.trim().slice(0, 300) || null
+    const deleted = deleteDraft(id, expectedRevision)
+    if (!deleted.ok) return deleted
+    if (!note) return { ok: true, noted: false, ruleId: null, merged: false }
+    const rule = mergeDeletionRule(getDb(), note, post.text)
+    return { ok: true, noted: true, ruleId: rule.id, merged: rule.merged }
   }).immediate()
 }
 

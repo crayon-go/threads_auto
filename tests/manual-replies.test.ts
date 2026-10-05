@@ -6,14 +6,15 @@ import { generateReplyText } from '@/lib/services/content-generator'
 import { getPost, listPosts } from '@/lib/services/queue'
 import { setSetting } from '@/lib/settings'
 import { getPersona } from '@/lib/services/persona'
+import { settleBackgroundWork } from '@/lib/services/background-work'
 import { api, db } from './setup'
 
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
 vi.mock('@/lib/services/content-generator', () => ({ generateReplyText: vi.fn() }))
 // The action uses the blocked alias; forward only its draft call to the real service.
 vi.mock('@/lib/services/reply-monitor', async () => {
-  const { draftReplyFor, saveManualReply } = await import('../src/lib/services/reply-monitor')
-  return { draftReplyFor: vi.fn(draftReplyFor), saveManualReply }
+  const { draftReplyFor, draftRequestedReply, saveManualReply } = await import('../src/lib/services/reply-monitor')
+  return { draftReplyFor: vi.fn(draftReplyFor), draftRequestedReply: vi.fn(draftRequestedReply), saveManualReply }
 })
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }))
 
@@ -84,12 +85,15 @@ describe('manual reply approval protection', () => {
     setSetting('auto_publish', true)
     const id = incoming()
     generate.mockResolvedValueOnce({ ok: false, error: 'Synthetic invalid output', outcome: 'invalid_output' })
-    const result = await draftNow(id)
-    expect(result).toMatchObject({ ok: false, postId: expect.any(Number), message: expect.stringContaining('invalid_output') })
-    expect(getPost(result.postId!)).toMatchObject({ text: '', status: 'pending', publication_uncertain: 0 })
+    // 버튼은 대기열에 넣고 바로 끝난다. 결과는 서버가 만든 뒤 댓글에 남는다
+    expect(await draftNow(id)).toMatchObject({ ok: true, message: expect.stringContaining('만들고 있습니다') })
+    await settleBackgroundWork()
+    expect(getReply(id)).toMatchObject({ draft_outcome: 'failed', draft_error: expect.stringContaining('invalid_output'), draft_requested_at: null })
+    const postId = getReply(id)!.replied_post_id!
+    expect(getPost(postId)).toMatchObject({ text: '', status: 'pending', publication_uncertain: 0 })
     expect(await draftPendingReplies()).toEqual([])
-    expect(await writeReplyAction(null, form(id, 'Human replacement'))).toMatchObject({ ok: true, postId: result.postId })
-    expect(getPost(result.postId!)).toMatchObject({ text: 'Human replacement', status: 'pending', generated_by: null, error: null })
+    expect(await writeReplyAction(null, form(id, 'Human replacement'))).toMatchObject({ ok: true, postId })
+    expect(getPost(postId)).toMatchObject({ text: 'Human replacement', status: 'pending', generated_by: null, error: null })
     expect(generate).toHaveBeenCalledTimes(1)
     expect(api.publishContainer).not.toHaveBeenCalled()
   })
@@ -166,8 +170,9 @@ describe('manual reply approval protection', () => {
     setSetting('auto_publish', auto)
     const id = incoming()
     expect(await draftNow(id)).toMatchObject({ ok: true })
+    await settleBackgroundWork()
     const alias = await import('@/lib/services/reply-monitor')
-    expect(alias.draftReplyFor).toHaveBeenCalledExactlyOnceWith(id, { forceStatus: 'pending' })
+    expect(alias.draftRequestedReply).toHaveBeenCalledExactlyOnceWith(id)
     expect(replies()).toHaveLength(1)
     expect(replies()[0]).toMatchObject({
       status: 'pending', generated_by: 'ai', reply_to_threads_id: 'synthetic-reply',

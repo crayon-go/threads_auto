@@ -17,7 +17,7 @@ const actions = vi.hoisted(() => ({
 }))
 const replies = vi.hoisted(() => ({
   writeReplyAction: vi.fn(), draftNow: vi.fn(), ignore: vi.fn(), reset: vi.fn(),
-  setSpam: vi.fn(), toggleHide: vi.fn(), setLikedAction: vi.fn(), setCautionAction: vi.fn(),
+  setSpam: vi.fn(), toggleHide: vi.fn(), setCautionAction: vi.fn(),
 }))
 vi.mock('../src/app/posts/actions', () => actions)
 vi.mock('../src/app/replies/actions', () => replies)
@@ -36,6 +36,7 @@ const post: PostData = {
   published_at: null, attempt_count: 0, error: null, angle: null, voice: null,
   point: null, generated_by: null, reject_reason: null, content_revision: 3,
   generation_token: null, generation_started_at: null, container_fingerprint: null,
+  publish_requested_at: null, publish_request_revision: null, publish_error: null, publish_started_at: null,
   publication_uncertain: 0, content_checked_at: null, publish_checked_at: null, publish_dispatched_at: null,
   created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 }
@@ -156,29 +157,93 @@ it('does not label a cancelled local draft as sent when the comment was answered
   expect(screen.getByRole('link', { name: '답글 초안 확인' })).toBeDefined()
 })
 
-it('opens the comment itself and records the heart in one click, with a way back', async () => {
-  replies.setLikedAction.mockResolvedValue({ ok: true, message: 'Recorded' })
+it('always offers to open each comment and follow-up on Threads, with no heart buttons', () => {
   const props: ReplyCardProps = {
     id: 21, author: 'reader', text: 'Nice post', permalink: 'https://threads.example/c21', status: 'responded',
     isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
     draftText: null, draftStatusLabel: null, draftStatus: null, draftPostId: null, draftRevision: null,
-    own: false, claudeReady: false, canCallApi: true, likeEligible: true, liked: false,
+    own: false, claudeReady: false, canCallApi: true,
     followUps: [{ id: 22, author: 'reader', text: 'Thanks', replyTo: 'me', timeLabel: 'now', openHref: 'https://threads.example/c22',
-      liked: false, likeEligible: true, cautionReason: null, isSpam: false, hidden: false, depth: 3 }],
+      cautionReason: null, isSpam: false, hidden: false, depth: 3 }],
   }
-  const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
-  const links = screen.getAllByRole('link', { name: '하트 누르러 가기' })
+  render(<Frame><ReplyCard {...props} /></Frame>)
+  const links = screen.getAllByRole('link', { name: 'Threads에서 열기' })
   expect(links.map(a => [a.getAttribute('href'), a.getAttribute('target')])).toEqual([
     ['https://threads.example/c21', '_blank'], ['https://threads.example/c22', '_blank'],
   ])
-  // 같은 곳을 여는 'Threads에서 열기' 는 따로 두지 않는다
-  expect(screen.queryByRole('link', { name: 'Threads에서 열기' })).toBeNull()
-  await act(async () => { fireEvent.click(links[0]) })
-  expect(replies.setLikedAction).toHaveBeenCalledExactlyOnceWith(21, true)
+  expect(screen.queryByText(/하트/)).toBeNull()
+})
 
-  rerender(<Frame><ReplyCard {...props} liked /></Frame>)
-  expect(screen.getByRole('button', { name: '하트 눌렀음' }).getAttribute('aria-pressed')).toBe('true')
-  expect(screen.getByRole('link', { name: 'Threads에서 열기' }).getAttribute('href')).toBe('https://threads.example/c21')
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '하트 눌렀음' })) })
-  expect(replies.setLikedAction).toHaveBeenLastCalledWith(21, false)
+it('keeps a published reply visible as a 게시됨 button that opens it on Threads', () => {
+  const props: ReplyCardProps = {
+    id: 31, author: 'reader', text: 'Nice post', permalink: 'https://threads.example/c31', status: 'responded',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: 'Thank you', draftStatusLabel: '게시됨', draftStatus: 'published', draftPostId: 90, draftRevision: 2,
+    draftPermalink: 'https://threads.example/my-answer', own: false, claudeReady: false, canCallApi: true,
+  }
+  const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
+  const link = screen.getByRole('link', { name: '게시됨' })
+  expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual(['https://threads.example/my-answer', '_blank'])
+  expect(screen.queryByRole('button', { name: '승인하고 게시' })).toBeNull()
+  // 주소를 아직 못 받았으면 댓글을 연다
+  rerender(<Frame><ReplyCard {...props} draftPermalink={null} /></Frame>)
+  expect(screen.getByRole('link', { name: '게시됨' }).getAttribute('href')).toBe('https://threads.example/c31')
+  rerender(<Frame><ReplyCard {...props} draftStatus="pending" status="drafted" /></Frame>)
+  expect(screen.queryByRole('link', { name: '게시됨' })).toBeNull()
+})
+
+it('shows the photo a comment came with and offers a draft for a photo-only comment', () => {
+  const props: ReplyCardProps = {
+    id: 41, author: 'reader', text: null, permalink: 'https://threads.example/c41', status: 'new',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: null, draftStatusLabel: null, draftStatus: null, draftPostId: null, draftRevision: null,
+    own: false, claudeReady: true, canCallApi: true, mediaType: 'IMAGE', mediaUrl: 'https://scontent.cdninstagram.com/p.jpg',
+  }
+  const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
+  expect(screen.getByRole('img', { name: '댓글에 단 사진' }).getAttribute('src')).toBe('https://scontent.cdninstagram.com/p.jpg')
+  expect(screen.queryByText('본문 없음')).toBeNull()
+  expect(screen.getByRole('button', { name: '답글 초안' })).toBeDefined()
+  // 글도 사진도 없으면 여전히 본문 없음이다
+  rerender(<Frame><ReplyCard {...props} mediaType="TEXT_POST" mediaUrl={null} /></Frame>)
+  expect(screen.queryByRole('img', { name: '댓글에 단 사진' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '답글 초안' })).toBeNull()
+})
+
+it('shows where a card is in the server queues without blocking other cards', () => {
+  const props: ReplyCardProps = {
+    id: 51, author: 'reader', text: 'Question?', permalink: 'https://threads.example/c51', status: 'new',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: null, draftStatusLabel: null, draftStatus: null, draftPostId: null, draftRevision: null,
+    own: false, claudeReady: true, canCallApi: true,
+  }
+  const { rerender } = render(<Frame><ReplyCard {...props} draftQueuePosition={2} /></Frame>)
+  expect(screen.getByRole('button', { name: /초안 대기 2번째/ }).hasAttribute('disabled')).toBe(true)
+  rerender(<Frame><ReplyCard {...props} draftQueuePosition={0} /></Frame>)
+  expect(screen.getByRole('button', { name: /초안 만드는 중/ })).toBeDefined()
+  rerender(<Frame><ReplyCard {...props} draftNote="스팸 여부를 판정하지 못해 초안을 만들지 않았습니다" /></Frame>)
+  expect(screen.getByText(/마지막 초안 요청: 스팸 여부를/)).toBeDefined()
+
+  const drafted = { ...props, status: 'drafted', draftText: 'Answer', draftStatus: 'approved', draftPostId: 90, draftRevision: 1 }
+  rerender(<Frame><ReplyCard {...drafted} publishQueuePosition={2} /></Frame>)
+  expect(screen.getByRole('button', { name: /게시 대기 \(앞에 2개\)/ })).toBeDefined()
+  expect(screen.queryByRole('button', { name: '승인하고 게시' })).toBeNull()
+  expect(screen.getByRole('button', { name: '답글 고치기' }).hasAttribute('disabled')).toBe(true)
+  rerender(<Frame><ReplyCard {...drafted} publishQueuePosition={null} publishError="Synthetic rate limit" /></Frame>)
+  expect(screen.getByText('게시하지 못했습니다')).toBeDefined()
+  expect(screen.getByRole('button', { name: '승인하고 게시' }).hasAttribute('disabled')).toBe(false)
+})
+
+it('marks a 스하리 comment and links to the person\'s profile to follow back by hand', () => {
+  const props: ReplyCardProps = {
+    id: 61, author: 'agoodday_seoul', text: '스하리 완료요!', permalink: 'https://threads.example/c61', status: 'new',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: null, draftStatusLabel: null, draftStatus: null, draftPostId: null, draftRevision: null,
+    own: false, claudeReady: true, canCallApi: true,
+  }
+  const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
+  expect(screen.getByText('스하리')).toBeDefined()
+  const link = screen.getByRole('link', { name: '프로필 가기' })
+  expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual(['https://www.threads.com/@agoodday_seoul', '_blank'])
+  rerender(<Frame><ReplyCard {...props} text="좋은 글이에요" /></Frame>)
+  expect(screen.queryByRole('link', { name: '프로필 가기' })).toBeNull()
 })

@@ -2,7 +2,7 @@
 
 import { useState, useTransition, type ReactNode } from 'react'
 import Link from 'next/link'
-import { Ban, Check, Pencil, RefreshCw, Send, X } from 'lucide-react'
+import { Ban, Check, Pencil, RefreshCw, Send, Trash2, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
 import { Button } from '@/components/button'
 import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
@@ -10,7 +10,7 @@ import { PostEditor } from '@/components/post-editor'
 import { useElapsed } from '@/components/use-elapsed'
 import { Input } from '@/components/form'
 import { MediaStrip } from '@/components/media-strip'
-import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL } from '@/lib/status'
+import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, recordHref } from '@/lib/status'
 import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
 import type { VoiceKey } from '@/lib/services/voice'
@@ -18,6 +18,7 @@ import { regenerateAction } from './actions'
 import { regenerateReplyAction } from '../replies/actions'
 import {
   approveAction,
+  discardAction,
   publishNowAction,
   rejectAction,
   type ActionResult,
@@ -58,6 +59,7 @@ export function QueueCard({
   canPublish,
   scheduledLabel,
   context,
+  publishPosition = null,
 }: {
   post: PostRow
   /** 이 글과 함께 올라갈 사진·영상 */
@@ -67,6 +69,8 @@ export function QueueCard({
   scheduledLabel: string
   /** 본문 위에 보여 줄 맥락 — 답글이면 어느 댓글에 다는 답인지 */
   context?: ReactNode
+  /** 게시 대기열에서 앞에 몇 개가 있는지. 0 이면 올리는 중 */
+  publishPosition?: number | null
 }) {
   const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
@@ -79,12 +83,14 @@ export function QueueCard({
   const [editing, setEditing] = useState(false)
   // 재생성 시 바꿀 말투. '' 면 기존 말투를 그대로 쓴다.
   const [nextVoice, setNextVoice] = useState('')
-  // 거절 사유 입력칸이 열려 있는지. 사유는 선택이라 비운 채 거절해도 된다.
+  // 거절(답글)·삭제(글) 사유 입력칸이 열려 있는지. 사유는 선택이라 비운 채 눌러도 된다.
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
   const needsConfirmation = Boolean(post.publication_uncertain || (post.threads_container_id && !post.container_fingerprint))
   const editable = ['draft', 'pending', 'approved', 'failed', 'rejected'].includes(post.status)
-  const busy = pending || regenerating || Boolean(post.generation_token) || needsConfirmation || !editable
+  // 서버가 뒤에서 올리는 중이다 — 이 카드만 기다리고 다른 카드는 그대로 쓴다
+  const publishQueued = Boolean(post.publish_requested_at) || post.status === 'publishing'
+  const busy = pending || regenerating || Boolean(post.generation_token) || needsConfirmation || !editable || publishQueued
   // 답글은 댓글에 맞춰 새로 쓴다 — 말투 선택은 글에만 있다. 거절은 "이 댓글엔 답하지 않는다" 는 뜻이다.
   const isReply = post.type === 'reply'
   const canRegenerate = post.type === 'post' || isReply
@@ -132,7 +138,7 @@ export function QueueCard({
         <span className="ml-auto text-xs text-muted-foreground">{scheduledLabel}</span>
       </div>
       <div className="mb-2 flex gap-2 text-xs">
-        <Link href={`/posts?post=${post.id}#post-${post.id}`} className="text-primary underline">게시물 #{post.id} 기록</Link>
+        <Link href={recordHref(post)} className="text-primary underline">{isReply ? '답글' : '게시물'} #{post.id} 기록</Link>
         {post.parent_post_id ? <Link href={`/posts?post=${post.parent_post_id}#post-${post.parent_post_id}`} className="text-primary underline">원글 확인</Link> : null}
       </div>
       {context}
@@ -160,6 +166,9 @@ export function QueueCard({
       ) : null}
       {post.error ? (
         <div className="mb-2"><Alert tone="warn">{post.error}</Alert></div>
+      ) : null}
+      {post.publish_error && !publishQueued ? (
+        <div className="mb-2"><Alert tone="warn" title="게시하지 못했습니다">{post.publish_error}</Alert></div>
       ) : null}
 
       {editing ? (
@@ -212,12 +221,12 @@ export function QueueCard({
             <Button
               size="sm"
               icon={Send}
-              loading={pending}
+              loading={pending || publishQueued}
               disabled={empty || !canPublish || busy}
-              title={canPublish ? '지금 바로 게시합니다' : '토큰을 먼저 등록하세요'}
+              title={publishQueued ? '서버가 순서대로 올립니다. 다른 카드는 그대로 쓸 수 있습니다' : canPublish ? '게시 대기열에 넣고 순서대로 바로 올립니다' : '토큰을 먼저 등록하세요'}
               onClick={() => run(() => publishNowAction(post.id, post.content_revision))}
             >
-              바로 게시
+              {publishQueued ? (publishPosition ? `게시 대기 (앞에 ${publishPosition}개)` : '게시 중…') : '바로 게시'}
             </Button>
             <Button size="sm" icon={Pencil} disabled={busy} onClick={() => setEditing(true)}>
               수정
@@ -263,16 +272,19 @@ export function QueueCard({
                 ))}
               </select>
             )}
+            {/* 답글은 '거절' (그 댓글은 응답 거절로 간다), 글은 '삭제' (바로 지운다) */}
             <Button
               size="sm"
               variant="ghost"
-              icon={Ban}
+              icon={isReply ? Ban : Trash2}
               loading={pending}
               disabled={busy}
-              title={isReply ? '이 댓글에는 답글을 달지 않습니다 (응답 거절). 사유를 적으면 다음 답글 초안에 반영됩니다 (선택)' : '사유를 적으면 다음 글을 쓸 때 반영됩니다 (선택)'}
+              title={isReply
+                ? '이 댓글에는 답글을 달지 않습니다 (응답 거절). 사유를 적으면 다음 답글 초안에 반영됩니다 (선택)'
+                : '이 글을 바로 지웁니다. 사유를 적으면 다음 글을 쓸 때 참고하고, 비우면 아무 데도 남기지 않습니다'}
               onClick={() => setRejecting((v) => !v)}
             >
-              거절
+              {isReply ? '거절' : '삭제'}
             </Button>
           </div>
 
@@ -283,11 +295,13 @@ export function QueueCard({
               className="mt-2 flex flex-wrap items-center gap-1.5"
               onSubmit={(e) => {
                 e.preventDefault()
-                run(() => rejectAction(post.id, reason, post.content_revision))
+                run(() => isReply
+                  ? rejectAction(post.id, reason, post.content_revision)
+                  : discardAction(post.id, reason, post.content_revision))
               }}
             >
               <Input
-                aria-label="거절 사유 (선택)"
+                aria-label={isReply ? '거절 사유 (선택)' : '삭제 사유 (선택)'}
                 autoFocus
                 value={reason}
                 disabled={busy}
@@ -296,11 +310,11 @@ export function QueueCard({
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') setRejecting(false)
                 }}
-                placeholder={isReply ? '왜 거절하는지 (선택) — 예: 너무 길고 설명조라서' : '왜 거절하는지 (선택) — 예: 퇴사했는데 회사 이야기라서'}
+                placeholder={isReply ? '왜 거절하는지 (선택) — 예: 너무 길고 설명조라서' : '왜 지우는지 (선택) — 적으면 다음 글에 참고합니다. 예: 퇴사했는데 회사 이야기라서'}
                 className="min-w-0 flex-1 basis-60"
               />
-              <Button type="submit" size="sm" variant="destructive" icon={Ban} loading={pending} disabled={busy}>
-                {reason.trim() ? '사유와 함께 거절' : '거절'}
+              <Button type="submit" size="sm" variant="destructive" icon={isReply ? Ban : Trash2} loading={pending} disabled={busy}>
+                {isReply ? (reason.trim() ? '사유와 함께 거절' : '거절') : (reason.trim() ? '사유와 함께 삭제' : '삭제')}
               </Button>
               <Button size="sm" variant="ghost" type="button" icon={X} onClick={() => setRejecting(false)}>
                 취소
@@ -310,7 +324,12 @@ export function QueueCard({
 
           {rejecting && isReply ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              거절하면 이 댓글은 &apos;응답 거절&apos;로 옮겨 답글을 달지 않습니다. 하트는 그대로 누를 수 있습니다. 초안만 바꾸려면 &apos;다시 생성&apos;이나 &apos;수정&apos;을 쓰세요.
+              거절하면 이 댓글은 &apos;응답 거절&apos;로 옮겨 답글을 달지 않습니다. 초안만 바꾸려면 &apos;다시 생성&apos;이나 &apos;수정&apos;을 쓰세요.
+            </p>
+          ) : null}
+          {rejecting && !isReply ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              삭제하면 이 글은 바로 지워지고 게시물 기록에도 남지 않습니다. 사유를 적으면 다음 글을 쓸 때 참고하고, 비우면 아무 데도 반영하지 않습니다. 붙어 있던 사진은 다시 쓸 수 있는 사진으로 돌아갑니다.
             </p>
           ) : null}
 

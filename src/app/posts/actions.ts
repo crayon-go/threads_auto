@@ -3,15 +3,15 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { logInfo } from '@/lib/activity-log'
-import { approvePost, createManualDraft, createSelfThread, deleteDraft, rejectPost, updateDraft, withdrawApproval } from '@/lib/services/composer'
+import { approvePost, createManualDraft, createSelfThread, deleteDraft, rejectPost, updateDraft, withdrawApproval, discardPost } from '@/lib/services/composer'
 import { recoverPublication } from '@/lib/services/publication-recovery'
-import { publishPost } from '@/lib/services/publisher'
 import { getPost } from '@/lib/services/queue'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { isSchedulerRunning } from '@/lib/scheduler'
 import { STATUS_META, TEXT_LIMIT } from '@/lib/status'
 import { verifyPostMedia } from '@/lib/services/media-integrity'
+import { publishPost } from '@/lib/services/publisher'
 
 export type ActionResult = { ok: boolean; message: string; postId?: number }
 
@@ -79,7 +79,7 @@ export async function createPostAction(
   }
 
   // 즉시 게시: 컨테이너 처리 대기 때문에 30초 이상 걸릴 수 있다
-  const result = await publishPost(created.id)
+  const result = await publishPost(created.id, undefined, { manual: true })
   revalidateAll()
   return result.ok
     ? { ok: true, postId: created.id, message: result.warning ?? `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
@@ -109,11 +109,11 @@ export async function publishNowAction(postId: number, expectedRevision: number)
     if (!approved.ok) return { ok: false, message: approved.error }
   }
 
-  const result = await publishPost(postId, expectedRevision)
+  // 실제 게시는 서버가 뒤에서 순서대로 한다. 여기서 기다리면 이 탭의 다른 버튼까지 줄을 선다.
+  const { requestPublish } = await import('@/lib/services/background-work')
+  const { ahead } = requestPublish(postId, expectedRevision)
   revalidateAll()
-  return result.ok
-    ? { ok: true, message: result.warning ?? `게시했습니다.${result.permalink ? ` ${result.permalink}` : ''}` }
-    : { ok: false, message: result.error }
+  return { ok: true, message: ahead ? `게시 대기열에 넣었습니다. 앞에 ${ahead}개가 있습니다 — 순서대로 올립니다.` : '게시를 시작했습니다. 다 되면 카드에 게시됨으로 바뀝니다.' }
 }
 
 export async function approveAction(postId: number, expectedRevision: number): Promise<ActionResult> {
@@ -149,6 +149,24 @@ export async function rejectAction(postId: number, reason: string | undefined, e
     ok: true,
     message: trimmed ? '거절했습니다. 사유는 다음 글을 쓸 때 반영됩니다.' : '거절했습니다.',
   }
+}
+
+/** 메시지 승인 큐의 '삭제' — 바로 지운다. 사유를 적었을 때만 다음 글을 쓸 때 참고한다. */
+export async function discardAction(postId: number, reason: string | undefined, expectedRevision: number): Promise<ActionResult> {
+  if (!Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const r = discardPost(postId, reason ?? null, expectedRevision)
+  revalidateAll()
+  if (!r.ok) return { ok: false, message: r.error }
+  if (!r.noted) return { ok: true, message: '삭제했습니다.' }
+  // 글자로는 새 사유여도 뜻이 같은 항목이 있을 수 있다 — 응답을 보낸 뒤 AI 로 비교해 합친다
+  if (!r.merged && r.ruleId !== null) {
+    const { isClaudeConfigured } = await import('@/lib/clients/claude')
+    if (isClaudeConfigured()) {
+      const [{ inBackground }, { mergeSameMeaning }] = await Promise.all([import('@/lib/services/background-work'), import('@/lib/services/deletion-rules')])
+      inBackground(() => mergeSameMeaning(r.ruleId!))
+    }
+  }
+  return { ok: true, message: r.merged ? "삭제했습니다. 같은 사유가 이미 '쓰지 말 것' 목록에 있어 합쳤습니다." : "삭제했습니다. 사유를 '쓰지 말 것' 목록에 넣었습니다. 페르소나 화면에서 볼 수 있습니다." }
 }
 
 export async function deleteAction(postId: number, expectedRevision: number): Promise<ActionResult> {

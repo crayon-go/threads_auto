@@ -83,60 +83,51 @@ export async function resetSyncAction(postId: number, expectedRevision: number):
   return result
 }
 
-/** 대화에 필요한 답글을 만들거나 응답을 생략한다. */
+/**
+ * 답글 초안을 대기열에 넣는다. 초안은 서버가 뒤에서 만든다 (30~60초) — 여기서 기다리면 그동안 이 탭의 다른 버튼
+ * (답글 고치기 저장 등) 까지 줄을 선다. 결과는 카드에 채워진다.
+ */
 export async function draftNow(replyId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(replyId) || replyId <= 0) return { ok: false, message: '댓글 ID를 다시 확인하세요.' }
   if (!isClaudeConfigured()) {
     return { ok: false, message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
   }
-  const { draftReplyFor } = await import('@/lib/services/reply-monitor')
-  const r = await draftReplyFor(replyId, { forceStatus: 'pending' })
+  const { requestDrafts } = await import('@/lib/services/background-work')
+  const r = requestDrafts([replyId])
   revalidateAll()
-
-  if (!r.ok) return { ok: Boolean(r.skipped), message: r.skipped ? `답글을 생략했습니다: ${r.error}` : r.error,
-    ...(r.postId ? { postId: r.postId } : {}) }
-  if (r.reviewReason) return { ok: true, postId: r.postId, message: `확인이 필요해 승인 대기로 남겼습니다: ${r.reviewReason} (#${r.postId})` }
-  return {
-    ok: true,
-    postId: r.postId,
-    message: r.mocked
-      ? `목업 초안을 만들었습니다 (#${r.postId}). 그대로 보내지 말고 고쳐 주세요.`
-      : `답글 초안을 만들었습니다. 답글 승인 큐에서 확인하세요. (#${r.postId})`,
-  }
+  if (!r.added) return { ok: true, message: '이미 초안을 만드는 중입니다.' }
+  return { ok: true, message: `답글 초안을 만들고 있습니다${r.ahead ? ` (앞에 ${r.ahead}개)` : ''}. 다 되면 카드에 나타납니다.` }
 }
 
-/** 답글 승인 큐의 '다시 생성' — 지금 초안을 취소하고 같은 댓글에 새 초안을 만든다. */
+/** 답글 승인 큐의 '다시 생성' — 지금 초안을 취소하고 같은 댓글의 새 초안을 대기열에 넣는다. */
 export async function regenerateReplyAction(postId: number, expectedRevision: number): Promise<ActionResult> {
   if (!Number.isSafeInteger(postId) || !Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
   if (!isClaudeConfigured()) return { ok: false, message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
   const { regenerateReplyDraft } = await import('@/lib/services/reply-monitor')
-  const r = await regenerateReplyDraft(postId, expectedRevision)
+  const { requestDrafts } = await import('@/lib/services/background-work')
+  const reset = regenerateReplyDraft(postId, expectedRevision)
+  if (!reset.ok) { revalidateAll(); return { ok: false, message: reset.error } }
+  const r = requestDrafts([reset.replyId])
   revalidateAll()
-  if (r.ok) {
-    return { ok: true, postId: r.postId, message: r.reviewReason
-      ? `새 답글 초안을 만들었습니다. 확인이 필요합니다: ${r.reviewReason} (#${r.postId})`
-      : `새 답글 초안을 만들었습니다. (#${r.postId})` }
-  }
-  if (r.skipped) return { ok: true, message: `AI가 답하지 않는 게 낫다고 판단해 응답 안 함으로 옮겼습니다: ${r.error}` }
-  if (r.flagged) return { ok: false, message: r.error }
-  return { ok: false, message: r.reset ? `새 초안을 만들지 못했습니다: ${r.error} 댓글은 답글 대기로 돌아갔습니다.` : r.error,
-    ...(r.postId ? { postId: r.postId } : {}) }
+  return { ok: true, message: `지금 초안을 취소하고 새 초안을 만들고 있습니다${r.ahead ? ` (앞에 ${r.ahead}개)` : ''}. 다 되면 이 큐에 다시 나타납니다.` }
 }
 
-export type BulkDraftResult = { outcome: 'made' | 'skipped' | 'flagged' | 'failed'; message: string; postId?: number }
-
-/**
- * '답글 초안 모두 만들기' 의 한 건. 화면이 댓글을 하나씩 보내며 진행을 보여 주고, 멈추면 다음 건을 보내지 않는다.
- * 한 요청에 다 몰면 수십 분 걸리는 동안 진행도 멈춤도 없다. 초안은 승인 대기로만 만든다.
- */
-export async function draftForBulk(replyId: number): Promise<BulkDraftResult> {
-  if (!Number.isSafeInteger(replyId) || replyId <= 0) return { outcome: 'failed', message: '댓글 ID를 다시 확인하세요.' }
-  if (!isClaudeConfigured()) return { outcome: 'failed', message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
-  const { draftRequestedReply } = await import('@/lib/services/reply-monitor')
-  const r = await draftRequestedReply(replyId)
+/** '답글 초안 모두 만들기' — 한 묶음으로 대기열에 넣는다. 진행률은 화면이 묶음 번호로 센다. */
+export async function bulkDraftAction(replyIds: number[]): Promise<ActionResult> {
+  if (!Array.isArray(replyIds) || replyIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) return { ok: false, message: '댓글 ID를 다시 확인하세요.' }
+  if (!isClaudeConfigured()) return { ok: false, message: 'Claude 키가 설정되지 않아 초안을 만들 수 없습니다.' }
+  const { requestDrafts } = await import('@/lib/services/background-work')
+  const r = requestDrafts(replyIds, { bulk: true })
   revalidateAll()
-  if (r.ok) return { outcome: 'made', postId: r.postId, message: r.reviewReason ? `검토 필요: ${r.reviewReason}` : '초안을 만들었습니다.' }
-  if (r.flagged) return { outcome: 'flagged', message: r.error }
-  return { outcome: r.skipped ? 'skipped' : 'failed', message: r.error, ...(r.postId ? { postId: r.postId } : {}) }
+  return { ok: true, message: `답글 초안 ${r.added}개를 대기열에 넣었습니다. 서버가 하나씩 만들어 카드에 채웁니다 — 다른 버튼은 그대로 쓸 수 있습니다.` }
+}
+
+/** 아직 시작하지 않은 초안 요청을 지운다. 만드는 중인 것은 끝까지 간다. */
+export async function stopDraftsAction(): Promise<ActionResult> {
+  const { cancelQueuedDrafts } = await import('@/lib/services/background-work')
+  const n = cancelQueuedDrafts()
+  revalidateAll()
+  return { ok: true, message: n ? `남은 ${n}개를 취소했습니다. 만드는 중인 것은 끝까지 만듭니다.` : '취소할 요청이 없습니다.' }
 }
 
 export async function writeReplyAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
@@ -189,15 +180,6 @@ export async function setSpam(replyId: number, isSpam: boolean): Promise<ActionR
   const { markSpam } = await import('@/lib/services/reply-monitor')
   const r = markSpam(replyId, isSpam)
   revalidateAll()
-  return r
-}
-
-/** Threads 에서 하트를 눌렀다는 기록. API 에 좋아요가 없어 실제 하트는 Threads 에서 누른다. */
-export async function setLikedAction(replyId: number, liked: boolean): Promise<ActionResult> {
-  if (!Number.isSafeInteger(replyId) || replyId <= 0) return { ok: false, message: '댓글 ID를 다시 확인하세요.' }
-  const { setLiked } = await import('@/lib/services/comment-threads')
-  const r = setLiked(replyId, liked)
-  revalidatePath('/replies')
   return r
 }
 

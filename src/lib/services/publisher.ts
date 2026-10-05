@@ -59,7 +59,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, isMockMode() ? Ma
  * approved → publishing 전이를 원자적으로 시도한다.
  * true 를 받은 호출자만 게시를 진행한다.
  */
-function claimForPublishing(postId: number, revision: number, fingerprint: string): boolean | PublicationGate {
+function claimForPublishing(postId: number, revision: number, fingerprint: string, manual: boolean): boolean | PublicationGate {
   return getDb().transaction(() => {
     const current = getPost(postId)
     if (!current || current.status !== 'approved' || current.content_revision !== revision ||
@@ -71,7 +71,7 @@ function claimForPublishing(postId: number, revision: number, fingerprint: strin
         .run('게시 준비 중 내용이 변경됐습니다. 새 내용을 확인하고 다시 승인하세요.', postId, revision)
       return false
     }
-    const gate = replyCollectionWait(current) ?? publicationGate(current)
+    const gate = replyCollectionWait(current) ?? publicationGate(current, undefined, { manual })
     if (gate) return gate
     const res = getDb()
       .prepare(
@@ -387,7 +387,9 @@ async function waitForContainer(containerId: string): Promise<'ready' | 'expired
 /**
  * 게시물 하나를 게시한다. 이미 다른 실행이 잠금을 가져갔으면 즉시 skip 한다.
  */
-export async function publishPost(postId: number, expectedRevision?: number): Promise<PublishOutcome> {
+/** `manual` — 사람이 버튼으로 올린다. 게시 가능 시간을 보지 않는다 (publicationGate 참고). */
+export async function publishPost(postId: number, expectedRevision?: number, opts: { manual?: boolean } = {}): Promise<PublishOutcome> {
+  const manual = opts.manual === true
   const before = getPost(postId)
   if (!before) return { ok: false, error: '게시물을 찾을 수 없습니다.', retryable: false }
   if (before.status === 'approved' && before.threads_container_id && !before.container_fingerprint && !before.generation_token) {
@@ -428,7 +430,7 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
     cancelReplyDrafts(before.reply_to_threads_id!, replyBlocked, before.id)
     return { ok: false, error: replyBlocked, retryable: false }
   }
-  const gate = replyCollectionWait(before) ?? publicationGate(before)
+  const gate = replyCollectionWait(before) ?? publicationGate(before, undefined, { manual })
   if (gate) return deferPublication(before, gate)
 
   // 사진은 변형본만 올린다. 원본은 어떤 경우에도 올라가지 않는다 — 운영 규칙이다.
@@ -462,7 +464,7 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
 
   let claim: boolean | PublicationGate
   try {
-    claim = claimForPublishing(postId, before.content_revision, fingerprint)
+    claim = claimForPublishing(postId, before.content_revision, fingerprint, manual)
   } catch (error) {
     if (databaseBusy(error)) return { ok: false, error: '다른 작업이 데이터를 처리 중입니다. 잠시 후 다시 확인합니다.', retryable: true }
     throw error
@@ -542,7 +544,7 @@ export async function publishPost(postId: number, expectedRevision?: number): Pr
       if (!current || credentialChanged() || contentFingerprint(current, getPostMedia(postId)) !== fingerprint) throw new ContentChangedError()
       const replyBlocked = replyPublishBlockReason(current, { checkCollection: false })
       if (replyBlocked) throw new ReplyCancelledError(replyBlocked)
-      const gate = replyCollectionWait(current) ?? publicationGate(current)
+      const gate = replyCollectionWait(current) ?? publicationGate(current, undefined, { manual })
       if (gate) throw new PublicationDeferred(gate)
       return getDb().prepare(`UPDATE posts SET publication_uncertain=1, updated_at=@now, publish_dispatched_at=@now
         WHERE id=@id AND status='publishing' AND content_revision=@revision AND generation_token IS NULL

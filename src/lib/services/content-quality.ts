@@ -31,6 +31,17 @@ export function claimsPetOwnership(text: string): boolean {
   return PET_OWNERSHIP.some((pattern) => pattern.test(flat))
 }
 
+const STRESSES_NOT_MINE = [
+  new RegExp(`(?:남의|남\\s*집|남네|다른\\s*(?:사람|집)(?:의|네)?)\\s*(?:집\\s*)?${PET}`),
+]
+export const NOT_MINE_REASON = '내 동물이 아니라는 걸 굳이 밝혔습니다. "남의" 같은 말 없이 그냥 "강아지"처럼 쓰세요.'
+
+/** Review signal only: the no-pet rule is a fact to keep, not something to announce in every draft. */
+export function stressesNotMine(text: string): boolean {
+  const flat = text.normalize('NFKC')
+  return STRESSES_NOT_MINE.some((pattern) => pattern.test(flat))
+}
+
 export function reviewDraft(text: string, recent: string[], facts: string, opts: {
   needsReview?: boolean; reviewReason?: string; trimmed?: boolean
 }): string[] {
@@ -67,5 +78,6 @@ export function reviewDraft(text: string, recent: string[], facts: string, opts:
     reasons.push('홍보·참여 유도 문구를 자연스럽게 다듬어 주세요.')
   }
   if (claimsPetOwnership(text)) reasons.push(PET_OWNERSHIP_REASON)
+  if (stressesNotMine(text)) reasons.push(NOT_MINE_REASON)
   return [...new Set(reasons)]
 }

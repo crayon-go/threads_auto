@@ -5,6 +5,8 @@ import { AppShell } from '@/components/app-shell'
 import { HeaderStatus } from '@/components/header-status'
 import { ActionNoticeBanner, ActionNoticeProvider } from '@/components/action-notice'
 import { getPendingCount } from '@/lib/services/queue'
+import { backgroundActive, backgroundStatus, resumeBackgroundWork } from '@/lib/services/background-work'
+import { LiveRefresh } from '@/components/live-refresh'
 
 const firaSans = Fira_Sans({
   variable: '--font-fira-sans',
@@ -30,6 +32,14 @@ const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('threads-auto-t
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const pendingCount = { posts: getPendingCount('post'), replies: getPendingCount('reply') }
+  // 서버가 뒤에서 게시·초안을 처리하는 동안 화면을 몇 초마다 다시 그린다. 꺼졌다 켜져 멈춘 요청도 여기서 이어 간다
+  let working = false
+  try {
+    resumeBackgroundWork()
+    working = backgroundActive(backgroundStatus())
+  } catch {
+    // DB 초기화 전(최초 부팅)에도 레이아웃 렌더가 죽지 않게 한다
+  }
 
   return (
     <html lang="ko" suppressHydrationWarning>
@@ -39,6 +49,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <body className={`${firaSans.variable} ${firaCode.variable} antialiased`}>
         <ActionNoticeProvider>
           <AppShell pendingCount={pendingCount} headerStatus={<HeaderStatus />}>
+            <LiveRefresh active={working} />
             <ActionNoticeBanner />
             {children}
           </AppShell>

@@ -119,13 +119,19 @@ it('propagates reply failure outcomes and identifies empty non-skip output witho
   expect(fake.ai).toHaveBeenCalledTimes(4)
 })
 
-it('treats every animal as someone else\'s and flags owner phrasing for review', async () => {
+it('keeps the no-pet fact without announcing it, and flags both owner phrasing and needless "남의 강아지"', async () => {
   fake.result = { ...valid, text: '우리 강아지 이름은 비밀이에요 ㅎㅎ' }
   expect(await generateReplyText(input)).toMatchObject({ ok: true, reviewReason: expect.stringContaining('반려동물') })
   const options = fake.ai.mock.calls[0][3] as { system: string }
   expect(options.system).toContain('반려동물을 키우지 않는다')
-  expect(options.system).toContain('내 동물이 아니라고 가볍게 바로잡는다')
+  expect(options.system).toContain('주인이 아니라는 걸 밝히지 않는다')
+  expect(options.system).not.toContain('모두 남의 동물이다')
+  fake.result = { ...valid, text: '응 무조건 멈춤ㅋㅋ 발이 알아서 서버림..\n남의 강아지라 그냥 멀리서 구경만 하는 거지만' }
+  expect(await generateReplyText(input)).toMatchObject({ reviewReason: expect.stringContaining('굳이 밝혔습니다') })
+  // 상대가 내 동물이라고 전제했을 때 한 번 바로잡는 건 괜찮다
   fake.result = { ...valid, text: '제 강아지는 아니고 카페에서 만난 아이예요!' }
+  expect(await generateReplyText(input)).not.toHaveProperty('reviewReason')
+  fake.result = { ...valid, text: '강아지는 못 참지ㅋㅋ' }
   expect(await generateReplyText(input)).not.toHaveProperty('reviewReason')
 })
 
@@ -139,4 +145,56 @@ it('passes replies a person declined, with their reasons, only when there are so
   const [plain] = fake.ai.mock.calls[1] as [string]
   expect(JSON.parse(plain.split('\n')[1])).not.toHaveProperty('declined')
   expect(plain).not.toContain('declined')
+})
+
+it('looks at the photo a comment came with, and answers a photo-only comment', async () => {
+  const image = { base64: 'aGVsbG8=', mediaType: 'image/jpeg' as const }
+  expect(await generateReplyText({ ...input, replyText: '', media: { label: '사진', image } })).toMatchObject({ ok: true })
+  const [prompt, , , options] = fake.ai.mock.calls[0] as [string, unknown, unknown, { images?: unknown[] }]
+  expect(JSON.parse(prompt.split('\n')[1])).toMatchObject({ replyText: '', replyMedia: '사진' })
+  expect(prompt).toContain('사진에 보이는 것을 보고 답한다')
+  expect(options.images).toEqual([image])
+
+  // 받지 못한 사진은 짐작하지 않고, 사람이 알 수 있게 남긴다
+  const blind = await generateReplyText({ ...input, media: { label: '사진 여러 장', image: null } })
+  expect(blind).toMatchObject({ ok: true, reviewReason: expect.stringContaining('사진 여러 장을 보지 못하고') })
+  const [blindPrompt, , , blindOptions] = fake.ai.mock.calls[1] as [string, unknown, unknown, { images?: unknown[] }]
+  expect(blindPrompt).toContain('짐작해 말하지 않고')
+  expect(blindOptions.images).toBeUndefined()
+
+  expect(await generateReplyText({ ...input, replyText: ' ' })).toMatchObject({ ok: false })
+})
+
+it('asks for laughter that fits the content and points out when recent replies all said ㅋㅋ', async () => {
+  const laughing = ['반가워요ㅋㅋ', '감사해요ㅋㅋ', 'ㅋㅋ 인정', '좋은 밤 보내세요!', '나도ㅋㅋ', '헐 진짜?']
+  await generateReplyText({ ...input, recentMine: laughing })
+  const [prompt, , , options] = fake.ai.mock.calls[0] as [string, unknown, unknown, { system: string }]
+  expect(options.system).toContain('인사·감사 끝에 붙이지 않는다')
+  expect(options.system).toContain('빵 터지면 ㅋㅋㅋㅋㅋㅋ')
+  expect(options.system).not.toContain('감정은 "ㅋㅋ"')
+  expect(JSON.parse(prompt.split('\n')[1]).myRecentReplies).toEqual(laughing)
+  expect(prompt).toContain('최근 내 답글 6개 중 4개에 ㅋㅋ 가 있었다')
+
+  await generateReplyText({ ...input, recentMine: ['감사해요!', '좋은 밤 보내세요', '헐 진짜?', '나도 그래ㅋㅋ'] })
+  expect(fake.ai.mock.calls[1][0] as string).not.toContain('개에 ㅋㅋ 가 있었다')
+})
+
+it('forbids the middle dot in replies and removes one the model still writes', async () => {
+  fake.result = { ...valid, text: '감정노동이랑 허리·목 피로가 쌓인 것도 있는데' }
+  expect(await generateReplyText(input)).toMatchObject({ ok: true, text: '감정노동이랑 허리, 목 피로가 쌓인 것도 있는데' })
+  const options = fake.ai.mock.calls[0][3] as { system: string }
+  expect(options.system).toContain('가운데점(·)을 절대 쓰지 않는다')
+})
+
+it('answers a 스하리 comment briefly without claiming or promising a 반하리', async () => {
+  await generateReplyText({ ...input, replyText: '스하리 완료요!' })
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(prompt).toContain('스하리 댓글이다')
+  expect(prompt).toContain('리포스트하겠다고 약속하지 않는다')
+  fake.result = { ...valid, text: '고마워요! 반하리 완료했어요' }
+  expect(await generateReplyText({ ...input, replyText: '스하리 완료요!' })).toMatchObject({ reviewReason: expect.stringContaining('반하리나 리포스트') })
+  fake.result = { ...valid, text: '고마워요! 저도 놀러 갈게요' }
+  expect(await generateReplyText({ ...input, replyText: '스하리 완료요!' })).not.toHaveProperty('reviewReason')
+  await generateReplyText(input)
+  expect(fake.ai.mock.calls[3][0] as string).not.toContain('스하리')
 })

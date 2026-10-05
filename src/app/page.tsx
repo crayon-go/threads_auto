@@ -158,7 +158,7 @@ export default function HomePage() {
               icon={CalendarClock}
               action={
                 <Link href="/queue" className="text-xs text-primary underline">
-                  게시물 승인 큐
+                  메시지 승인 큐
                 </Link>
               }
             >
@@ -247,7 +247,7 @@ export default function HomePage() {
           <NavCard
             href="/queue"
             icon={Inbox}
-            title="게시물 승인 큐"
+            title="메시지 승인 큐"
             description={pendingPosts > 0 ? `${pendingPosts}건 대기 중` : '대기 중인 글 없음'}
           />
           <NavCard
@@ -260,7 +260,7 @@ export default function HomePage() {
             href="/replies"
             icon={MessageCircle}
             title="댓글 관리"
-            description="내 글에 달린 댓글에 하트와 답글을 챙깁니다"
+            description="내 글에 달린 댓글을 글별로 보고 답글을 챙깁니다"
           />
           <NavCard
             href="/analytics"

@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createDraft, rejectPost } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
-import { commentStats, likeEligible, listCommentGroups, replyDraftTargets } from '../src/lib/services/comment-threads'
+import { commentStats, listCommentGroups, replyDraftTargets } from '../src/lib/services/comment-threads'
 import { draftReplyFor, getReply, recentDeclinedReplies, regenerateReplyDraft, resetReply } from '../src/lib/services/reply-monitor'
+import { requestDrafts, settleBackgroundWork } from '@/lib/services/background-work'
 import { db } from './setup'
 
 const mocks = vi.hoisted(() => ({ generate: vi.fn() }))
@@ -35,13 +36,13 @@ async function drafted(id: number) {
 
 const bucket = (id: number) => listCommentGroups().flatMap(g => g.comments).find(c => c.id === id)
 
-it('moves a comment whose reply draft was rejected to declined, not back to waiting, and keeps its heart', async () => {
+it('moves a comment whose reply draft was rejected to declined, not back to waiting', async () => {
   const id = comment(root(), 'c1')
   const draft = await drafted(id)
   expect(rejectPost(draft.id, null, draft.content_revision)).toEqual({ ok: true })
   expect(getReply(id)).toMatchObject({ status: 'ignored', decline_reason: null, replied_post_id: draft.id })
   expect(getReply(id)?.declined_at).not.toBeNull()
-  expect(likeEligible(bucket(id)!)).toBe(true)
+  expect(bucket(id)).toBeDefined()
   expect(commentStats()).toMatchObject({ replyWaiting: 0, drafted: 0, buckets: { declined: 1, ignored: 0 } })
   expect(listCommentGroups()[0].counts).toMatchObject({ declined: 1 })
   expect(listCommentGroups({ filter: 'declined' }).flatMap(g => g.comments.map(c => c.id))).toEqual([id])
@@ -61,6 +62,10 @@ it('hands the reason and the rejected reply to the next draft for another commen
   expect(recentDeclinedReplies()).toEqual(declined)
   await drafted(second)
   expect(mocks.generate.mock.calls[1][0].declined).toEqual(declined)
+  // 거절한 답글은 '최근 내 답글' 에 넣지 않는다
+  expect(mocks.generate.mock.calls[1][0].recentMine).toEqual([])
+  await drafted(comment(rootId, 'c3'))
+  expect(mocks.generate.mock.calls[2][0].recentMine).toEqual(['Synthetic answer'])
 })
 
 it('undoes a decline back to waiting and forgets its reason', async () => {
@@ -85,20 +90,26 @@ it('regenerates a reply draft for the same comment without declining it', async 
   const id = comment(root(), 'c1')
   const old = await drafted(id)
   mocks.generate.mockResolvedValue({ ok: true, text: 'Second answer', mocked: false })
-  expect(await regenerateReplyDraft(old.id, old.content_revision + 1)).toMatchObject({ ok: false, error: expect.stringContaining('변경') })
-  const r = await regenerateReplyDraft(old.id, old.content_revision)
-  if (!r.ok) throw new Error(r.error)
+  expect(regenerateReplyDraft(old.id, old.content_revision + 1)).toMatchObject({ ok: false, error: expect.stringContaining('변경') })
+  expect(regenerateReplyDraft(old.id, old.content_revision)).toEqual({ ok: true, replyId: id })
   expect(getPost(old.id)?.status).toBe('rejected')
-  expect(getPost(r.postId)).toMatchObject({ status: 'pending', text: 'Second answer', reply_to_threads_id: 'c1' })
-  expect(getReply(id)).toMatchObject({ status: 'drafted', replied_post_id: r.postId, declined_at: null })
+  expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null, declined_at: null })
+  // 새 초안은 대기열이 만든다
+  requestDrafts([id])
+  await settleBackgroundWork()
+  const now = getReply(id)!
+  expect(now).toMatchObject({ status: 'drafted', draft_outcome: 'made', declined_at: null })
+  expect(getPost(now.replied_post_id!)).toMatchObject({ status: 'pending', text: 'Second answer', reply_to_threads_id: 'c1' })
   // 이미 바뀐 초안으로는 다시 만들지 않는다
-  expect(await regenerateReplyDraft(old.id, getPost(old.id)!.content_revision)).toMatchObject({ ok: false })
+  expect(regenerateReplyDraft(old.id, getPost(old.id)!.content_revision)).toMatchObject({ ok: false })
 })
 
-it('returns the comment to waiting when the new draft cannot be made', async () => {
+it('leaves the comment waiting with the reason when the new draft cannot be made', async () => {
   const id = comment(root(), 'c1')
   const old = await drafted(id)
   mocks.generate.mockResolvedValue({ ok: false, error: 'overloaded' })
-  expect(await regenerateReplyDraft(old.id, old.content_revision)).toMatchObject({ ok: false, reset: true, error: 'overloaded' })
-  expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null, declined_at: null })
+  expect(regenerateReplyDraft(old.id, old.content_revision)).toMatchObject({ ok: true })
+  requestDrafts([id])
+  await settleBackgroundWork()
+  expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null, declined_at: null, draft_outcome: 'failed', draft_error: 'overloaded' })
 })

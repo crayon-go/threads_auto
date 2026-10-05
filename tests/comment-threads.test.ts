@@ -3,7 +3,7 @@ import { approvePost, createDraft } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
 import { replyPublishBlockReason } from '@/lib/services/reply-safety'
 import { replyLevel } from '@/lib/services/reply-level'
-import { commentStats, listCommentGroups, markCaution, replyDraftTargets, setLiked } from '../src/lib/services/comment-threads'
+import { commentStats, listCommentGroups, markCaution, replyDraftTargets } from '../src/lib/services/comment-threads'
 import { applyCautionRules, cautionRule, draftPendingReplies, draftReplyFor, draftRequestedReply, getReply, saveManualReply, scoreSpam } from '../src/lib/services/reply-monitor'
 import { db } from './setup'
 
@@ -114,18 +114,16 @@ describe('caution classification', () => {
     expect(await scoreSpam('오늘 날씨 좋네요 산책 가고 싶어요')).toMatchObject({ caution: null })
   })
 
-  it('never drafts, likes or publishes a caution comment, and un-flagging returns it to the queue', async () => {
+  it('never drafts or publishes a caution comment, and un-flagging returns it to the queue', async () => {
     const rootId = root()
     const id = comment(rootId, 'c1', 'root')
     const draft = await draftReplyFor(id, { forceStatus: 'pending' })
     if (!draft.ok) throw new Error(draft.error)
     expect(approvePost(draft.postId)).toEqual({ ok: true })
-    expect(setLiked(id, true)).toMatchObject({ ok: true })
 
     expect(markCaution(id, true)).toMatchObject({ ok: true, message: expect.stringContaining('취소') })
-    expect(getReply(id)).toMatchObject({ status: 'ignored', liked_at: null, caution_reason: expect.any(String) })
+    expect(getReply(id)).toMatchObject({ status: 'ignored', caution_reason: expect.any(String) })
     expect(getPost(draft.postId)?.status).toBe('rejected')
-    expect(setLiked(id, true)).toMatchObject({ ok: false })
     expect(await draftReplyFor(id, { forceStatus: 'pending' })).toMatchObject({ ok: false, error: expect.stringContaining('주의') })
     expect(saveManualReply(id, 'Human', { draftId: draft.postId, revision: getPost(draft.postId)!.content_revision, text: 'Text c1' }))
       .toMatchObject({ ok: false, error: expect.stringContaining('주의') })
@@ -224,57 +222,48 @@ describe('grouped comment view', () => {
     // 내 답글도 한 단계 — 내 답글에 단 말은 대대댓글, 그 밑은 한 단계 더
     expect(first.follow_ups.map(f => f.depth)).toEqual([3, 2, 4])
     expect([onThread.depth, first.depth]).toEqual([1, 1])
-    expect(a.counts).toEqual({ total: 5, replyWaiting: 1, drafted: 0, likeWaiting: 5, caution: 0, blank: 0, declined: 0 })
-    expect(groups[0].counts).toMatchObject({ total: 1, caution: 1, likeWaiting: 0 })
+    expect(a.counts).toEqual({ total: 5, replyWaiting: 1, drafted: 0, caution: 0, blank: 0, declined: 0 })
+    expect(groups[0].counts).toMatchObject({ total: 1, caution: 1 })
     expect([a.draftTargets, groups[0].draftTargets]).toEqual([[ids.onThread], []])
   })
 
-  it('filters by what still needs a heart, a reply, or a caution mark', () => {
+  it('filters by the same buckets that add up to the total', () => {
     const ids = seed()
-    expect(listCommentGroups({ filter: 'caution' }).flatMap(g => g.comments.map(c => c.id))).toEqual([ids.caution])
-    expect(listCommentGroups({ filter: 'reply' }).flatMap(g => g.comments.map(c => c.id))).toEqual([ids.onThread])
-    for (const id of [ids.first, ids.follow, ids.peer, ids.deep, ids.onThread]) setLiked(id, true)
-    expect(listCommentGroups({ filter: 'like' })).toEqual([])
-    setLiked(ids.deep, false)
-    expect(listCommentGroups({ filter: 'like' }).flatMap(g => g.comments.map(c => c.id))).toEqual([ids.first])
+    const shown = (filter: Parameters<typeof listCommentGroups>[0]) => listCommentGroups(filter).flatMap(g => g.comments.map(c => c.id))
+    expect(shown({ filter: 'caution' })).toEqual([ids.caution])
+    expect(shown({ filter: 'reply' })).toEqual([ids.onThread])
+    expect(shown({ filter: 'responded' })).toEqual([ids.first])
+    // 대댓글은 그 댓글 밑에서 보인다
+    expect(shown({ filter: 'follow_up' })).toEqual([ids.first])
+    expect(shown({ filter: 'drafted' })).toEqual([])
     // 필터로 줄어도 글 머리의 수는 그 글 전체 기준이다
-    expect(listCommentGroups({ filter: 'like' })[0].counts).toMatchObject({ total: 5, likeWaiting: 1 })
+    expect(listCommentGroups({ filter: 'reply' })[0].counts).toMatchObject({ total: 5, replyWaiting: 1 })
     expect(listCommentGroups({ filter: 'caution' }).flatMap(g => g.draftTargets)).toEqual([])
     expect(replyDraftTargets()).toEqual([ids.onThread])
-    expect(listCommentGroups({ replyId: ids.deep }).flatMap(g => g.comments.map(c => c.id))).toEqual([ids.first])
+    expect(shown({ replyId: ids.deep })).toEqual([ids.first])
   })
 
   it('counts replies, hearts and cautions across levels', () => {
     seed()
-    expect(commentStats()).toEqual({
-      replyWaiting: 1, drafted: 0, likeWaiting: 5, caution: 1, responded: 1, total: 6,
+    const stats = commentStats()
+    expect(Object.values(stats.buckets).reduce((a, b) => a + b, 0)).toBe(stats.total)
+    expect(stats).toEqual({
+      replyWaiting: 1, drafted: 0, caution: 1, responded: 1, total: 6,
       buckets: { reply: 1, drafted: 0, blank: 0, follow_up: 3, caution: 1, spam: 0, responded: 1, declined: 0, ignored: 0 },
     })
   })
 
-  it('neither replies to nor hearts a comment without text', () => {
+  it('does not reply to a comment without text', () => {
     const rootId = root()
     comment(rootId, 'blank', 'root', { text: '' })
     comment(rootId, 'blank-follow', 'blank', { text: '  ' })
     comment(rootId, 'real', 'root')
-    expect(commentStats()).toMatchObject({ replyWaiting: 1, likeWaiting: 1, total: 3, buckets: { blank: 2, reply: 1, follow_up: 0 } })
-    expect(listCommentGroups()[0].counts).toMatchObject({ total: 3, blank: 2, likeWaiting: 1 })
-    expect(listCommentGroups({ filter: 'like' }).flatMap(g => g.comments.map(c => c.threads_reply_id))).toEqual(['real'])
+    expect(commentStats()).toMatchObject({ replyWaiting: 1, total: 3, buckets: { blank: 2, reply: 1, follow_up: 0 } })
+    expect(listCommentGroups()[0].counts).toMatchObject({ total: 3, blank: 2 })
     const blank = Number((db.prepare("SELECT id FROM incoming_replies WHERE threads_reply_id='blank'").get() as { id: number }).id)
-    expect(setLiked(blank, true)).toMatchObject({ ok: false, message: expect.stringContaining('본문 없는') })
     expect(saveManualReply(blank, 'Human', { draftId: null, revision: null, text: '' })).toMatchObject({ ok: false, error: expect.stringContaining('본문 없는') })
     expect(listCommentGroups({ filter: 'reply' }).flatMap(g => g.comments.map(c => c.threads_reply_id))).toEqual(['real'])
     expect(listCommentGroups({ filter: 'blank' }).flatMap(g => g.comments.map(c => c.threads_reply_id))).toEqual(['blank'])
-  })
-
-  it('does not record hearts on my own rows or spam', () => {
-    const rootId = root()
-    const own = comment(rootId, 'mine', 'root', { owned: true })
-    const spam = comment(rootId, 'spam', 'root')
-    db.prepare('UPDATE incoming_replies SET is_spam=1 WHERE id=?').run(spam)
-    expect(setLiked(own, true)).toMatchObject({ ok: false })
-    expect(setLiked(spam, true)).toMatchObject({ ok: false })
-    expect(setLiked(999_999, true)).toMatchObject({ ok: false })
   })
 })
 

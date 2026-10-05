@@ -1,0 +1,50 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, it, vi } from 'vitest'
+import { ActionNoticeProvider } from '../src/components/action-notice'
+import PostsPage from '../src/app/posts/page'
+import MyRepliesPage from '../src/app/my-replies/page'
+import { db } from './setup'
+
+vi.mock('next/navigation', async (importOriginal) => ({ ...await importOriginal<typeof import('next/navigation')>(),
+  redirect: (to: string) => { throw new Error(`redirect:${to}`) } }))
+const { stub } = vi.hoisted(() => ({ stub: (names: string) => Object.fromEntries(names.split(' ').map((n) => [n, vi.fn()])) }))
+vi.mock('../src/app/posts/actions', () => stub('createPostAction publishNowAction approveAction rejectAction discardAction deleteAction updatePostAction withdrawApprovalAction recoverPublicationAction createThreadAction'))
+vi.mock('../src/app/queue/actions', () => stub('rememberGenerateOptions generatePostAction regenerateAction generateSelfThreadAction suggestTagAction'))
+vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => false }))
+vi.mock('@/lib/media/post-preview', () => ({ postMediaViews: () => new Map() }))
+
+function seed() {
+  const root = Number(db.prepare(`INSERT INTO posts(type,text,status,threads_media_id) VALUES ('post','Synthetic my post','published','root')`).run().lastInsertRowid)
+  const thread = Number(db.prepare(`INSERT INTO posts(type,text,status,parent_post_id) VALUES ('self_thread','Synthetic my thread','published',?)`).run(root).lastInsertRowid)
+  db.prepare(`INSERT INTO incoming_replies(threads_reply_id,root_post_id,parent_reply_id,text,author_username) VALUES ('c1',?,'root','Synthetic question','alice')`).run(root)
+  const reply = Number(db.prepare(`INSERT INTO posts(type,text,status,reply_to_threads_id,parent_post_id,permalink) VALUES ('reply','Synthetic my answer','published','c1',?,'https://threads.example/a')`).run(root).lastInsertRowid)
+  return { root, thread, reply }
+}
+const html = async (Page: typeof MyRepliesPage, query: Record<string, string> = {}) =>
+  renderToStaticMarkup(<ActionNoticeProvider>{await Page({ searchParams: Promise.resolve(query) })}</ActionNoticeProvider>)
+
+it('shows only my posts and self-threads under 메시지', async () => {
+  seed()
+  const page = await html(PostsPage)
+  expect(page).toContain('메시지')
+  expect(page).toContain('Synthetic my post')
+  expect(page).toContain('Synthetic my thread')
+  expect(page).not.toContain('Synthetic my answer')
+})
+
+it('shows my replies under 댓글 with the comment each one answers', async () => {
+  seed()
+  const page = await html(MyRepliesPage)
+  expect(page).toContain('Synthetic my answer')
+  expect(page).toContain('@alice의 댓글: Synthetic question')
+  expect(page).toContain('href="/replies?reply=1#reply-1"')
+  expect(page).not.toContain('Synthetic my post')
+  // 직접 작성 폼은 메시지에만 있다
+  expect(page).not.toContain('작성하고 게시')
+})
+
+it('sends a record link to the menu that owns it', async () => {
+  const ids = seed()
+  await expect(html(PostsPage, { post: String(ids.reply) })).rejects.toThrow(`redirect:/my-replies?post=${ids.reply}#post-${ids.reply}`)
+  await expect(html(MyRepliesPage, { post: String(ids.thread) })).rejects.toThrow(`redirect:/posts?post=${ids.thread}#post-${ids.thread}`)
+})

@@ -392,3 +392,22 @@ describe('regeneration snapshots', () => {
     },
   )
 })
+
+it('never lets a middle dot through, the way people do not type one on social media', () => {
+  expect(fitText('감정노동이랑 허리·목 피로가 쌓인 것도 있는데')).toEqual({ text: '감정노동이랑 허리, 목 피로가 쌓인 것도 있는데', trimmed: false })
+  expect(fitText('요즘 하는 거\n· 아침 루틴\n· 동네 러닝 ㆍ 홈트')).toEqual({ text: '요즘 하는 거\n- 아침 루틴\n- 동네 러닝, 홈트', trimmed: false })
+})
+
+it('shows the next post the consolidated 쓰지 말 것 list, not every deleted post', async () => {
+  const legacy = draft('Rejected with a reason')
+  db.prepare("UPDATE posts SET status='rejected', reject_reason='too formal' WHERE id=?").run(legacy)
+  db.prepare("INSERT INTO deletion_rules(rule,count,example) VALUES ('퇴사했는데 회사 이야기라서', 8, '회사 출근길 이야기'), ('너무 길다', 1, NULL)").run()
+  const result = await generateNewPost({ media: 'none' })
+  if (!result.ok) throw new Error(result.error)
+  const prompt = fake.ai.mock.calls[0]?.[0] as string
+  expect(prompt).toContain('## 쓰지 말 것')
+  expect(prompt).toContain('1. 퇴사했는데 회사 이야기라서 (이 이유로 지운 글 8개)\n   예: 회사 출근길 이야기')
+  expect(prompt).toContain('2. 너무 길다')
+  // 예전 거절 글의 사유는 마이그레이션이 목록으로 옮긴다 — 글을 직접 읽지 않는다
+  expect(prompt).not.toContain('too formal')
+})

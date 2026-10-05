@@ -263,7 +263,7 @@ describe('conversation credential snapshots', () => {
       expect(parsed.pathname).toBe('/v1.0/123/conversation')
       expect(Object.fromEntries(parsed.searchParams)).toEqual({
         access_token: token, limit: '50', reverse: 'false',
-        fields: 'id,text,username,permalink,timestamp,media_type,shortcode,has_replies,root_post,replied_to,is_reply,is_reply_owned_by_me,hide_status',
+        fields: 'id,text,username,permalink,timestamp,media_type,media_url,thumbnail_url,shortcode,has_replies,root_post,replied_to,is_reply,is_reply_owned_by_me,hide_status',
         ...(index ? { after: 'page-1' } : {}),
       })
       expect(init).toMatchObject({ method: 'GET', redirect: 'error' })

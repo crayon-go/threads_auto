@@ -38,6 +38,7 @@ import { getPersona } from '@/lib/services/persona'
 import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
 import { replyLevel } from '@/lib/services/reply-level'
+import { commentMediaLabel, hasCommentMedia, isBlankComment } from '@/lib/comment-media'
 
 export type IncomingReplyRow = {
   id: number
@@ -66,6 +67,14 @@ export type IncomingReplyRow = {
   gone_at: string | null
   declined_at: string | null
   decline_reason: string | null
+  media_type: string | null
+  media_url: string | null
+  draft_requested_at: string | null
+  draft_started_at: string | null
+  draft_finished_at: string | null
+  draft_outcome: 'made' | 'skipped' | 'flagged' | 'failed' | null
+  draft_error: string | null
+  draft_batch: number | null
 }
 
 /** 답글을 훑을 기간. 오래된 글의 대화는 이미 식었고 API 호출만 늘어난다. */
@@ -151,7 +160,7 @@ const SpamVerdict = z.object({
 export type SpamResult = { is_spam: boolean; score: number | null; reason: string; caution: string | null }
 
 /**
- * 만남 제안·연락처(메신저 ID)·신상 질문·정체 의심. 하트도 답글도 하지 않고 표시만 한다.
+ * 만남 제안·연락처(메신저 ID)·신상 질문·정체 의심. 답글을 달지 않고 표시만 한다.
  * 정체 의심("남의 사진 같은데", "AI 아냐?") 에 해명 답글을 달면 대화가 커질 뿐이라 같은 취급을 한다.
  *
  * 스팸 규칙과 달리 **짧은 글에도 먼저 적용한다** — "카톡 아이디?" 는 8자 안에 들어간다.
@@ -288,7 +297,7 @@ export function applyCautionRules(): number {
     WHERE status IN ('new','drafted') AND caution_reason IS NULL AND caution_cleared_at IS NULL
       AND is_reply_owned_by_me=0 AND gone_at IS NULL AND trim(COALESCE(text,''))<>''`)
     .all() as { id: number; text: string; threads_reply_id: string }[]
-  const mark = db.prepare(`UPDATE incoming_replies SET caution_reason=?, liked_at=NULL, status='ignored'
+  const mark = db.prepare(`UPDATE incoming_replies SET caution_reason=?, status='ignored'
     WHERE id=? AND caution_reason IS NULL AND caution_cleared_at IS NULL AND status IN ('new','drafted') AND text=?`)
   let marked = 0
   for (const row of rows) {
@@ -368,6 +377,8 @@ const ReplyPage = z.object({
     replied_to: z.object({ id: z.string().min(1) }).optional(),
     root_post: z.object({ id: z.string().min(1) }).optional(),
     is_reply_owned_by_me: z.boolean().optional(),
+    media_type: z.string().nullable().optional(), media_url: z.string().nullable().optional(),
+    thumbnail_url: z.string().nullable().optional(),
     hide_status: z.enum(['NOT_HUSHED', 'UNHUSHED', 'HIDDEN', 'COVERED', 'BLOCKED', 'RESTRICTED']).optional(),
   })).max(50),
   nextCursor: z.string().refine(validCursor).nullable(),
@@ -422,11 +433,13 @@ async function collectReplies(): Promise<FetchResult> {
   const insert = db.prepare(
     `INSERT INTO incoming_replies
        (threads_reply_id, root_post_id, parent_reply_id, author_username, text,
-        permalink, timestamp, hide_status, is_reply_owned_by_me, fetched_at)
+        permalink, timestamp, hide_status, is_reply_owned_by_me, media_type, media_url, fetched_at)
      VALUES (@threads_reply_id, @root_post_id, @parent_reply_id, @author_username, @text,
-             @permalink, @timestamp, @hide_status, @is_reply_owned_by_me, ${SQL_NOW})
+             @permalink, @timestamp, @hide_status, @is_reply_owned_by_me, @media_type, @media_url, ${SQL_NOW})
      ON CONFLICT(threads_reply_id) DO NOTHING`,
   )
+  // 사진 주소는 Threads CDN 이라 만료된다 — 볼 때마다 새 주소로 바꾼다
+  const refreshMedia = db.prepare('UPDATE incoming_replies SET media_type=COALESCE(?,media_type), media_url=COALESCE(?,media_url) WHERE threads_reply_id=?')
   // 이번 회차에 보였다 — 지워진 것으로 표시했던 댓글이 다시 보이면 되살린다
   const markSeen = db.prepare('UPDATE incoming_replies SET seen_scan=?, gone_at=NULL WHERE threads_reply_id=?')
   // 숨김 상태는 threads.com 에서 사람이 직접 바꿀 수 있으므로 매번 최신값으로 덮는다
@@ -500,6 +513,8 @@ async function collectReplies(): Promise<FetchResult> {
           let duplicates = 0
           let gone = 0
           for (const r of replies) {
+            // 영상은 썸네일을 본다. 여러 장 사진은 API 가 장별 주소를 주지 않아 종류만 남긴다
+            const mediaUrl = r.media_type === 'IMAGE' ? r.media_url ?? null : r.media_type === 'VIDEO' ? r.thumbnail_url ?? null : null
             const res = insert.run({
               threads_reply_id: r.id,
               root_post_id: post.id,
@@ -510,10 +525,13 @@ async function collectReplies(): Promise<FetchResult> {
               timestamp: r.timestamp ?? null,
               hide_status: r.hide_status ?? null,
               is_reply_owned_by_me: r.is_reply_owned_by_me ? 1 : 0,
+              media_type: r.media_type ?? null,
+              media_url: mediaUrl,
             })
 
             if (res.changes === 0) {
               duplicates++
+              refreshMedia.run(r.media_type ?? null, mediaUrl, r.id)
               const previous = db.prepare('SELECT text,root_post_id FROM incoming_replies WHERE threads_reply_id=?').get(r.id) as { text: string | null; root_post_id: number | null }
               if (previous.root_post_id !== post.id) throw new ReplySyncBlockedError('다른 원글에 연결된 댓글이 반환돼 수집을 중단했습니다.')
               // Missing fields must not erase an earlier owned-answer observation.
@@ -686,8 +704,8 @@ export function saveManualReply(replyId: number, text: string, expected: {
     if (!reply || reply.is_reply_owned_by_me || reply.status === 'responded') return { ok: false, error: '이 댓글에는 답글을 쓸 수 없습니다.' }
     if ((reply.text ?? '') !== expected.text || reply.replied_post_id !== expected.draftId) return { ok: false, error: '댓글이나 연결된 초안이 변경됐습니다. 최신 내용을 다시 확인하세요.' }
     if (reply.caution_reason) return { ok: false, error: `주의 댓글(${reply.caution_reason})입니다. 답글을 달려면 먼저 주의를 해제하세요.` }
-    if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다. 하트만 눌러 주세요.' }
-    if (!reply.text?.trim()) return { ok: false, error: '본문 없는 댓글(봇 의심)에는 답글을 달지 않습니다.' }
+    if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
+    if (isBlankComment(reply)) return { ok: false, error: '본문 없는 댓글(봇 의심)에는 답글을 달지 않습니다.' }
     const blocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
     if (blocked) return { ok: false, error: blocked }
     const root = reply.root_post_id ? getPost(reply.root_post_id) : undefined
@@ -737,10 +755,10 @@ export async function draftReplyFor(
     reply.status === 'ignored' || reply.is_spam || reply.hidden_at ||
     (reply.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(reply.hide_status))
   ) return { ok: false, error: '무시, 스팸 또는 숨김 처리된 답글에는 초안을 만들 수 없습니다.' }
-  if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다. 하트만 눌러 주세요.' }
-  if (!reply.text?.trim()) return { ok: false, error: '본문이 없어 답할 내용이 없습니다.' }
+  if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
+  if (isBlankComment(reply)) return { ok: false, error: '글도 사진도 없어 답할 내용이 없습니다.' }
   // 판정 뒤에 늘어난 규칙도 막는다 — 수집 때 applyCautionRules 가 표시하기 전이라도. 사람이 해제했으면 따른다.
-  const ruled = reply.caution_cleared_at ? null : cautionRule(reply.text)
+  const ruled = reply.caution_cleared_at ? null : cautionRule(reply.text ?? '')
   if (ruled) return { ok: false, error: `주의 댓글(${ruled})에는 답글을 달지 않습니다.` }
   const contextBlocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
   if (contextBlocked) return { ok: false, error: contextBlocked }
@@ -768,13 +786,19 @@ export async function draftReplyFor(
   const history = conversationHistory(reply)
   const persona = getPersona()
   const contextSnapshot = JSON.stringify({ history, persona })
+  // 댓글에 단 사진도 함께 본다. sharp 까지 끌고 오므로 사진이 있을 때만 불러온다
+  const media = hasCommentMedia(reply.media_type)
+    ? { label: commentMediaLabel(reply.media_type)!, image: await (await import('@/lib/media/comment-image')).commentImageInput(reply.media_url) }
+    : undefined
   const gen = await generateReplyText({
     rootText: root.text,
-    replyText: reply.text,
+    replyText: reply.text ?? '',
     authorUsername: reply.author_username,
     history,
     persona,
     declined: recentDeclinedReplies(),
+    recentMine: recentOwnReplies(),
+    media,
   })
   if (!gen.ok && gen.outcome !== 'unknown' && gen.outcome !== 'invalid_output') return { ok: false, error: gen.error }
   const inspectionError = gen.ok ? '' : `Claude ${gen.outcome}: ${gen.error} 자동 재시도를 중단했습니다. 비용이 발생했을 수 있습니다. 빈 답글을 직접 작성하거나 초기화한 뒤 다시 생성을 요청하세요.`
@@ -839,6 +863,12 @@ export async function draftReplyFor(
   return { ok: true, postId: created.id, text: gen.text, mocked: gen.mocked, ...(gen.reviewReason ? { reviewReason: gen.reviewReason } : {}) }
 }
 
+/** 내가 최근에 단(또는 달려고 둔) 답글. 연달아 만드는 초안끼리도 표현이 겹치지 않게 대기 중인 것도 넣는다. */
+export function recentOwnReplies(limit = 10): string[] {
+  return (getDb().prepare(`SELECT text FROM posts WHERE type='reply' AND status IN ('pending','approved','publishing','published')
+    AND trim(text)<>'' ORDER BY id DESC LIMIT ?`).all(limit) as { text: string }[]).map((r) => r.text)
+}
+
 /**
  * 사람이 사유를 적고 거절한 답글. 다음 초안에 '이런 답글은 피한다' 로 넘긴다.
  * 사유 없이 거절한 것은 넘기지 않는다 — 그건 "이 댓글엔 답하지 않겠다" 일 뿐 답글이 나빴다는 뜻이 아니다.
@@ -875,19 +905,18 @@ export async function draftRequestedReply(replyId: number): Promise<RequestedDra
 /**
  * 답글 승인 큐의 '다시 생성'. 이 댓글에는 답하되 초안만 바꾸고 싶을 때 쓴다 (거절은 '응답 거절').
  *
- * 지금 초안을 취소하고 같은 댓글에 새로 만든다. 새 초안을 못 만들면 댓글은 답글 대기로 남는다 —
- * 답하려던 댓글이니 응답 안 함으로 보내지 않는다.
+ * 지금 초안을 취소하고 댓글을 생성 대기로 돌린다. 새 초안은 부른 쪽이 대기열에 넣는다 — 만들지 못하면 댓글은
+ * 생성 대기로 남는다. 답하려던 댓글이니 응답 안 함으로 보내지 않는다.
  */
-export async function regenerateReplyDraft(postId: number, expectedRevision: number): Promise<RequestedDraftResult & { reset?: boolean }> {
+export function regenerateReplyDraft(postId: number, expectedRevision: number): { ok: true; replyId: number } | { ok: false; error: string } {
   const post = getPost(postId)
   if (!post || post.type !== 'reply' || !post.reply_to_threads_id) return { ok: false, error: '답글 초안을 찾을 수 없습니다.' }
   if (post.content_revision !== expectedRevision) return { ok: false, error: '초안이 변경됐습니다. 새 내용을 확인하세요.' }
-  if (!['draft', 'pending', 'approved'].includes(post.status) || post.generation_token) return { ok: false, error: '다시 만들 수 없는 상태입니다.' }
+  if (!['draft', 'pending', 'approved'].includes(post.status) || post.generation_token || post.publish_requested_at) return { ok: false, error: '다시 만들 수 없는 상태입니다.' }
   const reply = getDb().prepare('SELECT * FROM incoming_replies WHERE threads_reply_id=?').get(post.reply_to_threads_id) as IncomingReplyRow | undefined
   if (!reply || reply.replied_post_id !== post.id || reply.status !== 'drafted') return { ok: false, error: '이 초안이 댓글의 현재 답글 초안이 아닙니다. 댓글 관리에서 확인하세요.' }
   const reset = resetReply(reply.id)
-  if (!reset.ok) return { ok: false, error: reset.message }
-  return { ...await draftRequestedReply(reply.id), reset: true }
+  return reset.ok ? { ok: true, replyId: reply.id } : { ok: false, error: reset.message }
 }
 
 /**
@@ -924,7 +953,7 @@ export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]
   for (const t of targets) {
     if (out.length >= limit) break
     if (conversationBlockReason(t.threads_reply_id) || replySyncBlockReason(t.root_post_id)) continue
-    // 대댓글은 하트만 — 한도를 쓰지 않고 건너뛴다
+    // 대댓글에는 답하지 않는다 — 한도를 쓰지 않고 건너뛴다
     if (replyLevel(t) !== 'comment') continue
     const r = await draftReplyFor(t.id)
     out.push(r)
@@ -1002,7 +1031,7 @@ export function resetReply(replyId: number): { ok: boolean; message: string } {
     .prepare("UPDATE incoming_replies SET status='new', replied_post_id=NULL, declined_at=NULL, decline_reason=NULL WHERE id=? AND status IN ('ignored','drafted')")
     .run(replyId)
   return res.changes === 1
-    ? { ok: true, message: `${reply.declined_at ? '응답 거절을 풀고 답글 대기로' : '미확인으로'} 되돌렸습니다. 기존 초안은 재사용하지 않습니다.${cancellationNote(cancelled)}` }
+    ? { ok: true, message: `${reply.declined_at ? '응답 거절을 풀고 생성 대기로' : '미확인으로'} 되돌렸습니다. 기존 초안은 재사용하지 않습니다.${cancellationNote(cancelled)}` }
     : { ok: false, message: '되돌릴 수 없는 상태입니다.' }
   }).immediate()
 }

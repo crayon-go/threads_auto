@@ -3,13 +3,13 @@
  *
  * 규칙 (사용자가 정한 것)
  * 1. 내 글(원글·이어쓰기)에 직접 달린 댓글에는 한 번만 답글을 단다.
- * 2. 그 밑의 대댓글은 보여 주고 하트만 누른다. 답글은 달지 않는다.
- * 3. 만남·연락처·신상 질문(주의)은 하트도 답글도 하지 않고 표시만 한다.
+ * 2. 그 밑의 대댓글은 보여 주기만 한다. 답글은 달지 않는다.
+ * 3. 만남·연락처·신상 질문(주의)은 답글을 달지 않고 표시만 한다.
  *
- * 하트는 Threads API 에 엔드포인트가 없다 (조회·숨기기·답글만 있다). 사람이 Threads 에서
- * 누르고 여기에는 눌렀다는 기록만 남긴다 — 무엇이 남았는지 놓치지 않게 하는 것이 목적이다.
+ * 하트는 다루지 않는다 — Threads API 에 누르는 기능도 눌렀는지 알려 주는 필드도 없어 사람이 Threads 에서 직접 챙긴다.
  */
 import { getDb } from '@/lib/db'
+import { isBlankComment } from '@/lib/comment-media'
 import { cancelReplyDrafts, cancellationNote } from '@/lib/services/reply-safety'
 import { levelOf, type ReplyLevel, type ReplyLookup, type ReplyNode } from '@/lib/services/reply-level'
 import { getReply, resetReply, type ReplyView } from '@/lib/services/reply-monitor'
@@ -18,6 +18,8 @@ import { SQL_NOW } from '@/lib/time'
 export type CommentItem = ReplyView & {
   level: ReplyLevel
   draft_permalink: string | null
+  /** 게시 대기열에서 올리지 못한 이유 */
+  draft_publish_error: string | null
   /** 이어쓰기에 달린 댓글이면 그 이어쓰기 본문 */
   self_thread_text: string | null
   /** Threads 에서 직접 단 우리 답글 (앱의 초안과 연결되지 않은 것) */
@@ -36,44 +38,24 @@ export type CommentGroup = {
   rootPublishedAt: string | null
   comments: CommentItem[]
   /** 필터와 무관한 이 글 전체의 수 — 접힌 상태에서도 남은 일을 보여 준다 */
-  counts: { total: number; replyWaiting: number; drafted: number; likeWaiting: number; caution: number; blank: number; declined: number }
-  /** 아직 초안이 없는 답글 대기 댓글 — 필터와 무관하다. '이 글 답글 초안 만들기' 가 이 순서로 만든다 */
+  counts: { total: number; replyWaiting: number; drafted: number; caution: number; blank: number; declined: number }
+  /** 아직 초안이 없는 생성 대기 댓글 — 필터와 무관하다. '이 글 답글 초안 만들기' 가 이 순서로 만든다 */
   draftTargets: number[]
 }
 
-export type CommentFilter = 'all' | 'reply' | 'like' | 'caution' | 'blank' | 'declined'
 
-/**
- * 댓글 하나가 들어가는 칸. 칸끼리 겹치지 않아서 합이 전체 댓글 수와 맞는다.
- * 하트 대기는 다른 축이라 여기에 넣지 않는다 (답글 대기이면서 하트 대기일 수 있다).
- */
+/** 댓글 하나가 들어가는 칸. 칸끼리 겹치지 않아서 합이 전체 댓글 수와 맞는다. 화면의 필터도 이 칸이다. */
 export type CommentBucket = 'reply' | 'drafted' | 'blank' | 'follow_up' | 'caution' | 'spam' | 'responded' | 'declined' | 'ignored'
+export type CommentFilter = 'all' | CommentBucket
 
-type Row = ReplyView & { draft_permalink: string | null }
+type Row = ReplyView & { draft_permalink: string | null; draft_publish_error: string | null }
 type OwnPost = { threads_media_id: string; type: string; text: string; reply_to_threads_id: string | null }
 
 const hiddenOf = (r: Pick<Row, 'hidden_at' | 'hide_status'>) =>
   r.hidden_at !== null || Boolean(r.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(r.hide_status))
 
-/** 본문이 없는 댓글 — API 가 text 를 주지 않는다. 사진·스티커만 단 댓글이거나 봇일 수 있다. */
-const blankOf = (c: Pick<Row, 'text'>) => !c.text?.trim()
-
-/**
- * 하트를 눌러야 하는 댓글. 우리 글·주의·스팸·숨김·본문 없음은 제외한다.
- * 본문 없는 댓글은 대부분 이름+숫자 계정이 몇 초 사이에 몰아 단 봇이다 — 하트를 누르면 봇에 반응하는 계정이 된다.
- */
-export function likeEligible(r: Pick<Row, 'is_reply_owned_by_me' | 'caution_reason' | 'is_spam' | 'hidden_at' | 'hide_status' | 'text'>): boolean {
-  return !r.is_reply_owned_by_me && !r.caution_reason && !r.is_spam && !hiddenOf(r) && !blankOf(r)
-}
-
-/**
- * 아직 우리 답글이 필요한 댓글 (초안이 있어도 게시 전이면 포함). 본문이 없는 댓글(API 가 text 를
- * 주지 않는 것)은 초안을 만들 수 없으니 세지 않는다.
- */
-function needsReply(c: CommentItem): boolean {
-  return c.level === 'comment' && !blankOf(c) && !c.caution_reason && !c.is_spam && !hiddenOf(c) &&
-    (c.status === 'new' || c.status === 'drafted')
-}
+/** 글도 사진도 없는 댓글 — 스티커만 달았거나 봇일 수 있다. 사진만 있으면 일반 댓글이다. */
+const blankOf = (c: Pick<Row, 'text' | 'media_type'>) => isBlankComment(c)
 
 export function bucketOf(c: CommentItem): CommentBucket {
   if (c.caution_reason) return 'caution'
@@ -88,14 +70,7 @@ export function bucketOf(c: CommentItem): CommentBucket {
   return 'ignored'
 }
 
-function matches(c: CommentItem, filter: CommentFilter): boolean {
-  if (filter === 'reply') return needsReply(c)
-  if (filter === 'like') return likeEligible(c) && !c.liked_at
-  if (filter === 'caution') return Boolean(c.caution_reason)
-  if (filter === 'blank') return bucketOf(c) === 'blank'
-  if (filter === 'declined') return bucketOf(c) === 'declined'
-  return true
-}
+const matches = (c: CommentItem, filter: CommentFilter) => filter === 'all' || bucketOf(c) === filter
 
 /**
  * 최근에 댓글이 달린 원글부터 `rootLimit` 개를 묶는다. 대댓글은 부모 사슬을 거슬러 올라가
@@ -117,7 +92,7 @@ function buildGroups(rootLimit: number): CommentGroup[] {
   const rows = db.prepare(`SELECT r.*,
         root.text AS root_text, root.permalink AS root_permalink,
         draft.text AS draft_text, draft.status AS draft_status,
-        draft.content_revision AS draft_revision, draft.permalink AS draft_permalink
+        draft.content_revision AS draft_revision, draft.permalink AS draft_permalink, draft.publish_error AS draft_publish_error
       FROM incoming_replies r
       LEFT JOIN posts root  ON root.id  = r.root_post_id
       LEFT JOIN posts draft ON draft.id = r.replied_post_id
@@ -181,13 +156,13 @@ function buildGroups(rootLimit: number): CommentGroup[] {
       total: all.length,
       replyWaiting: all.filter(c => bucketOf(c) === 'reply').length,
       drafted: all.filter(c => bucketOf(c) === 'drafted').length,
-      likeWaiting: all.filter(c => likeEligible(c) && !c.liked_at).length,
       caution: all.filter(c => c.caution_reason).length,
       blank: all.filter(c => bucketOf(c) === 'blank').length,
       declined: all.filter(c => bucketOf(c) === 'declined').length,
     }
     // 오래된 댓글부터 — 먼저 단 사람이 먼저 답을 받는다
-    const draftTargets = all.filter(c => bucketOf(c) === 'reply')
+    // 이미 초안 대기열에 있는 것은 빼 다시 요청하지 않게 한다
+    const draftTargets = all.filter(c => bucketOf(c) === 'reply' && !c.draft_requested_at)
       .sort((a, b) => (a.timestamp ?? a.fetched_at).localeCompare(b.timestamp ?? b.fetched_at)).map(c => c.id)
     groups.push({ rootPostId: root.id, rootText: root.text, rootPermalink: root.permalink, rootPublishedAt: root.published_at, comments: top, counts, draftTargets })
   }
@@ -206,7 +181,7 @@ export function listCommentGroups(opts: { filter?: CommentFilter; replyId?: numb
 }
 
 export type CommentStats = {
-  replyWaiting: number; drafted: number; likeWaiting: number; caution: number; responded: number
+  replyWaiting: number; drafted: number; caution: number; responded: number
   /** 내 글을 뺀 전체 댓글 수와 칸별 내역 — 칸의 합이 total 이다 */
   total: number
   buckets: Record<CommentBucket, number>
@@ -220,31 +195,13 @@ export function replyDraftTargets(): number[] {
 export function commentStats(): CommentStats {
   const buckets: Record<CommentBucket, number> = { reply: 0, drafted: 0, blank: 0, follow_up: 0, caution: 0, spam: 0, responded: 0, declined: 0, ignored: 0 }
   let total = 0
-  let likeWaiting = 0
   for (const group of buildGroups(-1)) {
     for (const c of group.comments.flatMap(c => [c, ...c.follow_ups])) {
       total++
       buckets[bucketOf(c)]++
-      if (likeEligible(c) && !c.liked_at) likeWaiting++
     }
   }
-  return { replyWaiting: buckets.reply, drafted: buckets.drafted, likeWaiting, caution: buckets.caution, responded: buckets.responded, total, buckets }
-}
-
-/** Threads 에서 하트를 눌렀다는 기록. 실제 하트는 Threads 화면에서 사람이 누른다. */
-export function setLiked(replyId: number, liked: boolean): { ok: boolean; message: string } {
-  const reply = getReply(replyId)
-  if (!reply) return { ok: false, message: '댓글을 찾을 수 없습니다.' }
-  if (liked && !likeEligible(reply)) {
-    return {
-      ok: false,
-      message: reply.caution_reason ? '주의 댓글에는 하트를 누르지 않습니다.'
-        : blankOf(reply) ? '본문 없는 댓글(봇 의심)에는 하트를 누르지 않습니다.'
-          : '내 글, 스팸, 숨긴 댓글에는 하트를 표시하지 않습니다.',
-    }
-  }
-  getDb().prepare(`UPDATE incoming_replies SET liked_at=${liked ? SQL_NOW : 'NULL'} WHERE id=?`).run(replyId)
-  return { ok: true, message: liked ? '하트 누름으로 기록했습니다.' : '하트 기록을 지웠습니다.' }
+  return { replyWaiting: buckets.reply, drafted: buckets.drafted, caution: buckets.caution, responded: buckets.responded, total, buckets }
 }
 
 /**
@@ -257,10 +214,10 @@ export function markCaution(replyId: number, caution: boolean): { ok: boolean; m
   if (!reply || reply.is_reply_owned_by_me) return { ok: false, message: '댓글을 찾을 수 없습니다.' }
   if (caution) {
     return getDb().transaction(() => {
-      getDb().prepare(`UPDATE incoming_replies SET caution_reason='사람이 주의로 표시했습니다.', caution_cleared_at=NULL, liked_at=NULL,
+      getDb().prepare(`UPDATE incoming_replies SET caution_reason='사람이 주의로 표시했습니다.', caution_cleared_at=NULL,
         status=CASE WHEN status='responded' THEN status ELSE 'ignored' END WHERE id=?`).run(replyId)
       const note = cancellationNote(cancelReplyDrafts(reply.threads_reply_id, '주의 댓글의 예약 답글을 취소했습니다.'))
-      return { ok: true, message: `주의로 표시했습니다. 하트와 답글 대상에서 뺐습니다.${note}` }
+      return { ok: true, message: `주의로 표시했습니다. 답글 대상에서 뺐습니다.${note}` }
     }).immediate()
   }
   if (!reply.caution_reason) return { ok: false, message: '주의 표시가 없는 댓글입니다.' }
@@ -279,11 +236,15 @@ export type ReplyQueueContext = {
   rootText: string | null
   cautionReason: string | null
   goneAt: string | null
+  mediaType: string | null
+  mediaUrl: string | null
+  permalink: string | null
 }
 
 export function replyQueueContext(posts: { id: number; reply_to_threads_id: string | null }[]): Map<number, ReplyQueueContext> {
   const find = getDb().prepare(`SELECT i.id AS replyId, i.author_username AS author, i.text, i.root_post_id AS rootPostId,
-    r.text AS rootText, i.caution_reason AS cautionReason, i.gone_at AS goneAt
+    r.text AS rootText, i.caution_reason AS cautionReason, i.gone_at AS goneAt,
+    i.media_type AS mediaType, i.media_url AS mediaUrl, COALESCE(i.permalink, r.permalink) AS permalink
     FROM incoming_replies i LEFT JOIN posts r ON r.id=i.root_post_id WHERE i.threads_reply_id=?`)
   const out = new Map<number, ReplyQueueContext>()
   for (const p of posts) {

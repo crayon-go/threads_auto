@@ -32,7 +32,7 @@ export function replyPublishBlockReason(post: PostRow, opts: { checkCollection?:
   if (!root?.threads_media_id) return '원글의 게시 정보를 확인할 수 없어 답글을 중단했습니다.'
   if (target.gone_at) return 'Threads에서 지워진 댓글이라 답글을 게시하지 않습니다.'
   if (target.caution_reason) return '주의 댓글(만남·연락처·신상 질문·정체 의심)이라 답글을 게시하지 않습니다.'
-  if (replyLevel(target) !== 'comment') return '대댓글에는 답글을 게시하지 않습니다. 하트만 눌러 주세요.'
+  if (replyLevel(target) !== 'comment') return '대댓글에는 답글을 게시하지 않습니다.'
   return conversationBlockReason(target.threads_reply_id) ??
     (opts.checkCollection === false ? null : replySyncBlockReason(target.root_post_id))
 }

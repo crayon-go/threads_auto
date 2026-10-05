@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS posts (
   content_revision     INTEGER NOT NULL DEFAULT 0,
   generation_token     TEXT,
   generation_started_at TEXT,
+  publish_requested_at TEXT,              -- '바로 게시' 를 눌러 게시 대기열에 있다. 서버가 뒤에서 하나씩 올린다
+  publish_request_revision INTEGER,       -- 요청할 때의 내용 판. 그 사이 바뀌었으면 올리지 않는다
+  publish_error        TEXT,              -- 대기열에서 올리지 못한 이유. 다음 요청 때 지운다
+  publish_started_at   TEXT,              -- 대기열에서 지금 올리는 중 (한 번에 하나만)
   container_fingerprint TEXT,
   publication_uncertain INTEGER NOT NULL DEFAULT 0,
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
@@ -60,6 +64,17 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE INDEX IF NOT EXISTS idx_posts_status       ON posts(status);
 CREATE INDEX IF NOT EXISTS idx_posts_scheduled_at ON posts(scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
+
+-- '쓰지 말 것' 목록 — 승인 큐에서 사유를 적고 지운 글의 사유를 하나로 모은다. 같은 사유는 한 줄로 합치고 횟수만 올린다
+-- (사유마다 쌓으면 같은 말 1,000개를 저장하고 불러온다). 페르소나 화면에서 고치거나 지울 수 있다.
+CREATE TABLE IF NOT EXISTS deletion_rules (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule       TEXT NOT NULL,              -- 사람이 적은 사유 (합칠 때는 먼저 있던 문장을 둔다)
+  count      INTEGER NOT NULL DEFAULT 1, -- 이 사유로 지운 글 수
+  example    TEXT,                       -- 이 사유로 지운 글 하나의 앞부분 — 무엇이 문제였는지 보여 준다
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
 
 -- Retain receipts after post deletion; never recreate an old composition automatically.
 CREATE TABLE IF NOT EXISTS compose_requests (
@@ -114,13 +129,21 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
   replied_post_id      INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 우리가 단 답글
   status               TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','drafted','responded','ignored')),
   fetched_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-  liked_at             TEXT,              -- Threads 에서 하트를 눌렀다고 사람이 표시한 시각. API 에 좋아요가 없다
+  liked_at             TEXT,              -- 쓰지 않는다. 하트 기록 기능을 뺐다 (예전 값은 남겨 둔다)
   caution_reason       TEXT,              -- 만남·연락처·신상 질문·정체 의심. 하트도 답글도 하지 않고 표시만 한다
   caution_cleared_at   TEXT,              -- 사람이 주의를 해제한 시각. 주의 규칙이 다시 표시하지 않는다
   seen_scan            INTEGER,           -- 마지막으로 이 댓글을 본 수집 회차 (reply_sync_state.scan_id)
   gone_at              TEXT,              -- 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다. 화면에서 뺀다
   declined_at          TEXT,              -- 답글 초안을 사람이 거절한 시각. 이 댓글에는 답하지 않는다 (status='ignored')
-  decline_reason       TEXT               -- 거절 사유. 있으면 다음 답글 초안에 '이런 답글은 피한다' 로 넘긴다
+  decline_reason       TEXT,              -- 거절 사유. 있으면 다음 답글 초안에 '이런 답글은 피한다' 로 넘긴다
+  media_type           TEXT,              -- API 의 media_type (TEXT_POST|IMAGE|VIDEO|CAROUSEL_ALBUM …)
+  media_url            TEXT,              -- 사진이면 사진, 영상이면 썸네일 주소. Threads CDN 주소라 시간이 지나면 만료된다
+  draft_requested_at   TEXT,              -- 답글 초안 대기열에 있다 (버튼은 요청만 남기고 서버가 뒤에서 만든다)
+  draft_started_at     TEXT,              -- 지금 만드는 중
+  draft_finished_at    TEXT,
+  draft_outcome        TEXT,              -- made|skipped|flagged|failed — 마지막 요청의 결과
+  draft_error          TEXT,              -- 만들지 못했거나 생략한 이유
+  draft_batch          INTEGER            -- '모두 만들기' 한 번의 묶음 번호. 진행률을 센다
 );
 CREATE INDEX IF NOT EXISTS idx_incoming_status ON incoming_replies(status);
 CREATE INDEX IF NOT EXISTS idx_incoming_root   ON incoming_replies(root_post_id);

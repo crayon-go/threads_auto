@@ -5,10 +5,13 @@ import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui
 import { replyQueueContext, type ReplyQueueContext } from '@/lib/services/comment-threads'
 import { getPost, listPosts } from '@/lib/services/queue'
 import { formatSeoul } from '@/lib/time'
+import { backgroundStatus } from '@/lib/services/background-work'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
-import { queueHref, queueKindOf } from '@/lib/status'
+import { inQueue, queueHref, queueKindOf, recordHref } from '@/lib/status'
+import { hasCommentMedia } from '@/lib/comment-media'
 import { QueueCard } from '../queue/queue-card'
+import { CommentMedia } from '../replies/comment-media'
 
 export const dynamic = 'force-dynamic'
 
@@ -28,7 +31,9 @@ function CommentContext({ c }: { c: ReplyQueueContext | undefined }) {
           <span className="text-muted-foreground">님의 댓글</span>
           <Link href={`/replies?reply=${c.replyId}#reply-${c.replyId}`} className="text-primary underline">댓글 #{c.replyId}</Link>
         </p>
-        <p className="text-[15px] whitespace-pre-wrap break-words">{c.text?.trim() ? c.text : '(본문 없음)'}</p>
+        {c.text?.trim() ? <p className="text-[15px] whitespace-pre-wrap break-words">{c.text}</p>
+          : hasCommentMedia(c.mediaType) ? null : <p className="text-[15px] text-muted-foreground">(본문 없음)</p>}
+        <CommentMedia mediaType={c.mediaType} mediaUrl={c.mediaUrl} href={c.permalink} />
       </div>
       {c.goneAt ? <Alert tone="warn">Threads에서 지워진 댓글입니다. 이 답글은 게시되지 않습니다 — 거절하세요.</Alert>
         : c.cautionReason ? <Alert tone="warn">주의 댓글({c.cautionReason})입니다. 이 답글은 게시되지 않습니다.</Alert> : null}
@@ -40,13 +45,15 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
   const query = await searchParams
   const postId = typeof query.post === 'string' && /^\d+$/.test(query.post) && Number.isSafeInteger(Number(query.post)) && Number(query.post) > 0 ? Number(query.post) : undefined
   const selected = postId ? getPost(postId) : undefined
-  // 게시물·이어쓰기는 게시물 승인 큐에서 본다
+  // 게시물·이어쓰기는 메시지 승인 큐에서 본다
   if (selected && queueKindOf(selected.type) === 'post') redirect(queueHref(selected))
   const posts = query.post !== undefined
-    ? selected && ['pending', 'draft'].includes(selected.status) ? [selected] : []
-    : listPosts({ status: ['pending', 'draft'], limit: 100, queue: 'reply' })
+    ? selected && inQueue(selected) ? [selected] : []
+    : listPosts({ status: ['pending', 'draft', 'approved', 'publishing'], limit: 100, queue: 'reply' }).filter(inQueue)
   const context = replyQueueContext(posts)
   const canPublish = hasToken() || isMockMode()
+  const work = backgroundStatus()
+  const draftsInFlight = work.draftOrder.length + work.drafting.length
 
   return (
     <>
@@ -55,13 +62,17 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
         description="댓글에 달 답글 초안을 확인하고 승인·수정·거절합니다. 승인 전에는 게시되지 않습니다. 댓글 관리 화면의 '승인하고 게시'와 같은 초안입니다."
         action={<LinkButton href="/replies">댓글 관리</LinkButton>}
       />
-
       <div className="flex flex-col gap-3">
+        {draftsInFlight ? (
+          <Alert tone="info" title={`답글 초안 ${draftsInFlight}개를 만드는 중입니다`}>
+            서버가 뒤에서 만들고, 다 되면 이 큐에 나타납니다. 그동안 다른 카드는 그대로 승인·수정할 수 있습니다.
+          </Alert>
+        ) : null}
         {query.post !== undefined ? (
           <Alert tone="info" title={postId ? `답글 #${postId}` : '올바른 게시물 ID가 아닙니다.'}>
-            {selected && !['pending', 'draft'].includes(selected.status) ? '이 답글은 더 이상 승인 큐에 없습니다. 게시물 기록에서 현재 상태를 확인하세요.' : !selected ? '답글을 찾을 수 없습니다.' : '선택한 답글을 확인하고 있습니다.'}
+            {selected && !inQueue(selected) ? '이 답글은 더 이상 승인 큐에 없습니다. 게시물 기록에서 현재 상태를 확인하세요.' : !selected ? '답글을 찾을 수 없습니다.' : '선택한 답글을 확인하고 있습니다.'}
             <div className="mt-2 flex gap-2">
-              {selected ? <LinkButton href={`/posts?post=${selected.id}#post-${selected.id}`}>게시물 기록</LinkButton> : null}
+              {selected ? <LinkButton href={recordHref(selected)}>답글 기록</LinkButton> : null}
               <LinkButton href="/reply-queue">답글 승인 큐</LinkButton>
             </div>
           </Alert>
@@ -85,6 +96,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
                   canPublish={canPublish}
                   scheduledLabel={p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'}
                   context={<CommentContext c={context.get(p.id)} />}
+                  publishPosition={work.publishOrder.includes(p.id) ? work.publishOrder.indexOf(p.id) : null}
                 />
               </li>
             ))}

@@ -67,3 +67,33 @@ export async function savePersona(
   revalidatePath('/')
   return { ok: true, version, message: '페르소나를 저장했습니다.' }
 }
+
+/* ── '쓰지 말 것' 목록 ─────────────────────────────────── */
+
+const ruleId = z.number().int().positive()
+
+export async function updateRuleAction(id: number, rule: string): Promise<ActionResult> {
+  if (!ruleId.safeParse(id).success || typeof rule !== 'string') return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { updateDeletionRule } = await import('@/lib/services/deletion-rules')
+  const r = updateDeletionRule(id, rule.replace(/\r\n?/g, '\n'))
+  revalidatePath('/persona')
+  return r
+}
+
+export async function deleteRuleAction(id: number): Promise<ActionResult> {
+  if (!ruleId.safeParse(id).success) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { deleteDeletionRule } = await import('@/lib/services/deletion-rules')
+  const r = deleteDeletionRule(id)
+  revalidatePath('/persona')
+  return r
+}
+
+/** 글을 지우지 않고 직접 더한다. 같은 내용이 있으면 합친다. */
+export async function addRuleAction(rule: string): Promise<ActionResult> {
+  const text = typeof rule === 'string' ? rule.replace(/\r\n?/g, '\n').trim() : ''
+  if (!text) return { ok: false, message: '내용을 입력하세요.' }
+  const { addDeletionReason } = await import('@/lib/services/deletion-rules')
+  const r = addDeletionReason(text)
+  revalidatePath('/persona')
+  return { ok: true, message: r.merged ? '같은 내용이 이미 있어 합쳤습니다.' : '더했습니다. 다음 글부터 반영됩니다.' }
+}

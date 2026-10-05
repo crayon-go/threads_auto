@@ -168,7 +168,7 @@ export async function generateSelfThreadAction(parentPostId: number): Promise<Ac
       ? `목업 이어쓰기 초안을 만들었습니다 (#${created.id}).`
       : created.reviewReasons.length
         ? `이어쓰기 초안을 만들었지만 확인이 필요합니다: ${created.reviewReasons.join(' / ')} (#${created.id})`
-        : `이어쓰기 초안을 만들었습니다. 게시물 승인 큐에서 확인하세요. (#${created.id})`,
+        : `이어쓰기 초안을 만들었습니다. 메시지 승인 큐에서 확인하세요. (#${created.id})`,
   }
 }
 

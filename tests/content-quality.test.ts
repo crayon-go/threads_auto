@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { chooseTopic, claimsPetOwnership, PET_OWNERSHIP_REASON, reviewDraft } from '../src/lib/services/content-quality'
+import { chooseTopic, claimsPetOwnership, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
 
 it('prefers a less used interest without inventing an unrelated topic', () => {
   expect(chooseTopic('- 카페:\n카페 설명\n- 러닝:\n러닝 설명', ['카페 창가 자리 이야기'], () => 0)).toBe('러닝')
@@ -39,5 +39,14 @@ it('flags owner phrasing about animals but not animals seen elsewhere', () => {
   for (const text of ['카페 고양이가 의자를 차지했다', '지나가다 본 강아지가 너무 귀여웠어', '친구네 강아지 산책 따라감',
     '우리 동네 고양이들은 사람을 안 피함', '제 강아지는 아니고 카페 강아지예요', '랜선집사로 만족 중', '강아지 키우고 싶다']) {
     expect(claimsPetOwnership(text), text).toBe(false)
+  }
+})
+
+it('flags drafts that go out of their way to say the animal is someone else\'s', () => {
+  for (const text of ['남의 강아지라 멀리서 구경만', '남의 집 고양이인데 너무 귀여움', '다른 사람 강아지지만 반가웠어', '남네 댕댕이']) {
+    expect(reviewDraft(text, [], '', { needsReview: false }), text).toContain(NOT_MINE_REASON)
+  }
+  for (const text of ['지나가던 강아지가 너무 귀여웠어', '카페 고양이가 의자를 차지했다', '제 강아지는 아니고 카페 강아지예요', '남의 말 신경 안 쓰기']) {
+    expect(stressesNotMine(text), text).toBe(false)
   }
 })

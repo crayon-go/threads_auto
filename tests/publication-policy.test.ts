@@ -87,6 +87,18 @@ describe('publication preflight', () => {
     else expect(api.publishContainer).toHaveBeenCalledTimes(1)
   })
 
+  it.each(types)('lets a person publish a %s by hand outside the scheduler\'s hours', async (type) => {
+    vi.setSystemTime(new Date('2026-01-15T14:30:00Z')) // KST 23:30
+    setSetting('active_hours_start', 8)
+    setSetting('active_hours_end', 23)
+    const scheduled = draft({ type })
+    expect(await finish(publishPost(scheduled))).toMatchObject({ ok: false, error: expect.stringContaining('게시 가능 시간') })
+    expectNoApi()
+    const manual = draft({ type })
+    expect(await finish(publishPost(manual, undefined, { manual: true }))).toMatchObject({ ok: true })
+    expect(getPost(manual)?.status).toBe('published')
+  })
+
   it.each(types)('holds future %s schedules even for direct manual publish', async (type) => {
     const id = draft({ type, scheduled_at: '2026-01-15T12:01:00Z' })
     expect(dueForPublish(nowIso())).toEqual([])

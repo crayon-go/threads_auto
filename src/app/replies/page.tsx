@@ -3,8 +3,9 @@ import { ArrowUpRight, ChevronRight, MessageCircle } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader, Stat } from '@/components/ui'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
-import { commentStats, likeEligible, listCommentGroups, replyDraftTargets, type CommentBucket, type CommentFilter, type CommentGroup, type CommentItem } from '@/lib/services/comment-threads'
+import { commentStats, listCommentGroups, replyDraftTargets, type CommentBucket, type CommentFilter, type CommentGroup, type CommentItem } from '@/lib/services/comment-threads'
 import { listReplySyncForView } from '@/lib/services/reply-sync'
+import { backgroundStatus } from '@/lib/services/background-work'
 import { getSettings, hasToken } from '@/lib/settings'
 import { STATUS_META } from '@/lib/status'
 import { formatSeoul, timeAgo } from '@/lib/time'
@@ -18,27 +19,26 @@ import { SyncProgress } from './sync-progress'
 
 export const dynamic = 'force-dynamic'
 
-const FILTERS: { key: CommentFilter; label: string }[] = [
-  { key: 'all', label: '전체' },
-  { key: 'reply', label: '답글 대기' },
-  { key: 'like', label: '하트 대기' },
-  { key: 'caution', label: '주의' },
-  { key: 'blank', label: '본문 없음' },
-  { key: 'declined', label: '응답 거절' },
-]
-
-/** 전체 댓글 내역 — 칸의 합이 전체 댓글 수와 맞는다. 필터가 있는 칸은 누르면 그 댓글만 본다. */
-const BUCKETS: { key: CommentBucket; label: string; filter?: CommentFilter; hint: string }[] = [
-  { key: 'reply', label: '답글 대기', filter: 'reply', hint: '초안을 아직 만들지 않은 댓글' },
+/**
+ * 필터 = 댓글이 들어가는 칸. 칸끼리 겹치지 않아 숫자의 합이 전체와 같다. 순서는 할 일 → 끝난 일 → 응답하지 않는 것.
+ * hint 는 버튼에 마우스를 올리면 보인다.
+ */
+const BUCKETS: { key: CommentBucket; label: string; hint: string }[] = [
+  { key: 'reply', label: '생성 대기', hint: '답글을 달 댓글인데 아직 초안을 만들지 않았습니다. \'AI 답글 초안 모두 만들기\'나 카드의 \'답글 초안\'으로 만듭니다' },
   { key: 'drafted', label: '초안 생성', hint: 'AI 답글 초안을 만든 댓글. 아직 게시 전이며 카드의 \'승인하고 게시\'를 눌러야 나갑니다' },
-  { key: 'blank', label: '본문 없음', filter: 'blank', hint: 'Threads API 가 글을 주지 않은 댓글. 사진·스티커만 있거나 봇일 수 있어 하트도 답글도 하지 않습니다' },
-  { key: 'follow_up', label: '대댓글', hint: '댓글이나 내 답글 밑에 달린 말. 하트만 누릅니다' },
-  { key: 'caution', label: '주의', filter: 'caution', hint: '만남·연락처·신상 질문, 사진·정체 의심. 표시만 합니다' },
-  { key: 'spam', label: '스팸·숨김', hint: '스팸으로 판정했거나 숨긴 댓글' },
   { key: 'responded', label: '답변 완료', hint: '답글을 단 댓글' },
-  { key: 'declined', label: '응답 거절', filter: 'declined', hint: '답글 승인 큐에서 초안을 거절한 댓글. 답글은 달지 않고 하트만 챙깁니다' },
+  { key: 'follow_up', label: '대댓글', hint: '댓글이나 내 답글 밑에 달린 말. 답글은 달지 않습니다' },
+  { key: 'caution', label: '주의', hint: '만남·연락처·신상 질문, 사진·정체 의심. 표시만 합니다' },
+  { key: 'blank', label: '본문 없음', hint: 'Threads API 가 글도 사진도 주지 않은 댓글. 스티커만 있거나 봇일 수 있어 답글을 달지 않습니다' },
+  { key: 'spam', label: '스팸·숨김', hint: '스팸으로 판정했거나 숨긴 댓글' },
+  { key: 'declined', label: '응답 거절', hint: '답글 승인 큐에서 초안을 거절한 댓글' },
   { key: 'ignored', label: '응답 안 함', hint: '무시했거나 AI가 답할 필요 없다고 본 댓글' },
 ]
+
+const BUCKET_TONE: Partial<Record<CommentBucket, string>> = {
+  caution: 'font-bold text-[var(--thread-caution)]',
+  blank: 'font-bold text-[var(--thread-blank)]',
+}
 
 const hiddenOf = (r: CommentItem) =>
   r.hidden_at !== null || Boolean(r.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(r.hide_status))
@@ -46,9 +46,8 @@ const hiddenOf = (r: CommentItem) =>
 function GroupSummary({ c }: { c: CommentGroup['counts'] }) {
   const text = [
     `댓글 ${c.total}개`,
-    c.replyWaiting ? `답글 대기 ${c.replyWaiting}` : '',
+    c.replyWaiting ? `생성 대기 ${c.replyWaiting}` : '',
     c.drafted ? `초안 생성 ${c.drafted}` : '',
-    c.likeWaiting ? `하트 대기 ${c.likeWaiting}` : '',
     c.declined ? `응답 거절 ${c.declined}` : '',
   ].filter(Boolean).join(' · ')
   return (
@@ -61,7 +60,7 @@ function GroupSummary({ c }: { c: CommentGroup['counts'] }) {
 }
 
 /** 할 일이 남은 글만 펼쳐 둔다. 다 챙긴 글은 접혀서 쌓인다. 사람이 접고 펼친 상태는 ThreadGroup 이 기억한다. */
-const openByDefault = (g: CommentGroup) => g.counts.replyWaiting + g.counts.drafted + g.counts.likeWaiting > 0
+const openByDefault = (g: CommentGroup) => g.counts.replyWaiting + g.counts.drafted > 0
 
 const LEGEND: { label: string; className: string }[] = [
   { label: '내 글·내 답글', className: 'thread-mine' },
@@ -74,10 +73,29 @@ const LEGEND: { label: string; className: string }[] = [
 
 const timeLabelOf = (r: CommentItem) => r.timestamp ? `${timeAgo(r.timestamp)} 작성` : `${timeAgo(r.fetched_at)} 수집`
 
+/** 필터 버튼 하나. 0개인 칸도 보여 주되 흐리게 둔다 — 칸이 사라지면 합이 맞는지 볼 수 없다. */
+function FilterLink({ href, active, label, count, title, tone }: { href: string; active: boolean; label: string; count: number; title: string; tone?: string }) {
+  return (
+    <Link
+      href={href}
+      title={title}
+      aria-current={active ? 'true' : undefined}
+      className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] border px-2.5 text-xs font-semibold transition-colors duration-[180ms] md:min-h-[32px] ${
+        active
+          ? 'border-primary bg-muted text-primary'
+          : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+      } ${count === 0 && !active ? 'opacity-50' : ''}`}
+    >
+      <span className={active ? '' : tone}>{label}</span>
+      <span className="tnum font-mono">{count}</span>
+    </Link>
+  )
+}
+
 export default async function RepliesPage({ searchParams }: { searchParams: Promise<{ reply?: string | string[]; filter?: string | string[] }> }) {
   const query = await searchParams
   const replyId = typeof query.reply === 'string' && /^\d+$/.test(query.reply) && Number.isSafeInteger(Number(query.reply)) && Number(query.reply) > 0 ? Number(query.reply) : undefined
-  const filter = FILTERS.find(f => f.key === query.filter)?.key ?? 'all'
+  const filter: CommentFilter = BUCKETS.find(b => b.key === query.filter)?.key ?? 'all'
   const groups = query.reply !== undefined && !replyId ? [] : listCommentGroups({ filter, replyId })
   const stats = commentStats()
   const syncProgress = listReplySyncForView()
@@ -85,6 +103,10 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
   const canCallApi = hasToken() || isMockMode()
   const claudeReady = isClaudeConfigured()
   const draftTargets = replyDraftTargets()
+  const work = backgroundStatus()
+  const queuedDrafts = work.draftOrder.length + work.drafting.length
+  const draftPosition = (id: number) => work.drafting.includes(id) ? 0 : work.draftOrder.includes(id) ? work.drafting.length + work.draftOrder.indexOf(id) + 1 : null
+  const publishPosition = (postId: number | null) => postId === null || !work.publishOrder.includes(postId) ? null : work.publishOrder.indexOf(postId)
 
   const lastCheck = settings.last_reply_check_at
     ? `${timeAgo(settings.last_reply_check_at)} (${formatSeoul(settings.last_reply_check_at)})`
@@ -94,10 +116,10 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         title="댓글 관리"
-        description="내 글에 달린 댓글을 글별로 모아 봅니다. 댓글에는 한 번만 답글을 달고, 대댓글에는 하트만 누릅니다. 만남·연락처·신상 질문과 사진·정체를 의심하는 댓글은 표시만 합니다."
+        description="내 글에 달린 댓글을 글별로 모아 봅니다. 댓글에는 한 번만 답글을 달고, 대댓글에는 답글을 달지 않습니다. 만남·연락처·신상 질문과 사진·정체를 의심하는 댓글은 표시만 합니다."
         action={
           <div className="flex flex-wrap items-start justify-end gap-2">
-            <BulkDraftButton scope="all" ids={draftTargets} claudeReady={claudeReady} label="AI 답글 초안 모두 만들기" />
+            <BulkDraftButton scope="all" ids={draftTargets} claudeReady={claudeReady} label="AI 답글 초안 모두 만들기" queued={queuedDrafts} batch={work.batch} />
             <CheckButton canCallApi={canCallApi} />
           </div>
         }
@@ -117,10 +139,9 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
           </Alert>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-          <Stat label="답글 대기" value={stats.replyWaiting} tone={stats.replyWaiting > 0 ? 'warn' : 'default'} />
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+          <Stat label="생성 대기" value={stats.replyWaiting} tone={stats.replyWaiting > 0 ? 'warn' : 'default'} />
           <Stat label="초안 생성" value={stats.drafted} tone="accent" sub="승인 대기 · 아직 게시 전" />
-          <Stat label="하트 대기" value={stats.likeWaiting} tone={stats.likeWaiting > 0 ? 'warn' : 'default'} />
           <Stat label="주의" value={stats.caution} tone={stats.caution > 0 ? 'danger' : 'default'} />
           <Stat label="답변 완료" value={stats.responded} />
           <Stat
@@ -130,43 +151,20 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
           />
         </div>
 
-        {stats.total > 0 ? (
-          <p className="text-xs text-muted-foreground">
-            <span className="font-semibold text-foreground">내 글 제외 댓글 {stats.total}개</span>
-            {' = '}
-            {BUCKETS.filter(b => stats.buckets[b.key] > 0).map((b, i) => (
-              <span key={b.key} title={b.hint}>
-                {i > 0 ? ' + ' : null}
-                {b.filter && query.reply === undefined
-                  ? <Link href={`/replies?filter=${b.filter}`} className={`underline ${b.key === 'caution' ? 'font-bold text-[var(--thread-caution)]' : b.key === 'blank' ? 'font-bold text-[var(--thread-blank)]' : 'text-primary'}`}>{b.label} {stats.buckets[b.key]}</Link>
-                  : `${b.label} ${stats.buckets[b.key]}`}
-              </span>
-            ))}
-            {stats.buckets.blank > 0 ? ' · 본문 없음은 사진·스티커만 단 댓글이거나 봇일 수 있어 하트도 답글도 하지 않습니다.' : null}
-          </p>
-        ) : null}
 
         <SyncProgress rows={syncProgress} />
 
         {query.reply === undefined ? (
-          <nav aria-label="댓글 필터" className="flex flex-wrap gap-1.5">
-            {FILTERS.map((f) => {
-              const active = filter === f.key
-              return (
-                <Link
-                  key={f.key}
-                  href={f.key === 'all' ? '/replies' : `/replies?filter=${f.key}`}
-                  aria-current={active ? 'true' : undefined}
-                  className={`inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--radius-md)] border px-2.5 text-xs font-semibold transition-colors duration-[180ms] md:min-h-[32px] ${
-                    active
-                      ? 'border-primary bg-muted text-primary'
-                      : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
-                  }`}
-                >
-                  {f.label}
-                </Link>
-              )
-            })}
+          <nav aria-label="댓글 필터" className="flex flex-wrap items-center gap-1.5">
+            <FilterLink href="/replies" active={filter === 'all'} label="전체" count={stats.total} title="내 글을 뺀 모든 댓글. 오른쪽 칸들의 합과 같습니다" />
+            <span aria-hidden className="text-xs text-muted-foreground">=</span>
+            {BUCKETS.map((b, i) => (
+              <span key={b.key} className="flex items-center gap-1.5">
+                {i > 0 ? <span aria-hidden className="text-xs text-muted-foreground">+</span> : null}
+                <FilterLink href={`/replies?filter=${b.key}`} active={filter === b.key} label={b.label}
+                  count={stats.buckets[b.key]} title={b.hint} tone={BUCKET_TONE[b.key]} />
+              </span>
+            ))}
           </nav>
         ) : null}
 
@@ -213,14 +211,13 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                   <GroupSummary c={g.counts} />
                   <span className="ml-auto flex flex-wrap items-center gap-2">
                     {g.rootPostId && g.draftTargets.length ? (
-                      <BulkDraftButton scope={g.rootPostId} ids={g.draftTargets} claudeReady={claudeReady} label="이 글 답글 초안" />
+                      <BulkDraftButton scope={g.rootPostId} ids={g.draftTargets} claudeReady={claudeReady} label="이 글 답글 초안" queued={queuedDrafts} batch={work.batch} />
                     ) : null}
                     {g.rootPermalink ? (
                       <a href={g.rootPermalink} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-0.5 text-primary underline">
                         Threads에서 보기<ArrowUpRight size={12} aria-hidden />
                       </a>
                     ) : null}
-                    {g.rootPostId ? <Link href={`/posts?post=${g.rootPostId}#post-${g.rootPostId}`} className="text-primary underline">원글 기록</Link> : null}
                   </span>
                 </div>
                 <p className="line-clamp-3 whitespace-pre-wrap break-words text-[15px]">{g.rootText ?? '(원글 기록이 없습니다)'}</p>
@@ -244,6 +241,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                       draftText={r.draft_text}
                       draftPostId={r.replied_post_id}
                       draftRevision={r.draft_revision}
+                      draftPermalink={r.draft_permalink}
                       rootPostId={r.root_post_id}
                       draftStatus={r.draft_status}
                       own={Boolean(r.is_reply_owned_by_me)}
@@ -259,9 +257,13 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                       replyTo={r.reply_to}
                       cautionReason={r.caution_reason}
                       declined={r.declined_at !== null}
+                      mediaType={r.media_type}
+                      mediaUrl={r.media_url}
+                      draftQueuePosition={draftPosition(r.id)}
+                      draftNote={r.draft_requested_at ? null : r.draft_error}
+                      publishQueuePosition={publishPosition(r.replied_post_id)}
+                      publishError={r.draft_publish_error}
                       declineReason={r.decline_reason}
-                      liked={r.liked_at !== null}
-                      likeEligible={likeEligible(r)}
                       selfThreadText={r.self_thread_text}
                       ownedAnswerText={r.owned_answer_text}
                       openHref={r.permalink ?? g.rootPermalink}
@@ -272,12 +274,12 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                         replyTo: f.reply_to,
                         timeLabel: timeLabelOf(f),
                         openHref: f.permalink ?? g.rootPermalink,
-                        liked: f.liked_at !== null,
-                        likeEligible: likeEligible(f),
                         cautionReason: f.caution_reason,
                         isSpam: f.is_spam === 1,
                         hidden: hiddenOf(f),
                         depth: f.depth,
+                        mediaType: f.media_type,
+                        mediaUrl: f.media_url,
                       }))}
                     />
                   </li>

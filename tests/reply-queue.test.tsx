@@ -43,7 +43,7 @@ it('splits pending work into a post queue and a reply queue', () => {
 it('shows only posts and self-threads on the post queue', async () => {
   seed()
   const html = await page(QueuePage)
-  expect(html).toContain('게시물 승인 큐')
+  expect(html).toContain('메시지 승인 큐')
   expect(html).toContain('Synthetic pending post')
   expect(html).toContain('Synthetic thread')
   expect(html).not.toContain('Synthetic answer')

@@ -2,6 +2,8 @@ import { PageHeader } from '@/components/ui'
 import { PersonaForm } from './persona-form'
 import { getPersona } from '@/lib/services/persona'
 import { personaEditVersion } from '@/lib/services/edit-versions'
+import { listDeletionRules } from '@/lib/services/deletion-rules'
+import { DeletionRules } from './deletion-rules'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,6 +16,7 @@ export const dynamic = 'force-dynamic'
  */
 export default async function PersonaPage() {
   const persona = getPersona()
+  const rules = listDeletionRules().map(({ id, rule, count, example }) => ({ id, rule, count, example }))
 
   return (
     <>
@@ -24,6 +27,7 @@ export default async function PersonaPage() {
 
       <div className="flex flex-col gap-3">
         <PersonaForm persona={persona} version={personaEditVersion(persona)} />
+        <DeletionRules rules={rules} />
       </div>
     </>
   )
