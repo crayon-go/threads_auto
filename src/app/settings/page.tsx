@@ -6,6 +6,7 @@ import type { ActionResult } from './actions'
 import { getSettings, publicSettings } from '@/lib/settings'
 import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { tokenStatus } from '@/lib/services/token-status'
+import { tokenAutoRefreshState } from '@/lib/services/token-autorefresh'
 import {
   claudeBackend,
   integrationReadiness,
@@ -44,6 +45,8 @@ export default async function SettingsPage({
   const pause = isMockMode() ? null : apiPause()
   // 토큰 카드에서 자동 갱신 시점을 함께 보여 준다 — 잡 목록까지 스크롤하지 않아도 되게
   const refresherJob = jobs.find((j) => j.name === 'token-refresher')
+  // 스케줄러와 따로 앱이 6시간마다 확인한다 — 스케줄러가 꺼져 있어도 돈다
+  const autoRefresh = tokenAutoRefreshState()
 
   // OAuth 콜백이 쿼리로 넘긴 결과
   const callbackResult: ActionResult | null = params.token_error
@@ -172,13 +175,17 @@ export default async function SettingsPage({
             <p className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
               <RefreshCw size={13} aria-hidden />
               자동 갱신
-              {refresherJob?.nextRun ? (
+              {autoRefresh.running && autoRefresh.nextCheckAt ? (
+                <Badge tone="info" icon={Clock}>
+                  다음 확인 {formatSeoul(autoRefresh.nextCheckAt)}
+                </Badge>
+              ) : refresherJob?.nextRun ? (
                 <Badge tone="info" icon={Clock}>
                   다음 {formatSeoul(refresherJob.nextRun)}
                 </Badge>
               ) : (
                 <Badge tone="warn" icon={XCircle}>
-                  잡 정지
+                  꺼짐 — 서버를 다시 켜면 시작합니다
                 </Badge>
               )}
             </p>
@@ -188,9 +195,7 @@ export default async function SettingsPage({
               {token.obtainedAt
                 ? `${timeAgo(token.obtainedAt)} (${formatSeoul(token.obtainedAt)})`
                 : '기록 없음'}
-              {refresherJob?.nextRun
-                ? ''
-                : ' — 스케줄러가 꺼져 있어 갱신은 수동으로만 됩니다.'}
+              {autoRefresh.lastCheckAt ? ` · 마지막 자동 확인 ${timeAgo(autoRefresh.lastCheckAt)}` : ''}
             </p>
           </div>
 

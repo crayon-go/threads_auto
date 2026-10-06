@@ -1,7 +1,7 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDraft } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
-import { backgroundStatus, cancelQueuedDrafts, drainPublishes, requestDrafts, requestPublish, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
+import { REPLY_GAP_MS, backgroundStatus, cancelPublish, cancelQueuedDrafts, drainPublishes, publishEtas, replyGapUntil, requestDrafts, requestPublish, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
 import { getReply } from '../src/lib/services/reply-monitor'
 import { db } from './setup'
 
@@ -48,7 +48,11 @@ it('publishes queued posts one at a time, in the order they were requested', asy
   void drainPublishes()
   await tick()
   expect(mocks.publish).toHaveBeenCalledTimes(1)
-  for (let i = 0; i < 3; i++) { held.shift()!.done(undefined); await tick(); await tick() }
+  // 답글 사이 쉬는 시간은 따로 시험한다 — 여기서는 쉬는 시간을 지우고 다음 차례를 바로 깨운다
+  for (let i = 0; i < 3; i++) {
+    held.shift()!.done(undefined); await tick(); await tick()
+    db.prepare('DELETE FROM work_state').run(); await settleBackgroundWork(); void drainPublishes(); await tick()
+  }
   await settleBackgroundWork()
   expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id, b.id, c.id])
   expect([a, b, c].map((p) => getPost(p.id))).toEqual([a, b, c].map(() => expect.objectContaining({ status: 'published', publish_requested_at: null, publish_error: null })))
@@ -117,4 +121,64 @@ it('picks up requests left behind by a stopped server', async () => {
   expect(mocks.draft).toHaveBeenCalledExactlyOnceWith(id)
   expect(mocks.publish).toHaveBeenCalledExactlyOnceWith(a.id, a.content_revision, { manual: true })
   expect(getReply(id)?.draft_outcome).toBe('made')
+})
+
+describe('pacing replies like a person', () => {
+  beforeEach(() => {
+    mocks.publish.mockReset().mockImplementation(async (id: number) => {
+      db.prepare("UPDATE posts SET status='published' WHERE id=?").run(id)
+      return { ok: true }
+    })
+  })
+
+  it('waits 3 to 5 minutes after each reply before the next one, and says when', async () => {
+    const [a, b, c] = ['a', 'b', 'c'].map(approved)
+    for (const p of [a, b, c]) requestPublish(p.id, p.content_revision)
+    await settleBackgroundWork()
+    expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id])
+    const gap = replyGapUntil() - Date.now()
+    expect(gap).toBeGreaterThan(REPLY_GAP_MS[0] - 2_000)
+    expect(gap).toBeLessThanOrEqual(REPLY_GAP_MS[1])
+    const etas = publishEtas()
+    expect(etas.get(b.id)).toMatchObject({ exact: true, started: false })
+    expect(Math.abs(Date.parse(etas.get(b.id)!.at!) - replyGapUntil())).toBeLessThan(1_000)
+    // 그 뒤는 예상 — 앞 답글 게시 + 평균 쉬는 시간만큼 늦다
+    expect(etas.get(b.id)).toMatchObject({ ahead: 0 })
+    expect(etas.get(c.id)).toMatchObject({ exact: false, ahead: 1 })
+    expect(Date.parse(etas.get(c.id)!.at!) - Date.parse(etas.get(b.id)!.at!)).toBeGreaterThan(REPLY_GAP_MS[0])
+    // 쉬는 시간이 끝나면 다음 것만 올린다
+    db.prepare("UPDATE work_state SET value=? WHERE key='reply_gap_until'").run(new Date(Date.now() - 1).toISOString())
+    await drainPublishes()
+    expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id, b.id])
+  })
+
+  it('does not rest after a failed reply, since nothing went out', async () => {
+    const [a, b] = ['a', 'b'].map(approved)
+    mocks.publish.mockReset().mockResolvedValueOnce({ ok: false, error: 'Synthetic failure' }).mockResolvedValueOnce({ ok: true })
+    requestPublish(a.id, a.content_revision)
+    requestPublish(b.id, b.content_revision)
+    await settleBackgroundWork()
+    expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id, b.id])
+  })
+
+  it('lets a person cancel the waiting, the middle or the last reply, but not one being sent', async () => {
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(approved)
+    for (const p of [a, b, c, d]) requestPublish(p.id, p.content_revision)
+    await settleBackgroundWork() // a 는 올라갔고 b 가 쉬는 중이다
+    expect(cancelPublish(b.id)).toMatchObject({ ok: true })
+    expect(cancelPublish(d.id)).toMatchObject({ ok: true })
+    expect(getPost(b.id)).toMatchObject({ status: 'pending', publish_requested_at: null, content_revision: b.content_revision + 1 })
+    expect(backgroundStatus().publishOrder).toEqual([c.id])
+    expect(cancelPublish(b.id)).toMatchObject({ ok: false })
+    db.prepare("UPDATE posts SET publish_started_at='2026-01-15T12:00:00Z' WHERE id=?").run(c.id)
+    expect(cancelPublish(c.id)).toMatchObject({ ok: false, message: expect.stringContaining('올리는 중') })
+  })
+
+  it('keeps the scheduler from publishing a queued post ahead of its turn', async () => {
+    const { dueForPublish } = await vi.importActual<typeof import('../src/lib/services/publisher')>('../src/lib/services/publisher')
+    const a = approved('a')
+    const b = approved('b')
+    db.prepare("UPDATE posts SET publish_requested_at='2026-01-15T12:00:00Z', publish_request_revision=content_revision WHERE id=?").run(a.id)
+    expect(dueForPublish('2026-01-16T00:00:00Z').map((p) => p.id)).toEqual([b.id])
+  })
 })

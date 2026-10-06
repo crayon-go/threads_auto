@@ -5,7 +5,7 @@ import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui
 import { replyQueueContext, type ReplyQueueContext } from '@/lib/services/comment-threads'
 import { getPost, listPosts } from '@/lib/services/queue'
 import { formatSeoul } from '@/lib/time'
-import { backgroundStatus } from '@/lib/services/background-work'
+import { backgroundStatus, publishEtas } from '@/lib/services/background-work'
 import { hasToken } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
 import { inQueue, queueHref, queueKindOf, recordHref } from '@/lib/status'
@@ -53,6 +53,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
   const context = replyQueueContext(posts)
   const canPublish = hasToken() || isMockMode()
   const work = backgroundStatus()
+  const etas = publishEtas()
   const draftsInFlight = work.draftOrder.length + work.drafting.length
 
   return (
@@ -96,7 +97,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
                   canPublish={canPublish}
                   scheduledLabel={p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'}
                   context={<CommentContext c={context.get(p.id)} />}
-                  publishPosition={work.publishOrder.includes(p.id) ? work.publishOrder.indexOf(p.id) : null}
+                  publishEta={etas.get(p.id) ?? null}
                 />
               </li>
             ))}

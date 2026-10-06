@@ -198,3 +198,12 @@ it('answers a 스하리 comment briefly without claiming or promising a 반하�
   await generateReplyText(input)
   expect(fake.ai.mock.calls[3][0] as string).not.toContain('스하리')
 })
+
+it('keeps friendly follow-back replies but asks for them to be worded differently each time', async () => {
+  await generateReplyText({ ...input, replyText: '스하리!', recentMine: ['스하리 감사해요! 저도 팔로우하러 갈게요', '와 스하리 감사해요! 저도 팔로우하러 갈게요'] })
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(prompt).toContain('이런 말은 매번 들어가도 된다')
+  expect(prompt).toContain('같은 문장을 되풀이하지 않는다')
+  fake.result = { ...valid, text: '와줘서 고마워요! 저도 팔로우하러 갈게요' }
+  expect(await generateReplyText({ ...input, replyText: '스하리!' })).not.toHaveProperty('reviewReason')
+})

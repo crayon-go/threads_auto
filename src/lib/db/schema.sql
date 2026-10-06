@@ -65,6 +65,9 @@ CREATE INDEX IF NOT EXISTS idx_posts_status       ON posts(status);
 CREATE INDEX IF NOT EXISTS idx_posts_scheduled_at ON posts(scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
 
+-- 서버 뒤에서 도는 작업의 상태 (예: reply_gap_until — 다음 답글을 올려도 되는 시각)
+CREATE TABLE IF NOT EXISTS work_state (key TEXT PRIMARY KEY, value TEXT);
+
 -- '쓰지 말 것' 목록 — 승인 큐에서 사유를 적고 지운 글의 사유를 하나로 모은다. 같은 사유는 한 줄로 합치고 횟수만 올린다
 -- (사유마다 쌓으면 같은 말 1,000개를 저장하고 불러온다). 페르소나 화면에서 고치거나 지울 수 있다.
 CREATE TABLE IF NOT EXISTS deletion_rules (

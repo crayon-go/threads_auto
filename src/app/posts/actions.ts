@@ -116,6 +116,15 @@ export async function publishNowAction(postId: number, expectedRevision: number)
   return { ok: true, message: ahead ? `게시 대기열에 넣었습니다. 앞에 ${ahead}개가 있습니다 — 순서대로 올립니다.` : '게시를 시작했습니다. 다 되면 카드에 게시됨으로 바뀝니다.' }
 }
 
+/** 게시 대기 취소 — 쉬는 중이든 뒤에 밀려 있든. 글은 승인 대기로 돌아간다. 이미 올리는 중이면 취소하지 않는다. */
+export async function cancelPublishAction(postId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { cancelPublish } = await import('@/lib/services/background-work')
+  const r = cancelPublish(postId)
+  revalidateAll()
+  return r
+}
+
 export async function approveAction(postId: number, expectedRevision: number): Promise<ActionResult> {
   if (!Number.isInteger(expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 승인하세요.' }
   try { await verifyPostMedia(postId, { allowAvailable: true }) } catch (error) {

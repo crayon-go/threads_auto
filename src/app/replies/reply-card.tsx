@@ -21,7 +21,9 @@ import { Button, SubmitButton, buttonClass } from '@/components/button'
 import { Field, Textarea } from '@/components/form'
 import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
 import { REPLY_STATUS_LABEL, TEXT_LIMIT, queueHref, recordHref } from '@/lib/status'
-import { publishNowAction } from '../posts/actions'
+import { cancelPublishAction, publishNowAction } from '../posts/actions'
+import { PublishCountdown } from '@/components/publish-countdown'
+import type { PublishEta } from '@/lib/services/background-work'
 import { isBlankComment } from '@/lib/comment-media'
 import { isSharari, threadsProfileUrl } from '@/lib/comment-tags'
 import { CommentMedia } from './comment-media'
@@ -55,6 +57,8 @@ export type FollowUpProps = {
   hidden: boolean
   /** 2 대댓글, 3 대대댓글 … */
   depth: number
+  /** 이 사람이 지금까지 내 글에 단 댓글 수 */
+  authorComments?: number | null
   /** 댓글에 단 사진·영상 (API 의 media_type 과 미리보기 주소) */
   mediaType?: string | null
   mediaUrl?: string | null
@@ -101,9 +105,11 @@ export type ReplyCardProps = {
   draftQueuePosition?: number | null
   /** 마지막 초안 요청의 결과 (실패·생략 이유, 검토 사유) */
   draftNote?: string | null
-  /** 게시 대기열 — 0 이면 올리는 중, n 이면 앞에 n개 */
-  publishQueuePosition?: number | null
+  /** 게시 대기열 — 언제 올라갈지 (없으면 대기열에 없다) */
+  publishEta?: PublishEta | null
   publishError?: string | null
+  /** 이 사람이 지금까지 내 글에 단 댓글 수 (대댓글 포함) */
+  authorComments?: number | null
   /** 'Threads에서 열기' 로 갈 곳 — 댓글 링크가 없으면(비공개 계정) 원글 */
   openHref?: string | null
   followUps?: FollowUpProps[]
@@ -118,6 +124,15 @@ function replyToLabel(replyTo: string | null | undefined, depth = 2): string {
 /** 주의·본문 없음은 단계 색 대신 따로 칠한다. 둘 다면 주의가 앞선다. */
 function cardClass(depth: number, caution: string | null | undefined, blank: boolean): string {
   return caution ? 'thread-caution' : blank ? 'thread-blank' : threadClass(depth)
+}
+
+/** 이 사람이 내 글에 몇 번 댓글을 달았는지. 처음이면 '첫 댓글', 단골이면 횟수를 보여 준다. */
+function AuthorCount({ count }: { count: number | null | undefined }) {
+  if (!count) return null
+  const title = '지금까지 내 글에 단 댓글 수 (대댓글 포함, 앱이 모은 댓글 기준)'
+  return count === 1
+    ? <span title={title}><Badge tone="info">첫 댓글</Badge></span>
+    : <span className="text-xs text-muted-foreground" title={title}>내 글에 댓글 {count}번</span>
 }
 
 /** 내가 쓴 글(답글·이어쓰기)은 단계와 상관없이 같은 색으로 보인다. */
@@ -209,6 +224,7 @@ function FollowUp(props: FollowUpProps & { report: (fn: () => Promise<ActionResu
       <div className="mb-1 flex flex-wrap items-center gap-2">
         <CornerDownRight size={14} className="text-[var(--thread-color)]" aria-hidden />
         <span className="font-mono text-xs">{props.author ? `@${props.author}` : '비공개 사용자'}</span>
+        <AuthorCount count={props.authorComments} />
         <span className="text-xs font-semibold text-[var(--thread-color)]">{replyToLabel(props.replyTo, props.depth)}</span>
         {props.cautionReason ? <ThreadFlag kind="caution">주의 · {props.cautionReason}</ThreadFlag> : null}
         {isBlankComment({ text: props.text, media_type: props.mediaType }) ? <ThreadFlag kind="blank" /> : null}
@@ -278,7 +294,8 @@ export function ReplyCard(props: ReplyCardProps) {
   const busy = pending || drafting || saving
   // 서버가 뒤에서 처리 중이다. 이 카드만 기다리고 다른 카드는 그대로 쓴다
   const draftQueued = props.draftQueuePosition !== null && props.draftQueuePosition !== undefined
-  const publishQueued = (props.publishQueuePosition !== null && props.publishQueuePosition !== undefined) || props.draftStatus === 'publishing'
+  const publishEta: PublishEta | null = props.publishEta ?? (props.draftStatus === 'publishing' ? { at: null, exact: false, started: true, ahead: 0 } : null)
+  const publishQueued = publishEta !== null
   const queued = draftQueued || publishQueued
   const openHref = props.openHref ?? props.permalink
 
@@ -289,6 +306,7 @@ export function ReplyCard(props: ReplyCardProps) {
         <span className="font-mono text-xs">
           {props.author ? `@${props.author}` : '비공개 사용자'}
         </span>
+        <AuthorCount count={props.authorComments} />
         <Badge tone={responded ? 'success' : status === 'ignored' ? 'neutral' : 'info'}>
           {props.declined ? '응답 거절' : REPLY_STATUS_LABEL[status] ?? status}
         </Badge>
@@ -347,10 +365,9 @@ export function ReplyCard(props: ReplyCardProps) {
 
       <div className="mt-3 flex flex-wrap gap-1.5">
         {draftPublished ? <PublishedLink href={props.draftPermalink ?? openHref} /> : null}
-        {publishQueued ? (
-          <Button size="sm" variant="primary" icon={Send} loading disabled title="서버가 순서대로 올립니다. 다른 카드는 그대로 쓸 수 있습니다">
-            {props.publishQueuePosition ? `게시 대기 (앞에 ${props.publishQueuePosition}개)` : '게시 중…'}
-          </Button>
+        {publishEta ? (
+          // 대기 중에도 다른 버튼과 상관없이 취소할 수 있어야 한다 — run() 의 busy 검사를 거치지 않는다
+          <PublishCountdown eta={publishEta} busy={pending} onCancel={() => startTransition(() => report(() => cancelPublishAction(props.draftPostId!)))} />
         ) : canSend ? (
           <Button
             size="sm"

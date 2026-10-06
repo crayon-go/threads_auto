@@ -6,6 +6,10 @@
  * 수정되는 건데 왜 스레드 API 대기열에 같이 잡히냐." 그래서 버튼은 요청만 DB 에 남기고 바로 끝내고, 실제 일은
  * 서버가 뒤에서 차례로 한다. 게시는 한 번에 하나(순서대로), 초안은 둘씩.
  *
+ * 답글은 하나 올린 뒤 3~5분(무작위) 쉬고 다음 답글을 올린다. 쉬지 않고 올렸더니 42초 간격으로 10개가 6분 만에 나갔고,
+ * 다음 날 계정이 일시정지됐다 — 일정한 간격의 연속 게시는 자동화 탐지가 가장 잘 잡는 패턴이다. 상한은 두지 않는다
+ * (사용자가 정한 것). 기다리는 동안 화면에 남은 시간이 보이고, 아직 올리기 시작하지 않은 것은 언제든 취소할 수 있다.
+ *
  * 요청은 DB 에 남는다. 서버가 꺼졌다 켜지면 다음 화면 요청 때 `resumeBackgroundWork` 가 이어서 처리한다.
  */
 import { after } from 'next/server'
@@ -15,8 +19,14 @@ import { SQL_NOW } from '@/lib/time'
 
 const DRAFT_WORKERS = 2
 const STALE_MINUTES = 10
+/** 답글 사이 쉬는 시간 (무작위). */
+export const REPLY_GAP_MS: readonly [number, number] = [3 * 60_000, 5 * 60_000]
+/** 화면의 예상 시각 계산용 — 게시 한 건에 걸리는 대략의 시간 */
+const PUBLISH_ESTIMATE_MS = 40_000
+const GAP_KEY = 'reply_gap_until'
 
 let publishing: Promise<void> | null = null
+let publishTimer: ReturnType<typeof setTimeout> | null = null
 let drafting: Promise<void> | null = null
 
 /** 응답을 보낸 뒤 돌린다. 요청 밖(테스트·스크립트)에서는 바로 띄운다. */
@@ -47,19 +57,46 @@ export function requestPublish(postId: number, revision: number): { ahead: numbe
   return { ahead }
 }
 
-type QueuedPost = { id: number; status: string; content_revision: number; publish_request_revision: number | null }
+type QueuedPost = { id: number; type: string; status: string; content_revision: number; publish_request_revision: number | null }
 
-/** 다음 차례를 가져간다. 다른 곳에서 올리는 중이면 가져가지 않는다 — 게시는 한 번에 하나, 순서대로. */
-function claimPublish(): QueuedPost | null {
+/** 다음 답글을 올려도 되는 시각 (ms). 없으면 0. */
+export function replyGapUntil(): number {
+  const row = getDb().prepare('SELECT value FROM work_state WHERE key=?').get(GAP_KEY) as { value: string } | undefined
+  const at = row ? Date.parse(row.value) : NaN
+  return Number.isFinite(at) ? at : 0
+}
+
+function startReplyGap(random = Math.random) {
+  const [min, max] = REPLY_GAP_MS
+  const until = new Date(Date.now() + min + Math.floor(random() * (max - min + 1))).toISOString()
+  getDb().prepare('INSERT INTO work_state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(GAP_KEY, until)
+}
+
+/**
+ * 다음 차례를 가져간다. 다른 곳에서 올리는 중이면 가져가지 않는다 — 게시는 한 번에 하나, 순서대로.
+ * 맨 앞이 답글인데 쉬는 시간이 남았으면 그만큼 기다리라고 돌려준다.
+ */
+function claimPublish(): QueuedPost | { waitMs: number } | null {
   const db = getDb()
   return db.transaction(() => {
     if (db.prepare('SELECT 1 FROM posts WHERE publish_started_at IS NOT NULL LIMIT 1').get()) return null
-    const next = db.prepare(`SELECT id,status,content_revision,publish_request_revision FROM posts
+    const next = db.prepare(`SELECT id,type,status,content_revision,publish_request_revision FROM posts
       WHERE publish_requested_at IS NOT NULL ORDER BY publish_requested_at, id LIMIT 1`).get() as QueuedPost | undefined
     if (!next) return null
+    const wait = next.type === 'reply' ? replyGapUntil() - Date.now() : 0
+    if (wait > 0) return { waitMs: wait }
     db.prepare(`UPDATE posts SET publish_started_at=${SQL_NOW} WHERE id=?`).run(next.id)
     return next
   }).immediate()
+}
+
+/** 쉬는 시간이 끝나면 다시 돈다. 이미 걸어 둔 타이머가 있으면 그대로 둔다. */
+function wakeAfter(ms: number) {
+  if (publishTimer) return
+  publishTimer = setTimeout(() => {
+    publishTimer = null
+    void drainPublishes()
+  }, Math.max(ms, 0) + 200)
 }
 
 /** 대기열을 순서대로 하나씩 올린다. 이미 돌고 있으면 그 작업을 돌려준다. */
@@ -69,12 +106,15 @@ export function drainPublishes(): Promise<void> {
       const { publishPost } = await import('@/lib/services/publisher')
       const db = getDb()
       for (let next = claimPublish(); next; next = claimPublish()) {
+        if ('waitMs' in next) { wakeAfter(next.waitMs); break }
         let error: string | null = null
+        let sent = false
         if (next.status === 'approved' && next.content_revision === next.publish_request_revision) {
           try {
             // 대기열은 사람이 버튼으로 넣은 것뿐이다 — 게시 가능 시간을 보지 않는다
             const r = await publishPost(next.id, next.content_revision, { manual: true })
             if (!r.ok) error = r.error
+            sent = r.ok
           } catch (e) {
             error = message(e)
             logWarn('publisher', `대기열 게시 실패 #${next.id}`, { error })
@@ -83,14 +123,70 @@ export function drainPublishes(): Promise<void> {
           // 기다리는 동안 고쳤거나 승인을 철회했다 — 사람이 다시 보고 승인해야 한다
           error = '게시 대기 중에 내용이나 상태가 바뀌어 올리지 않았습니다. 확인하고 다시 게시하세요.'
         }
-        db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_started_at=NULL,
-          publish_error=? WHERE id=?`).run(error, next.id)
+        db.transaction(() => {
+          db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_started_at=NULL,
+            publish_error=? WHERE id=?`).run(error, next.id)
+          // 실제로 올라간 답글 뒤에만 쉰다 — 실패한 것은 Threads 에 아무것도 나가지 않았다
+          if (sent && next.type === 'reply') startReplyGap()
+        }).immediate()
       }
     } finally {
       publishing = null
     }
   })()
   return publishing
+}
+
+/**
+ * 게시 대기를 취소한다 — 쉬는 중인 맨 앞, 가운데, 맨 뒤 어느 것이든. 글은 승인 대기로 돌아간다 (다시 승인하고 게시하면 된다).
+ * 이미 Threads 로 올리기 시작한 것은 취소하지 않는다 — 중간에 끊으면 올라갔는지 알 수 없다.
+ */
+export function cancelPublish(postId: number): { ok: boolean; message: string } {
+  const db = getDb()
+  return db.transaction(() => {
+    const post = db.prepare('SELECT status, publish_requested_at, publish_started_at FROM posts WHERE id=?').get(postId) as
+      { status: string; publish_requested_at: string | null; publish_started_at: string | null } | undefined
+    if (!post?.publish_requested_at) return { ok: false, message: '게시 대기 중인 글이 아닙니다. 화면을 새로고침하세요.' }
+    if (post.publish_started_at || post.status === 'publishing') return { ok: false, message: '이미 올리는 중이라 취소할 수 없습니다. 잠시 후 결과를 확인하세요.' }
+    db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_error=NULL,
+      status=CASE WHEN status='approved' THEN 'pending' ELSE status END,
+      content_revision=content_revision+CASE WHEN status='approved' THEN 1 ELSE 0 END,
+      publish_checked_at=NULL, updated_at=${SQL_NOW}
+      WHERE id=? AND publish_started_at IS NULL`).run(postId)
+    return { ok: true, message: '게시를 취소했습니다. 승인 대기로 돌아갔습니다.' }
+  }).immediate()
+}
+
+/**
+ * 대기열 글마다 언제 올라갈지. 맨 앞 답글은 쉬는 시간이 끝나는 정확한 시각이고(exact) 화면이 초 단위로 센다.
+ * 그 뒤는 시각 대신 앞에 몇 개가 있는지(ahead)만 보여 준다 (at 은 참고용 예상). started 면 지금 올리는 중이다.
+ */
+export type PublishEta = { at: string | null; exact: boolean; started: boolean; ahead: number }
+
+export function publishEtas(now = Date.now()): Map<number, PublishEta> {
+  const rows = getDb().prepare(`SELECT id, type, publish_started_at FROM posts WHERE publish_requested_at IS NOT NULL
+    ORDER BY publish_requested_at, id`).all() as { id: number; type: string; publish_started_at: string | null }[]
+  const out = new Map<number, PublishEta>()
+  const avgGap = (REPLY_GAP_MS[0] + REPLY_GAP_MS[1]) / 2
+  let cursor = now
+  let gapUntil = replyGapUntil()
+  let first = true
+  let ahead = 0
+  for (const r of rows) {
+    if (r.publish_started_at) {
+      out.set(r.id, { at: null, exact: false, started: true, ahead: ahead++ })
+      cursor = now + PUBLISH_ESTIMATE_MS
+      gapUntil = cursor + avgGap
+      first = false
+      continue
+    }
+    const at = r.type === 'reply' ? Math.max(cursor, gapUntil) : cursor
+    out.set(r.id, { at: new Date(at).toISOString(), exact: first, started: false, ahead: ahead++ })
+    first = false
+    cursor = at + PUBLISH_ESTIMATE_MS
+    if (r.type === 'reply') gapUntil = cursor + avgGap
+  }
+  return out
 }
 
 /* ── 답글 초안 ─────────────────────────────────────────── */
@@ -213,12 +309,13 @@ export function resumeBackgroundWork(): void {
   if (!drafting && db.prepare('SELECT 1 FROM incoming_replies WHERE draft_requested_at IS NOT NULL AND draft_started_at IS NULL LIMIT 1').get()) {
     inBackground(drainReplyDrafts)
   }
-  if (!publishing && db.prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL AND publish_started_at IS NULL LIMIT 1').get()) {
+  if (!publishing && !publishTimer && db.prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL AND publish_started_at IS NULL LIMIT 1').get()) {
     inBackground(drainPublishes)
   }
 }
 
-/** 테스트용 — 돌고 있는 작업이 끝날 때까지 기다린다. */
+/** 테스트용 — 돌고 있는 작업이 끝날 때까지 기다린다. 쉬는 시간 타이머는 기다리지 않고 지운다. */
 export async function settleBackgroundWork(): Promise<void> {
   while (publishing || drafting) await Promise.all([publishing, drafting])
+  if (publishTimer) { clearTimeout(publishTimer); publishTimer = null }
 }

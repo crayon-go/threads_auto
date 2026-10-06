@@ -10,6 +10,8 @@ import { PostEditor } from '@/components/post-editor'
 import { useElapsed } from '@/components/use-elapsed'
 import { Input } from '@/components/form'
 import { MediaStrip } from '@/components/media-strip'
+import { PublishCountdown } from '@/components/publish-countdown'
+import type { PublishEta } from '@/lib/services/background-work'
 import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, recordHref } from '@/lib/status'
 import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
@@ -18,6 +20,7 @@ import { regenerateAction } from './actions'
 import { regenerateReplyAction } from '../replies/actions'
 import {
   approveAction,
+  cancelPublishAction,
   discardAction,
   publishNowAction,
   rejectAction,
@@ -59,7 +62,7 @@ export function QueueCard({
   canPublish,
   scheduledLabel,
   context,
-  publishPosition = null,
+  publishEta = null,
 }: {
   post: PostRow
   /** 이 글과 함께 올라갈 사진·영상 */
@@ -69,8 +72,8 @@ export function QueueCard({
   scheduledLabel: string
   /** 본문 위에 보여 줄 맥락 — 답글이면 어느 댓글에 다는 답인지 */
   context?: ReactNode
-  /** 게시 대기열에서 앞에 몇 개가 있는지. 0 이면 올리는 중 */
-  publishPosition?: number | null
+  /** 게시 대기열 — 언제 올라갈지 (없으면 대기열에 없다) */
+  publishEta?: PublishEta | null
 }) {
   const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
@@ -89,7 +92,8 @@ export function QueueCard({
   const needsConfirmation = Boolean(post.publication_uncertain || (post.threads_container_id && !post.container_fingerprint))
   const editable = ['draft', 'pending', 'approved', 'failed', 'rejected'].includes(post.status)
   // 서버가 뒤에서 올리는 중이다 — 이 카드만 기다리고 다른 카드는 그대로 쓴다
-  const publishQueued = Boolean(post.publish_requested_at) || post.status === 'publishing'
+  const eta: PublishEta | null = publishEta ?? (post.publish_requested_at || post.status === 'publishing' ? { at: null, exact: false, started: post.status === 'publishing' || !publishEta, ahead: 0 } : null)
+  const publishQueued = eta !== null
   const busy = pending || regenerating || Boolean(post.generation_token) || needsConfirmation || !editable || publishQueued
   // 답글은 댓글에 맞춰 새로 쓴다 — 말투 선택은 글에만 있다. 거절은 "이 댓글엔 답하지 않는다" 는 뜻이다.
   const isReply = post.type === 'reply'
@@ -218,16 +222,21 @@ export function QueueCard({
             >
               승인
             </Button>
-            <Button
-              size="sm"
-              icon={Send}
-              loading={pending || publishQueued}
-              disabled={empty || !canPublish || busy}
-              title={publishQueued ? '서버가 순서대로 올립니다. 다른 카드는 그대로 쓸 수 있습니다' : canPublish ? '게시 대기열에 넣고 순서대로 바로 올립니다' : '토큰을 먼저 등록하세요'}
-              onClick={() => run(() => publishNowAction(post.id, post.content_revision))}
-            >
-              {publishQueued ? (publishPosition ? `게시 대기 (앞에 ${publishPosition}개)` : '게시 중…') : '바로 게시'}
-            </Button>
+            {eta ? (
+              // 대기 중인 카드는 다른 버튼이 잠겨도 취소는 된다 — run() 의 busy 검사를 거치지 않는다
+              <PublishCountdown eta={eta} busy={pending} onCancel={() => startTransition(() => report(() => cancelPublishAction(post.id)))} />
+            ) : (
+              <Button
+                size="sm"
+                icon={Send}
+                loading={pending}
+                disabled={empty || !canPublish || busy}
+                title={canPublish ? (isReply ? '게시 대기열에 넣습니다. 답글은 앞 답글과 3~5분 간격을 두고 올라갑니다' : '게시 대기열에 넣고 차례가 되면 바로 올립니다') : '토큰을 먼저 등록하세요'}
+                onClick={() => run(() => publishNowAction(post.id, post.content_revision))}
+              >
+                바로 게시
+              </Button>
+            )}
             <Button size="sm" icon={Pencil} disabled={busy} onClick={() => setEditing(true)}>
               수정
             </Button>

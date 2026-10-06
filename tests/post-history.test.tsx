@@ -48,3 +48,17 @@ it('sends a record link to the menu that owns it', async () => {
   await expect(html(PostsPage, { post: String(ids.reply) })).rejects.toThrow(`redirect:/my-replies?post=${ids.reply}#post-${ids.reply}`)
   await expect(html(MyRepliesPage, { post: String(ids.thread) })).rejects.toThrow(`redirect:/posts?post=${ids.thread}#post-${ids.thread}`)
 })
+
+it('lists published posts by when they actually went out, newest first', async () => {
+  const insert = (text: string, created: string, published: string | null, scheduled: string | null = null) =>
+    db.prepare(`INSERT INTO posts(type,text,status,created_at,published_at,scheduled_at) VALUES ('post',?,?,?,?,?)`)
+      .run(text, published ? 'published' : 'pending', created, published, scheduled)
+  insert('Old draft published today', '2026-08-11T06:23:06Z', '2026-10-05T12:35:49Z')
+  insert('Recent draft published earlier', '2026-10-02T18:38:46Z', '2026-10-03T01:39:56Z')
+  insert('Published long ago', '2026-08-10T06:25:16Z', '2026-08-10T06:45:11+0000')
+  insert('Waiting for tomorrow', '2026-10-04T00:00:00Z', null, '2026-10-06T01:00:00Z')
+  const page = await html(PostsPage)
+  const order = ['Waiting for tomorrow', 'Old draft published today', 'Recent draft published earlier', 'Published long ago'].map((t) => page.indexOf(t))
+  expect(order.every((at) => at >= 0)).toBe(true)
+  expect([...order].sort((x, y) => x - y)).toEqual(order)
+})

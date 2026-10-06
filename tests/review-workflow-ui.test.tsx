@@ -12,7 +12,7 @@ import type { PostRow as PostData } from '../src/lib/services/queue'
 
 const actions = vi.hoisted(() => ({
   updatePostAction: vi.fn(), createPostAction: vi.fn(), createThreadAction: vi.fn(),
-  deleteAction: vi.fn(), publishNowAction: vi.fn(), withdrawApprovalAction: vi.fn(),
+  deleteAction: vi.fn(), publishNowAction: vi.fn(), cancelPublishAction: vi.fn(), withdrawApprovalAction: vi.fn(),
   recoverPublicationAction: vi.fn(), approveAction: vi.fn(), rejectAction: vi.fn(),
 }))
 const replies = vi.hoisted(() => ({
@@ -224,11 +224,19 @@ it('shows where a card is in the server queues without blocking other cards', ()
   expect(screen.getByText(/마지막 초안 요청: 스팸 여부를/)).toBeDefined()
 
   const drafted = { ...props, status: 'drafted', draftText: 'Answer', draftStatus: 'approved', draftPostId: 90, draftRevision: 1 }
-  rerender(<Frame><ReplyCard {...drafted} publishQueuePosition={2} /></Frame>)
-  expect(screen.getByRole('button', { name: /게시 대기 \(앞에 2개\)/ })).toBeDefined()
+  const at = new Date(Date.now() + 3 * 60_000 + 12_000).toISOString()
+  rerender(<Frame><ReplyCard {...drafted} publishEta={{ at, exact: true, started: false, ahead: 0 }} /></Frame>)
+  expect(screen.getByRole('button', { name: /3:12 뒤 게시/ })).toBeDefined()
   expect(screen.queryByRole('button', { name: '승인하고 게시' })).toBeNull()
   expect(screen.getByRole('button', { name: '답글 고치기' }).hasAttribute('disabled')).toBe(true)
-  rerender(<Frame><ReplyCard {...drafted} publishQueuePosition={null} publishError="Synthetic rate limit" /></Frame>)
+  // 뒤에 밀린 것은 시각 대신 앞에 몇 개인지
+  rerender(<Frame><ReplyCard {...drafted} publishEta={{ at, exact: false, started: false, ahead: 2 }} /></Frame>)
+  expect(screen.getByRole('button', { name: /게시 대기 \(앞에 2개\)/ })).toBeDefined()
+  expect(screen.queryByText(/뒤 게시/)).toBeNull()
+  rerender(<Frame><ReplyCard {...drafted} publishEta={{ at: null, exact: false, started: true, ahead: 0 }} /></Frame>)
+  expect(screen.getByText('게시 중…')).toBeDefined()
+  expect(screen.queryByRole('button', { name: /게시를 취소/ })).toBeNull()
+  rerender(<Frame><ReplyCard {...drafted} publishEta={null} publishError="Synthetic rate limit" /></Frame>)
   expect(screen.getByText('게시하지 못했습니다')).toBeDefined()
   expect(screen.getByRole('button', { name: '승인하고 게시' }).hasAttribute('disabled')).toBe(false)
 })
@@ -246,4 +254,52 @@ it('marks a 스하리 comment and links to the person\'s profile to follow back 
   expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual(['https://www.threads.com/@agoodday_seoul', '_blank'])
   rerender(<Frame><ReplyCard {...props} text="좋은 글이에요" /></Frame>)
   expect(screen.queryByRole('link', { name: '프로필 가기' })).toBeNull()
+})
+
+it('shows how many times the person has commented, or that it is their first time', () => {
+  const props: ReplyCardProps = {
+    id: 71, author: 'regular', text: 'Again!', permalink: null, status: 'new',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: null, draftStatusLabel: null, draftStatus: null, draftPostId: null, draftRevision: null,
+    own: false, claudeReady: true, canCallApi: true, authorComments: 4,
+  }
+  const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
+  expect(screen.getByText('내 글에 댓글 4번')).toBeDefined()
+  rerender(<Frame><ReplyCard {...props} authorComments={1} /></Frame>)
+  expect(screen.getByText('첫 댓글')).toBeDefined()
+})
+
+it('cancels a waiting reply from its countdown button', async () => {
+  actions.cancelPublishAction.mockResolvedValue({ ok: true, message: '게시를 취소했습니다. 승인 대기로 돌아갔습니다.' })
+  const props: ReplyCardProps = {
+    id: 81, author: 'reader', text: 'Hi', permalink: null, status: 'drafted',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: 'Answer', draftStatusLabel: null, draftStatus: 'approved', draftPostId: 95, draftRevision: 1,
+    own: false, claudeReady: true, canCallApi: true,
+    publishEta: { at: new Date(Date.now() + 90_000).toISOString(), exact: false, started: false, ahead: 1 },
+  }
+  render(<Frame><ReplyCard {...props} /></Frame>)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /게시를 취소/ })) })
+  expect(actions.cancelPublishAction).toHaveBeenCalledExactlyOnceWith(95)
+})
+
+it('counts the next reply down second by second and shows it publishing after 0:01', async () => {
+  const props: ReplyCardProps = {
+    id: 91, author: 'reader', text: 'Hi', permalink: null, status: 'drafted',
+    isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
+    draftText: 'Answer', draftStatusLabel: null, draftStatus: 'approved', draftPostId: 96, draftRevision: 1,
+    own: false, claudeReady: true, canCallApi: true,
+    publishEta: { at: new Date(Date.now() + 3 * 60_000 + 12_000).toISOString(), exact: true, started: false, ahead: 0 },
+  }
+  render(<Frame><ReplyCard {...props} /></Frame>)
+  expect(screen.getByText('3:12 뒤 게시')).toBeDefined()
+  await act(async () => { vi.advanceTimersByTime(1_000) })
+  expect(screen.getByText('3:11 뒤 게시')).toBeDefined()
+  await act(async () => { vi.advanceTimersByTime(1_000) })
+  expect(screen.getByText('3:10 뒤 게시')).toBeDefined()
+  await act(async () => { vi.advanceTimersByTime(3 * 60_000 + 9_000) })
+  expect(screen.getByText('0:01 뒤 게시')).toBeDefined()
+  await act(async () => { vi.advanceTimersByTime(1_000) })
+  expect(screen.getByText('게시 중…')).toBeDefined()
+  expect(screen.queryByRole('button', { name: /게시를 취소/ })).toBeNull()
 })

@@ -680,6 +680,8 @@ export function dueForPublish(nowIso: string, limit = 5): PostRow[] {
       `SELECT * FROM posts
         WHERE status = 'approved'
           AND generation_token IS NULL AND publication_uncertain=0
+          -- 게시 대기열에 있는 글은 대기열이 간격을 지켜 올린다 — 스케줄러가 앞질러 올리지 않게
+          AND publish_requested_at IS NULL
           -- Invalid schedules must reach the publication review gate, not disappear from the queue.
           AND (scheduled_at IS NULL OR ${sqlTime('scheduled_at')} IS NULL OR ${sqlTime('scheduled_at')} <= julianday(?))
           AND attempt_count < ?

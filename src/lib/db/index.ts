@@ -295,6 +295,10 @@ const migrations: Migration[] = [
     for (const o of old) mergeDeletionRule(db, o.reason, o.text)
     db.exec('DROP TABLE IF EXISTS deletion_notes')
   },
+  // 31) 게시 대기열 상태 — 다음 답글을 올려도 되는 시각. 서버가 꺼졌다 켜져도 간격을 지킨다.
+  (db) => {
+    db.exec('CREATE TABLE IF NOT EXISTS work_state (key TEXT PRIMARY KEY, value TEXT)')
+  },
 ]
 
 function applySchema(db: Database.Database) {

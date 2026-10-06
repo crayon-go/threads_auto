@@ -8,6 +8,9 @@ import { getSettings, setSettings, type Settings } from '@/lib/settings'
 import { tokenStatus } from '@/lib/services/token-status'
 import { preserveRateLimitPause } from '@/lib/api-block'
 
+/** 만료가 이만큼 남으면 자동 갱신한다. 갱신은 60일을 다시 채우는 것이라 너무 일찍 하면 호출만 늘어난다. */
+export const AUTO_REFRESH_DAYS = 14
+
 export type SaveTokenResult =
   | { ok: true; username: string; userId: string; expiresAt: string; exchanged: boolean }
   | { ok: false; error: string }
@@ -185,7 +188,7 @@ async function refreshCurrent(settings: Settings, force: boolean): Promise<SaveT
   if (!candidate && !status.refreshable) {
     return { ok: false, error: '실제 만료일과 발급 후 24시간 경과가 확인되어야 갱신할 수 있습니다. 토큰 정보를 확인하세요.' }
   }
-  if (!candidate && !force && status.daysLeft !== null && status.daysLeft > 7) {
+  if (!candidate && !force && status.daysLeft !== null && status.daysLeft > AUTO_REFRESH_DAYS) {
     return { ok: false, error: `만료까지 ${status.daysLeft}일 남아 갱신을 건너뜁니다.` }
   }
   if (!settings.threads_user_id) return { ok: false, error: '계정 정보를 먼저 새로고침하세요.' }

@@ -5,7 +5,7 @@ import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
 import { commentStats, listCommentGroups, replyDraftTargets, type CommentBucket, type CommentFilter, type CommentGroup, type CommentItem } from '@/lib/services/comment-threads'
 import { listReplySyncForView } from '@/lib/services/reply-sync'
-import { backgroundStatus } from '@/lib/services/background-work'
+import { backgroundStatus, publishEtas } from '@/lib/services/background-work'
 import { getSettings, hasToken } from '@/lib/settings'
 import { STATUS_META } from '@/lib/status'
 import { formatSeoul, timeAgo } from '@/lib/time'
@@ -106,7 +106,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
   const work = backgroundStatus()
   const queuedDrafts = work.draftOrder.length + work.drafting.length
   const draftPosition = (id: number) => work.drafting.includes(id) ? 0 : work.draftOrder.includes(id) ? work.drafting.length + work.draftOrder.indexOf(id) + 1 : null
-  const publishPosition = (postId: number | null) => postId === null || !work.publishOrder.includes(postId) ? null : work.publishOrder.indexOf(postId)
+  const etas = publishEtas()
 
   const lastCheck = settings.last_reply_check_at
     ? `${timeAgo(settings.last_reply_check_at)} (${formatSeoul(settings.last_reply_check_at)})`
@@ -257,11 +257,12 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                       replyTo={r.reply_to}
                       cautionReason={r.caution_reason}
                       declined={r.declined_at !== null}
+                      authorComments={r.author_comments}
                       mediaType={r.media_type}
                       mediaUrl={r.media_url}
                       draftQueuePosition={draftPosition(r.id)}
                       draftNote={r.draft_requested_at ? null : r.draft_error}
-                      publishQueuePosition={publishPosition(r.replied_post_id)}
+                      publishEta={r.replied_post_id === null ? null : etas.get(r.replied_post_id) ?? null}
                       publishError={r.draft_publish_error}
                       declineReason={r.decline_reason}
                       selfThreadText={r.self_thread_text}
@@ -278,6 +279,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                         isSpam: f.is_spam === 1,
                         hidden: hiddenOf(f),
                         depth: f.depth,
+                        authorComments: f.author_comments,
                         mediaType: f.media_type,
                         mediaUrl: f.media_url,
                       }))}

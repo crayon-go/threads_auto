@@ -52,7 +52,7 @@ export async function PostHistory({ kind, query }: { kind: QueueKind; query: { p
   if (selected && queueKindOf(selected.type) !== kind) redirect(recordHref(selected))
   const posts = query.status !== undefined && !status ? [] : query.post !== undefined
     ? selected && (!status || selected.status === status) ? [selected] : []
-    : listPosts({ limit: 200, status: status ? [status] : undefined, queue: kind })
+    : listPosts({ limit: 200, status: status ? [status] : undefined, queue: kind, order: 'activity' })
   const media = postMediaViews(posts.map((p) => p.id))
   const canPublish = hasToken() || isMockMode()
   const claudeReady = isClaudeConfigured()

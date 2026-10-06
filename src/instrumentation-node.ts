@@ -20,6 +20,11 @@ if (!globalThis.__threadsAutoBooted) {
     console.error('[boot] DB 초기화 실패', err)
   }
 
+  // 토큰 자동 갱신은 스케줄러와 따로 돈다 — 스케줄러를 꺼 두고 써도 토큰이 만료되지 않게
+  import('@/lib/services/token-autorefresh')
+    .then((m) => m.startTokenAutoRefresh())
+    .catch((err) => console.error('[boot] 토큰 자동 갱신 시작 실패', err))
+
   if (isSchedulerEnabled()) {
     // 잡 등록 + 부팅 직후 따라잡기(그날 계획, publishing 갇힌 글 정리)
     import('@/lib/scheduler')

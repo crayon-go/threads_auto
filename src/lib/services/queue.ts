@@ -97,14 +97,22 @@ export function countByStatus(): Record<PostStatus, number> {
   return out
 }
 
-export function listPosts(opts: { status?: PostStatus[]; limit?: number; queue?: QueueKind } = {}): PostRow[] {
-  const { status, limit = 100, queue } = opts
+/**
+ * `order: 'activity'` — 기록 화면(메시지·내 답글)용. 게시된 글은 실제로 올라간 시각, 아직 안 올라간 글은 예약·작성 시각으로
+ * 최신순. 기본은 예약·작성 시각 순이다 (승인 큐는 언제 올릴 글인지가 기준이다).
+ */
+export function listPosts(opts: { status?: PostStatus[]; limit?: number; queue?: QueueKind; order?: 'schedule' | 'activity' } = {}): PostRow[] {
+  const { status, limit = 100, queue, order = 'schedule' } = opts
   const where = [
     status?.length ? `status IN (${status.map(() => '?').join(',')})` : '',
     queue ? QUEUE_SQL[queue] : '',
   ].filter(Boolean)
   return getDb()
-    .prepare(`SELECT * FROM posts ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT ?`)
+    .prepare(`SELECT * FROM posts ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${
+      order === 'activity'
+        ? `COALESCE(${sqlTime('published_at')}, ${sqlTime('scheduled_at')}, ${sqlTime('created_at')}) DESC, id DESC`
+        : 'COALESCE(scheduled_at, created_at) DESC'
+    } LIMIT ?`)
     .all(...(status ?? []), limit) as PostRow[]
 }
 

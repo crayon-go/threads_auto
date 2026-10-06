@@ -28,6 +28,8 @@ export type CommentItem = ReplyView & {
   reply_to: string | null
   /** 대화 단계 — 1 댓글, 2 대댓글, 3 대대댓글 … (내 답글도 한 단계로 센다) */
   depth: number
+  /** 이 사람이 지금까지 내 글에 단 댓글 수 (대댓글 포함, 앱이 모은 것만). 비공개 계정이면 null */
+  author_comments: number | null
   follow_ups: CommentItem[]
 }
 
@@ -101,6 +103,10 @@ function buildGroups(rootLimit: number): CommentGroup[] {
   const own = db.prepare(`SELECT threads_media_id,type,text,reply_to_threads_id FROM posts
      WHERE status='published' AND type<>'post' AND threads_media_id IS NOT NULL`).all() as OwnPost[]
   const ownById = new Map(own.map(p => [p.threads_media_id, p]))
+  // 사람마다 지금까지 내 글에 단 댓글 수 — 모든 글을 통틀어 센다 (화면에 보이는 글만이 아니라)
+  const authorCounts = new Map((db.prepare(`SELECT author_username AS author, COUNT(*) AS n FROM incoming_replies
+    WHERE is_reply_owned_by_me=0 AND gone_at IS NULL AND author_username IS NOT NULL GROUP BY author_username`)
+    .all() as { author: string; n: number }[]).map(r => [r.author, r.n]))
 
   const groups: CommentGroup[] = []
   for (const root of roots) {
@@ -129,6 +135,7 @@ function buildGroups(rootLimit: number): CommentGroup[] {
         reply_to: level === 'comment' || !parent ? null
           : ownById.has(parent) || parentRow?.is_reply_owned_by_me ? 'me'
             : parentRow?.author_username ?? '비공개 사용자',
+        author_comments: r.author_username ? authorCounts.get(r.author_username) ?? 1 : null,
         follow_ups: [],
       })
     }

@@ -317,3 +317,20 @@ describe('drafting on request', () => {
     expect(mocks.structured).not.toHaveBeenCalled()
   })
 })
+
+describe('how often each person has commented', () => {
+  it('counts every comment a person left on any of my posts, and marks a first-timer', () => {
+    const a = root('root-a')
+    const b = root('root-b')
+    comment(a, 'a1', 'root-a', { author: 'regular' })
+    comment(b, 'b1', 'root-b', { author: 'regular' })
+    comment(b, 'b1-f', 'b1', { author: 'regular' })
+    comment(b, 'b2', 'root-b', { author: 'newcomer' })
+    comment(b, 'gone', 'root-b', { author: 'newcomer' })
+    db.prepare("UPDATE incoming_replies SET gone_at='2026-01-01T00:00:00Z' WHERE threads_reply_id='gone'").run()
+    comment(b, 'mine', 'root-b', { owned: true, author: 'me' })
+    const all = listCommentGroups().flatMap(g => g.comments.flatMap(c => [c, ...c.follow_ups]))
+    const by = (id: string) => all.find(c => c.threads_reply_id === id)?.author_comments
+    expect([by('a1'), by('b1'), by('b1-f'), by('b2')]).toEqual([3, 3, 3, 1])
+  })
+})

@@ -31,11 +31,10 @@ import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { fetchNewReplies } from '@/lib/services/reply-monitor'
-import { refreshTokenNow } from '@/lib/services/token-manager'
+import { refreshTokenIfNeeded } from '@/lib/services/token-autorefresh'
 import { getSettings, hasToken, setSetting } from '@/lib/settings'
 import {
   SQL_NOW,
-  formatSeoul,
   parseDbTime,
   nowIso,
   sqlTime,
@@ -305,25 +304,8 @@ export async function makeVariations(): Promise<void> {
 
 /* ── 6. token-refresher ───────────────────────────────────── */
 
-/**
- * 만료가 가까우면 토큰을 갱신한다 (매일 09:00).
- * 60일간 갱신하지 않으면 영구 만료라 실패는 refreshTokenNow 가 error 로 남긴다.
- */
-export async function refreshTokenIfNeeded(): Promise<void> {
-  if (!hasToken()) return
-  // 차단 중에는 refresh_access_token 자체가 같은 오류로 막힌다 (실측 확인). 호출하면
-  // "토큰 갱신 실패" 라는 오해를 부르는 error 로그만 쌓인다.
-  const pause = apiPause('profile')
-  if (pause && (pause.reason === 'rate_limit' || !getSettings().token_refresh_candidate)) {
-    logWarn('scheduler', 'API 요청 중단 상태라 자동 토큰 갱신을 건너뜁니다')
-    return
-  }
-  const result = await refreshTokenNow(false)
-  if (result.ok) {
-    logInfo('scheduler', `토큰을 갱신했습니다 — 만료 ${formatSeoul(result.expiresAt)}`)
-  }
-  // ok:false 는 "아직 갱신할 필요 없음" 이 대부분이고, 실제 실패는 이미 기록돼 있다
-}
+// 스케줄러가 꺼져 있어도 돌아야 해서 token-autorefresh 로 옮겼다. 잡 목록에서도 같은 함수를 쓴다.
+export { refreshTokenIfNeeded } from '@/lib/services/token-autorefresh'
 
 /* ── 7. reply-monitor ─────────────────────────────────────── */
 
@@ -424,7 +406,7 @@ export const JOBS: JobDef[] = [
     label: '토큰 갱신',
     cron: '0 9 * * *',
     every: '매일 09:00',
-    description: '만료 7일 이내면 액세스 토큰을 갱신한다',
+    description: '만료 14일 이내면 액세스 토큰을 갱신한다 (스케줄러가 꺼져 있어도 앱이 6시간마다 따로 확인한다)',
     run: refreshTokenIfNeeded,
   },
   {
