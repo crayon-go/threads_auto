@@ -16,7 +16,7 @@ import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, recordHref } from '@/lib/status'
 import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
 import type { VoiceKey } from '@/lib/services/voice'
-import { regenerateAction } from './actions'
+import { approveVariantAction, deleteVariantAction, regenerateAction } from './actions'
 import { regenerateReplyAction } from '../replies/actions'
 import {
   approveAction,
@@ -63,6 +63,7 @@ export function QueueCard({
   scheduledLabel,
   context,
   publishEta = null,
+  variant = null,
 }: {
   post: PostRow
   /** 이 글과 함께 올라갈 사진·영상 */
@@ -74,6 +75,11 @@ export function QueueCard({
   context?: ReactNode
   /** 게시 대기열 — 언제 올라갈지 (없으면 대기열에 없다) */
   publishEta?: PublishEta | null
+  /**
+   * 같은 주제를 스타일만 바꿔 쓴 글 — '이 스타일로 승인/바로 게시' 를 누르면 사진이 이 글로 옮겨 오고
+   * 같은 주제의 나머지는 지워진다. ready 는 묶음을 다 만들었는지
+   */
+  variant?: { styleName: string | null; styleDescription: string | null; ready: boolean } | null
 }) {
   const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
@@ -97,7 +103,8 @@ export function QueueCard({
   const busy = pending || regenerating || Boolean(post.generation_token) || needsConfirmation || !editable || publishQueued
   // 답글은 댓글에 맞춰 새로 쓴다 — 말투 선택은 글에만 있다. 거절은 "이 댓글엔 답하지 않는다" 는 뜻이다.
   const isReply = post.type === 'reply'
-  const canRegenerate = post.type === 'post' || isReply
+  // 스타일 글은 사진을 첫 글이 들고 있어 따로 다시 쓰면 사진 없이 쓰게 된다 — 고친다면 '수정' 으로
+  const canRegenerate = (post.type === 'post' && !variant) || isReply
 
   async function report(fn: () => Promise<ActionResult>) {
     let result: ActionResult
@@ -139,8 +146,14 @@ export function QueueCard({
             #{post.topic_tag}
           </span>
         ) : null}
+        {variant?.styleName ? (
+          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[13px] font-semibold text-primary" title={variant.styleDescription ?? undefined}>
+            스타일 · {variant.styleName}
+          </span>
+        ) : null}
         <span className="ml-auto text-xs text-muted-foreground">{scheduledLabel}</span>
       </div>
+      {variant?.styleDescription ? <p className="-mt-1 mb-2 text-xs text-muted-foreground">{variant.styleDescription}</p> : null}
       <div className="mb-2 flex gap-2 text-xs">
         <Link href={recordHref(post)} className="text-primary underline">{isReply ? '답글' : '게시물'} #{post.id} 기록</Link>
         {post.parent_post_id ? <Link href={`/posts?post=${post.parent_post_id}#post-${post.parent_post_id}`} className="text-primary underline">원글 확인</Link> : null}
@@ -211,7 +224,32 @@ export function QueueCard({
           ) : null}
 
           <div className="mt-3 flex flex-wrap gap-1.5">
-            <Button
+            {variant ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={Check}
+                  loading={pending}
+                  disabled={empty || busy || !variant.ready}
+                  title={variant.ready ? '이 스타일로 승인합니다. 사진은 이 글로 옮기고, 같은 주제의 다른 스타일은 지웁니다' : '아직 만드는 중입니다. 다 만든 뒤에 고르세요'}
+                  onClick={() => run(() => approveVariantAction(post.id, false))}
+                >
+                  이 스타일로 승인
+                </Button>
+                <Button
+                  size="sm"
+                  icon={Send}
+                  loading={pending}
+                  disabled={empty || !canPublish || busy || !variant.ready}
+                  title={canPublish ? '이 스타일로 정하고 게시 대기열에 넣습니다. 같은 주제의 다른 스타일은 지웁니다' : '토큰을 먼저 등록하세요'}
+                  onClick={() => run(() => approveVariantAction(post.id, true))}
+                >
+                  이 스타일로 바로 게시
+                </Button>
+              </>
+            ) : null}
+            {variant ? null : <Button
               size="sm"
               variant="primary"
               icon={Check}
@@ -221,8 +259,8 @@ export function QueueCard({
               onClick={() => run(() => approveAction(post.id, post.content_revision))}
             >
               승인
-            </Button>
-            {eta ? (
+            </Button>}
+            {variant ? null : eta ? (
               // 대기 중인 카드는 다른 버튼이 잠겨도 취소는 된다 — run() 의 busy 검사를 거치지 않는다
               <PublishCountdown eta={eta} busy={pending} onCancel={() => startTransition(() => report(() => cancelPublishAction(post.id)))} />
             ) : (
@@ -306,7 +344,9 @@ export function QueueCard({
                 e.preventDefault()
                 run(() => isReply
                   ? rejectAction(post.id, reason, post.content_revision)
-                  : discardAction(post.id, reason, post.content_revision))
+                  : variant
+                    ? deleteVariantAction(post.id, reason)
+                    : discardAction(post.id, reason, post.content_revision))
               }}
             >
               <Input

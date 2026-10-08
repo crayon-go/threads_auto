@@ -41,6 +41,11 @@ export type PostRow = {
   publish_request_revision: number | null
   publish_error: string | null
   publish_started_at: string | null
+  /** 후보 묶음 — 여러 개 만들어 하나를 고르는 중이다 */
+  candidate_batch: number | null
+  /** 같은 주제를 스타일만 바꿔 쓴 글 묶음 (첫 글의 id) */
+  topic_group: number | null
+  style_id: number | null
   container_fingerprint: string | null
   publication_uncertain: number
   content_checked_at: string | null

@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS posts (
   publish_request_revision INTEGER,       -- 요청할 때의 내용 판. 그 사이 바뀌었으면 올리지 않는다
   publish_error        TEXT,              -- 대기열에서 올리지 못한 이유. 다음 요청 때 지운다
   publish_started_at   TEXT,              -- 대기열에서 지금 올리는 중 (한 번에 하나만)
+  topic_group          INTEGER,           -- 같은 주제를 스타일만 바꿔 쓴 글 묶음 (첫 글의 id). 하나를 승인하면 나머지는 지운다
+  style_id             INTEGER,           -- writing_styles.id — 이 글의 스타일
+  candidate_batch      INTEGER,           -- 후보 묶음 (candidate_batches.id). 고른 글은 비우고 남은 후보는 삭제한다
   container_fingerprint TEXT,
   publication_uncertain INTEGER NOT NULL DEFAULT 0,
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
@@ -64,6 +67,55 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE INDEX IF NOT EXISTS idx_posts_status       ON posts(status);
 CREATE INDEX IF NOT EXISTS idx_posts_scheduled_at ON posts(scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
+
+-- 스타일 사전 — 같은 주제를 다른 스타일로 쓸 때 고른다. AI 가 새 스타일을 만들면 여기에 더한다 (source='ai')
+CREATE TABLE IF NOT EXISTS writing_styles (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL,             -- 모델에게 주는 스타일 설명 (말투·이모지·길이·끝맺음)
+  source      TEXT NOT NULL DEFAULT 'seed',
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- 처음 쓰는 스타일 (마이그레이션 33 과 같다). 이름이 이미 있으면 건드리지 않는다
+INSERT OR IGNORE INTO writing_styles(name, description) VALUES
+  ('담백한 한두 줄', '두세 문장 안에 끝낸다. 꾸밈 없이 사실과 생각만. 이모지 없음.'),
+  ('친구한테 수다', '반말로 친구에게 말하듯. ㅋㅋ나 ..을 자연스럽게, 이모지는 0~1개.'),
+  ('혼잣말 메모', '나한테 하는 말처럼 짧게 끊어 쓴다. 음슴체 섞어서. 이모지 없음.'),
+  ('장면 묘사', '그 순간 보인 것·들린 것을 먼저 쓰고 생각은 한 줄만. 이모지 없음.'),
+  ('질문으로 끝맺기', '내 이야기를 짧게 하고 읽는 사람에게 진짜 궁금한 것 하나를 묻는다. 이모지 0~1개.'),
+  ('목록 정리', '줄바꿈으로 항목 2~4개를 나열한다 (가운데점 대신 - 사용). 마지막에 한마디. 이모지 0~1개.'),
+  ('솔직 고백', '부끄럽거나 잘 안 된 일을 털어놓는다. 자책하지 않고 담담하게. 이모지 없음.'),
+  ('감탄 위주', '짧은 감탄으로 시작해 들뜬 말투로. 이모지 1~2개.'),
+  ('존댓말 다정', '해요체로 부드럽게. 읽는 사람에게 말 거는 느낌. 이모지 0~1개.'),
+  ('반전 한 줄', '평범하게 시작해서 마지막 줄에서 살짝 웃긴 반전. 이모지 0~1개.'),
+  ('숫자 한 줄 기록', '시간·횟수 같은 확인된 숫자 하나를 중심으로 짧게 기록. 이모지 없음.'),
+  ('긴 생각 정리', '문단 2~3개로 생각을 조금 길게 풀어 쓴다 (300자 안). 이모지 없음.');
+
+-- 스타일 선택 기록 — 어떤 상황(결·사진·주제)에서 어떤 스타일을 골랐는지. 선호 분석용
+CREATE TABLE IF NOT EXISTS style_choices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id     INTEGER,                   -- 글은 지워질 수 있어 외래키를 걸지 않는다
+  topic_group INTEGER,
+  style_id    INTEGER REFERENCES writing_styles(id),
+  outcome     TEXT NOT NULL,             -- chosen(승인) | not_chosen(같은 주제의 다른 스타일을 승인함) | deleted(사람이 지움)
+  angle       TEXT,
+  media_type  TEXT,
+  topic_tag   TEXT,
+  point       TEXT,
+  at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- 글 후보 묶음 — 메시지 승인 큐에서 한 번에 여러 개 만들고 하나를 고른다 (posts.candidate_batch 가 가리킨다)
+CREATE TABLE IF NOT EXISTS candidate_batches (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  requested   INTEGER NOT NULL,
+  made        INTEGER NOT NULL DEFAULT 0,
+  failed      INTEGER NOT NULL DEFAULT 0,
+  last_error  TEXT,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  finished_at TEXT                         -- 다 만들었거나(실패 포함) 멈췄다. 이때부터 고를 수 있다
+);
 
 -- 서버 뒤에서 도는 작업의 상태 (예: reply_gap_until — 다음 답글을 올려도 되는 시각)
 CREATE TABLE IF NOT EXISTS work_state (key TEXT PRIMARY KEY, value TEXT);

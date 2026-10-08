@@ -21,7 +21,8 @@ const replies = vi.hoisted(() => ({
 }))
 vi.mock('../src/app/posts/actions', () => actions)
 vi.mock('../src/app/replies/actions', () => replies)
-vi.mock('../src/app/queue/actions', () => ({ generateSelfThreadAction: vi.fn(), suggestTagAction: vi.fn() }))
+const queueActions = vi.hoisted(() => ({ generateSelfThreadAction: vi.fn(), suggestTagAction: vi.fn(), regenerateAction: vi.fn(), approveVariantAction: vi.fn(), deleteVariantAction: vi.fn() }))
+vi.mock('../src/app/queue/actions', () => queueActions)
 
 beforeEach(() => {
   for (const action of [...Object.values(actions), ...Object.values(replies)]) action.mockReset()
@@ -36,7 +37,7 @@ const post: PostData = {
   published_at: null, attempt_count: 0, error: null, angle: null, voice: null,
   point: null, generated_by: null, reject_reason: null, content_revision: 3,
   generation_token: null, generation_started_at: null, container_fingerprint: null,
-  publish_requested_at: null, publish_request_revision: null, publish_error: null, publish_started_at: null,
+  publish_requested_at: null, publish_request_revision: null, publish_error: null, publish_started_at: null, candidate_batch: null, topic_group: null, style_id: null,
   publication_uncertain: 0, content_checked_at: null, publish_checked_at: null, publish_dispatched_at: null,
   created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 }
@@ -302,4 +303,17 @@ it('counts the next reply down second by second and shows it publishing after 0:
   await act(async () => { vi.advanceTimersByTime(1_000) })
   expect(screen.getByText('게시 중…')).toBeDefined()
   expect(screen.queryByRole('button', { name: /게시를 취소/ })).toBeNull()
+})
+
+it('offers approve-this-style on a style variant instead of plain approve, and no regenerate', async () => {
+  const { QueueCard } = await import('../src/app/queue/queue-card')
+  queueActions.approveVariantAction.mockResolvedValue({ ok: true, message: '승인했습니다.' })
+  render(<Frame><QueueCard post={{ ...post, id: 70, topic_group: 69, style_id: 3 }} media={[]} canPublish scheduledLabel="예약 시각 없음"
+    variant={{ styleName: '혼잣말 메모', styleDescription: '짧게 끊어 쓴다', ready: true }} /></Frame>)
+  expect(screen.getByText('스타일 · 혼잣말 메모')).toBeDefined()
+  expect(screen.queryByRole('button', { name: '승인' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '바로 게시' })).toBeNull()
+  expect(screen.getByRole('button', { name: /다시 생성/ }).hasAttribute('disabled')).toBe(true)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '이 스타일로 승인' })) })
+  expect(queueActions.approveVariantAction).toHaveBeenCalledExactlyOnceWith(70, false)
 })

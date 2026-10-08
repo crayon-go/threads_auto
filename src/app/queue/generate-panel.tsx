@@ -3,9 +3,8 @@
 /**
  * 승인 큐 상단의 "AI 생성" 패널.
  *
- * ⚠️ 생성은 **30~60초** 걸린다 (adaptive thinking + 비전). 진행 표시가 약하면 사용자가
- * 멈춘 줄 알고 새로고침하거나 버튼을 다시 누른다. 그래서 세 군데에 동시에 표시한다 —
- * 버튼 라벨("생성 중… 12초"), 버튼 아래 진행 줄, form 의 aria-busy.
+ * 주제 수(1~10)를 고르면 주제마다 스타일이 다른 글 5개를 서버가 뒤에서 만든다. 버튼은 요청만 하고 바로 끝나고,
+ * 진행은 아래 주제 묶음에 보인다. 말투는 고르지 않는다 — 스타일 5개가 말투·이모지·길이를 서로 다르게 쓴다.
  *
  * pending 은 `useActionState` 가 직접 주는 값을 쓴다. `useFormStatus` 는 form 컨텍스트를
  * 타고 오는 값이라 버튼을 감싸는 구조가 조금 바뀌어도 조용히 false 로 남는다 — 실제로
@@ -13,11 +12,10 @@
  */
 import { useActionState, useState } from 'react'
 import Link from 'next/link'
-import { ChevronDown, Loader2, Sparkles, Wand2 } from 'lucide-react'
+import { ChevronDown, Sparkles, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
 import { Field, Input, Select } from '@/components/form'
-import { useElapsed } from '@/components/use-elapsed'
 import {
   generatePostAction,
   rememberGenerateOptions,
@@ -33,14 +31,6 @@ const ANGLE_OPTIONS = [
   { value: 'struggle', label: '솔직한 어려움' },
   { value: 'tip', label: '내가 써 본 방법' },
   { value: 'progress', label: '변화 기록' },
-] as const
-
-/** 서버의 VOICES 와 같은 순서. 비워 두면 결·사진 유무를 보고 서버가 고른다. */
-const VOICE_OPTIONS = [
-  { value: '', label: '결에 맞게 자동 (추천)' },
-  { value: 'chat', label: '친구한테 말하듯 — "다들 어떻게 해?"' },
-  { value: 'casual', label: '혼잣말·감탄 섞어 — "이거 진짜 편해졌음"' },
-  { value: 'scene', label: '장면을 그리듯 — 사진 있는 글에' },
 ] as const
 
 const MEDIA_OPTIONS = [
@@ -71,7 +61,8 @@ export function GeneratePanel({
   const [open, setOpen] = useState(false)
   // 제어 컴포넌트로 둔다 — defaultValue 만 쓰면 새로고침마다 서버 기본값으로 돌아간다
   const [choice, setChoice] = useState(defaults)
-  const sec = useElapsed(pending)
+  // 한 번에 만들 주제 수. 주제마다 스타일이 다른 글 5개가 나온다
+  const [topics, setTopics] = useState(3)
 
   function pick(field: keyof GenerateDefaults, value: string) {
     setChoice((c) => ({ ...c, [field]: value }))
@@ -135,20 +126,13 @@ export function GeneratePanel({
           </Field>
 
           <Field
-            label="말투"
-            htmlFor="voice"
-            hint="자동으로 두면 질문글은 대화체, 사진 글은 장면체로 씁니다"
+            label="주제 개수"
+            htmlFor="topics"
+            hint={`서로 다른 이야기 ${topics}개를 만들고, 주제마다 스타일(말투·이모지·길이)이 다른 글 5개를 씁니다 — 모두 ${topics * 5}개. 주제마다 마음에 드는 스타일 하나를 승인하세요. Claude 호출 ${topics}번${choice.media !== 'none' && choice.media !== 'auto' ? ' · 사진은 주제마다 하나씩 잡아 그 주제의 5개가 함께 씁니다' : ''}`}
           >
-            <Select
-              id="voice"
-              name="voice"
-              value={choice.voice}
-              onChange={(e) => pick('voice', e.target.value)}
-            >
-              {VOICE_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
+            <Select id="topics" name="topics" value={topics} onChange={(e) => setTopics(Number(e.target.value))}>
+              {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>{`${n}개`}</option>
               ))}
             </Select>
           </Field>
@@ -191,11 +175,10 @@ export function GeneratePanel({
         <div>
           {/* 라벨이 초마다 바뀌므로 tnum 으로 폭을 고정한다 (버튼이 들썩이지 않게) */}
           <Button type="submit" variant="primary" icon={Wand2} loading={pending} className="tnum">
-            {pending ? `생성 중… ${sec}초` : '글 생성'}
+            {pending ? '요청 중…' : `주제 ${topics}개 생성`}
           </Button>
         </div>
 
-        {pending ? <Progress sec={sec} /> : null}
 
         {state && !pending ? (
           <Alert tone={state.ok ? 'success' : 'danger'}>
@@ -205,28 +188,5 @@ export function GeneratePanel({
         ) : null}
       </form>
     </Card>
-  )
-}
-
-/**
- * 생성 중 진행 표시. 남은 시간을 알 수 없으니 막대는 무한 반복으로 두고, 대신
- * 경과 초를 숫자로 보여 준다 — "30~60초가 정상" 이라는 것을 알아야 기다린다.
- */
-function Progress({ sec }: { sec: number }) {
-  return (
-    <div
-      aria-live="polite"
-      className="flex flex-col gap-1.5 rounded-[var(--radius-md)] border border-border bg-muted p-2.5"
-    >
-      <p className="flex items-center gap-1.5 text-[15px] font-semibold">
-        <Loader2 size={15} className="animate-spin" aria-hidden />
-        글을 쓰는 중입니다 — <span className="tnum font-mono">{sec}</span>초 경과
-      </p>
-      <div className="progress-indeterminate" />
-      <p className="text-xs text-muted-foreground">
-        보통 30~60초 걸립니다. 새로고침하지 말고 기다려 주세요 — 새로고침하면 생성은 서버에서
-        계속되지만 결과 메시지를 받지 못합니다.
-      </p>
-    </div>
   )
 }

@@ -3,7 +3,7 @@ import { approvePost, createDraft } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
 import { replyPublishBlockReason } from '@/lib/services/reply-safety'
 import { commentStats, listCommentGroups, replyDraftTargets } from '../src/lib/services/comment-threads'
-import { draftReplyFor, fetchNewReplies, getReply } from '../src/lib/services/reply-monitor'
+import { draftReplyFor, fetchNewReplies, fetchRepliesFor, getReply } from '../src/lib/services/reply-monitor'
 import { db } from './setup'
 
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), conversation: vi.fn() }))
@@ -90,4 +90,25 @@ it('refuses to publish an approved reply whose comment was deleted', async () =>
   if (!draft.ok) throw new Error(draft.error)
   db.prepare("UPDATE incoming_replies SET gone_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE threads_reply_id='c1'").run()
   expect(replyPublishBlockReason(getPost(draft.postId)!)).toContain('지워진')
+})
+
+it('lists every published post, saying whether its comments were checked, and fetches an old one on request', async () => {
+  const recent = root()
+  const old = root()
+  db.prepare("UPDATE posts SET published_at='2025-12-01T00:00:00Z' WHERE id=?").run(old)
+  const groups = () => listCommentGroups().map(g => [g.rootPostId, g.counts.total, g.syncStatus, g.inWindow])
+  expect(groups()).toEqual(expect.arrayContaining([[recent, 0, 'never', true], [old, 0, 'never', false]]))
+  // 걸러 볼 때는 댓글 없는 글을 넣지 않는다
+  expect(listCommentGroups({ filter: 'reply' })).toEqual([])
+
+  mocks.conversation.mockResolvedValue([reply('c1', '반가워요')])
+  await fetchNewReplies()
+  // '지금 확인' 은 7일이 지난 글을 보지 않는다
+  expect(mocks.conversation).toHaveBeenCalledTimes(1)
+  expect(groups()).toEqual(expect.arrayContaining([[recent, 1, 'complete', true], [old, 0, 'never', false]]))
+
+  mocks.conversation.mockResolvedValue([reply('old-1', '예전 글 잘 봤어요'), reply('old-2', '저도요')])
+  expect(await fetchRepliesFor(old)).toMatchObject({ postsChecked: 1, added: 2, completedRoots: 1 })
+  expect(groups()).toEqual(expect.arrayContaining([[old, 2, 'complete', false]]))
+  expect(await fetchRepliesFor(999_999)).toMatchObject({ postsChecked: 0 })
 })

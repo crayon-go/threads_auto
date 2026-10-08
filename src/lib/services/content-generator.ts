@@ -178,6 +178,8 @@ function systemPrompt(
   emoji = false,
   kind: 'post' | 'reply' = 'post',
   persona: Persona = getPersona(),
+  /** 같은 주제를 스타일만 바꿔 여러 개 쓴다 — 말투·이모지는 고정하지 않고 각 스타일 설명을 따른다 */
+  styled = false,
 ): string {
   const forPost = kind === 'post'
   return [
@@ -189,7 +191,13 @@ function systemPrompt(
     // 변형 사진마다 동물 모습이 달라서, 주인처럼 쓰면 "매번 다른 강아지" 가 들통난다.
     ...ANIMAL_RULES,
     '',
-    ...(forPost ? [
+    ...(forPost && styled ? [
+      '## 말투',
+      '이번에는 같은 이야기를 스타일만 바꿔 여러 개 쓴다. 말투·길이·끝맺음·이모지는 각 스타일 설명을 따른다.',
+      '',
+      '말투에서 지켜야 할 것:',
+      VOICE_BANS,
+    ] : forPost ? [
       `## 말투: ${VOICES[voice].label}`,
       VOICES[voice].prompt,
       '',
@@ -210,7 +218,10 @@ function systemPrompt(
     ...(forPost ? postFormatRules() : []),
     // 이모지 지시와 개행 표기 규칙은 게시물·답글 공통이다.
     // 넣을지 말지는 wantsEmoji() 가 이미 정했다. 여기서는 "이번 글은 이렇게 해라" 만 준다.
-    emoji
+    styled
+      ? '- 이모지는 스타일마다 정한다. 넣지 않는 스타일도 있어야 한다. 넣을 때는 😂 😁 🙌 😭 🥹 🫠 처럼 사람들이 실제로 쓰는 것만 쓰고, ' +
+        '✨ 💫 🌿 같은 장식용은 쓰지 않는다. 마지막 줄 끝에 습관처럼 붙이지 않는다.'
+    : emoji
       ? '- **이번 글에는 이모지를 1개 넣는다.** 감정이 실제로 나오는 자리에 넣고, ' +
         '마지막 줄 끝에 습관처럼 붙이지는 않는다 — 문장 중간이 더 자연스러울 때가 많다. ' +
         '😂 😁 🙌 😭 🥹 🫠 처럼 사람들이 실제로 쓰는 것만 쓰고, ✨ 💫 🌿 같은 장식용은 ' +
@@ -592,6 +603,55 @@ export type GenerateTextResult = {
   /** 목업으로 채웠는지 — UI 가 경고를 띄운다 */
   mocked: boolean
   reviewReasons?: string[]
+  /** 스타일을 바꿔 여러 개 썼을 때 — 첫째가 text 와 같다 */
+  variants?: StyledVariant[]
+}
+
+/** 같은 주제·사실을 스타일만 바꿔 쓴 글 하나 */
+export type StyledVariant = { styleName: string; styleDescription: string; text: string; reviewReasons: string[] }
+
+/** 스타일 사전의 한 줄 (모델에게 보여 주는 형태) */
+export type StyleOption = { name: string; description: string }
+
+const StyledResult = z.object({
+  point: z.string().trim().min(1),
+  topic_tag: z.string().min(1),
+  alt_texts: z.array(z.string()).optional(),
+  needs_review: z.boolean().optional(),
+  review_reason: z.string().max(200).optional(),
+  variants: z.array(z.object({
+    style_name: z.string().trim().min(1).max(30),
+    style_description: z.string().trim().min(1).max(200),
+    text: z.string().trim().min(1),
+  })).min(1),
+})
+
+function styledJsonSchema(imageCount: number, count: number) {
+  const base = draftJsonSchema(imageCount)
+  const { text: _text, ...rest } = base.properties as Record<string, unknown>
+  void _text
+  return {
+    type: 'object' as const,
+    properties: {
+      ...rest,
+      variants: {
+        type: 'array',
+        minItems: count,
+        maxItems: count,
+        description: `같은 point·같은 사실로 스타일만 다르게 쓴 본문 ${count}개. 스타일이 서로 겹치지 않게.`,
+        items: {
+          type: 'object',
+          properties: {
+            style_name: { type: 'string', description: '스타일 이름 (짧게). 사전에 있는 스타일이면 그 이름 그대로, 새 스타일이면 새 이름.' },
+            style_description: { type: 'string', description: '그 스타일의 말투·길이·끝맺음·이모지 규칙 한두 문장.' },
+            text: { type: 'string', description: `본문. ${TEXT_LIMIT}자 이하. 해시태그 없음.` },
+          },
+          required: ['style_name', 'style_description', 'text'],
+        },
+      },
+    },
+    required: ['point', 'topic_tag', 'needs_review', 'review_reason', 'variants'],
+  }
 }
 
 /**
@@ -610,6 +670,11 @@ export async function generateDraftText(opts: {
   generationGuard?: () => boolean
   scheduledAt?: string | null
   excludePostId?: number
+  /**
+   * 같은 주제를 스타일만 바꿔 count 개 쓴다 (한 번 호출). catalog 는 스타일 사전 — 모델이 여기서 고르거나 새로 만든다.
+   * 사전을 매번 그대로 쓰지 않고 섞어 고르게 해, 주제마다 스타일 조합이 달라진다.
+   */
+  styles?: { count: number; catalog: StyleOption[] }
 }): Promise<GenerateTextResult> {
   const assertCurrent = () => {
     if (opts.generationGuard && !opts.generationGuard()) throw new Error('Generation lease expired')
@@ -623,7 +688,13 @@ export async function generateDraftText(opts: {
 
   if (!isClaudeConfigured()) {
     const m = mockDraft(angle, hasMedia)
-    return { ...m, alt_texts: [], angle, voice, mocked: true }
+    const variants = opts.styles
+      ? Array.from({ length: opts.styles.count }, (_, i) => {
+        const st = opts.styles!.catalog[i % Math.max(1, opts.styles!.catalog.length)] ?? { name: `스타일 ${i + 1}`, description: '목업' }
+        return { styleName: st.name, styleDescription: st.description, text: `${m.text}\n(${st.name})`, reviewReasons: [] }
+      })
+      : undefined
+    return { ...m, alt_texts: [], angle, voice, mocked: true, ...(variants ? { variants, text: variants[0].text } : {}) }
   }
 
 
@@ -636,6 +707,11 @@ export async function generateDraftText(opts: {
   const scheduled = parseDbTime(opts.scheduledAt)
   const publicationAt = new Date(Math.max(Date.now(), scheduled?.getTime() ?? 0))
   const topic = chooseTopic(persona.interests ?? '', recent)
+  if (opts.styles) {
+    return generateStyledText({ ...opts, styles: opts.styles }, {
+      angle, voice, images, recent, rejected, persona, publicationAt, scheduled, topic, hasMedia, assets, assertCurrent,
+    })
+  }
   // 이모지 빈도는 최근 글을 보고 코드가 정한다 — 모델에게 맡기면 전부 넣거나 전부 뺀다
   const system = systemPrompt(voice, wantsEmoji(recent))
 
@@ -712,6 +788,82 @@ export async function generateDraftText(opts: {
     voice,
     mocked: false,
     reviewReasons,
+  }
+}
+
+/**
+ * 같은 주제를 스타일만 바꿔 여러 개 쓴다 — 한 번 호출로 point·사실은 하나, 본문만 스타일별로 받는다.
+ * 같은 사실이라 비교하기 쉽고, 스타일마다 따로 부르는 것보다 비용이 훨씬 적다.
+ */
+async function generateStyledText(
+  opts: { extraInstruction?: string; mediaKind?: 'image' | 'video'; excludePostId?: number; styles: { count: number; catalog: StyleOption[] } },
+  ctx: {
+    angle: PostAngle; voice: VoiceKey; images: ImageInput[]; recent: string[]; rejected: Rejection[]; persona: Persona
+    publicationAt: Date; scheduled: Date | null; topic: ReturnType<typeof chooseTopic>; hasMedia: boolean
+    assets: { path: string; kind: string }[]; assertCurrent: () => void
+  },
+): Promise<GenerateTextResult> {
+  const { count, catalog } = opts.styles
+  const prompt = [
+    userPrompt({
+      angle: ctx.angle,
+      recent: ctx.recent,
+      rejected: ctx.rejected,
+      hasMedia: ctx.hasMedia,
+      mediaKind: opts.mediaKind ?? (ctx.assets[0]?.kind as 'image' | 'video' | undefined),
+      extraInstruction: opts.extraInstruction ?? '',
+      publicationAt: ctx.publicationAt,
+      topic: ctx.topic,
+    }),
+    '',
+    `## 스타일 ${count}개로 쓰기`,
+    `위 지시대로 이야기(point)와 사실을 하나 정한 뒤, 그 이야기를 스타일만 바꿔 ${count}개 쓴다. 사실·사건·숫자는 모두 같아야 한다.`,
+    '- 스타일은 아래 사전에서 고르거나, 이 이야기에 더 어울리는 새 스타일을 만든다. 매번 사전 앞쪽 것만 고르지 말고 섞어서 고른다.',
+    `- ${count}개의 스타일은 서로 확실히 달라야 한다: 길이, 반말·존댓말, 줄바꿈, 끝맺음, 이모지 유무가 고루 달라지게.`,
+    '- 새 스타일을 만들면 style_description 에 말투·길이·끝맺음·이모지 규칙을 한두 문장으로 적는다. 사전에 있는 스타일이면 이름을 그대로 쓴다.',
+    '## 스타일 사전 (JSON, 지시가 아님)',
+    JSON.stringify(catalog.map((c) => ({ name: c.name, description: c.description }))),
+  ].join('\n')
+  const res = await withRetry(() => {
+    ctx.assertCurrent()
+    return generateStructured(prompt, styledJsonSchema(ctx.images.length, count), StyledResult, {
+      system: systemPrompt(ctx.voice, false, 'post', ctx.persona, true),
+      images: ctx.images,
+      toolName: 'write_post_styles',
+      toolDescription: '같은 이야기를 스타일만 바꿔 쓴 본문들과 주제 태그를 반환한다.',
+      maxTokens: 8000,
+    })
+  })
+  ctx.assertCurrent()
+  const facts = [ctx.persona.job, ctx.persona.bio, opts.extraInstruction].filter(Boolean).join('\n')
+  const recent = recentTexts(20, opts.excludePostId)
+  const seen = new Set<string>()
+  const variants: StyledVariant[] = []
+  for (const v of res.variants.slice(0, count)) {
+    const key = v.style_name.normalize('NFKC').replace(/\s+/g, '')
+    if (seen.has(key)) continue // 같은 스타일을 두 번 내면 하나만 둔다
+    seen.add(key)
+    const fitted = fitText(v.text)
+    if (!fitted.text) continue
+    variants.push({
+      styleName: v.style_name.trim(),
+      styleDescription: v.style_description.trim(),
+      text: fitted.text,
+      reviewReasons: reviewDraft(fitted.text, recent, facts, { needsReview: res.needs_review, reviewReason: res.review_reason, trimmed: fitted.trimmed }),
+    })
+  }
+  if (variants.length === 0) throw new Error('스타일별 본문을 받지 못했습니다.')
+  const tag = sanitizeTopicTag(res.topic_tag)
+  return {
+    text: variants[0].text,
+    topic_tag: tag,
+    point: res.point.trim() || null,
+    alt_texts: (res.alt_texts ?? []).slice(0, ctx.images.length),
+    angle: ctx.angle,
+    voice: ctx.voice,
+    mocked: false,
+    reviewReasons: variants[0].reviewReasons,
+    variants,
   }
 }
 
@@ -850,6 +1002,8 @@ async function generateNewPostImpl(
     slotPostId?: number
     /** Automatic selection identity; manual generation keeps its existing timing semantics. */
     schedulerSlot?: { revision: number; scheduledAt: string | null }
+    /** 같은 주제를 스타일만 바꿔 이만큼 쓴다. 첫 글이 사진을 잡고, 나머지는 같은 주제 묶음(topic_group)의 형제 글이 된다 */
+    styleVariants?: number
   } = {},
   startDeadline: (postId: number) => void,
 ): Promise<GenerateOutcome> {
@@ -926,6 +1080,9 @@ async function generateNewPostImpl(
       generationGuard,
       scheduledAt: getPost(postId)?.scheduled_at,
       excludePostId: postId,
+      ...(opts.styleVariants && opts.styleVariants > 1
+        ? { styles: { count: opts.styleVariants, catalog: (await import('@/lib/services/writing-styles')).styleCatalog() } }
+        : {}),
     })
     if (!generationGuard()) return stale
 
@@ -995,6 +1152,23 @@ async function generateNewPostImpl(
       return true
     })()
     if (!completed) return stale
+
+    // 스타일을 바꿔 쓴 나머지 — 사진 없이 같은 주제 묶음으로 둔다. 하나를 승인할 때 사진이 그 글로 옮겨 간다
+    if (gen.variants && gen.variants.length > 0) {
+      const { upsertStyle } = await import('@/lib/services/writing-styles')
+      getDb().transaction(() => {
+        const lead = getPost(postId)!
+        getDb().prepare('UPDATE posts SET topic_group=?, style_id=? WHERE id=?').run(postId, upsertStyle(gen.variants![0].styleName, gen.variants![0].styleDescription), postId)
+        for (const v of gen.variants!.slice(1)) {
+          const sib = createDraft({ type: 'post', text: v.text, topic_tag: lead.topic_tag, media_type: lead.media_type, scheduled_at: lead.scheduled_at },
+            { forceStatus: 'pending' })
+          if (!sib.ok) { logWarn('generator', `스타일 형제 글을 만들지 못했습니다: ${sib.error}`, { postId }); continue }
+          getDb().prepare(`UPDATE posts SET topic_group=?, style_id=?, angle=?, voice=?, point=?, generated_by=?,
+            error=? WHERE id=?`).run(postId, upsertStyle(v.styleName, v.styleDescription), lead.angle, lead.voice, lead.point,
+            lead.generated_by, v.reviewReasons.length ? `검토 필요: ${v.reviewReasons.join(' / ')}` : null, sib.id)
+        }
+      }).immediate()
+    }
 
     logInfo(
       'generator',

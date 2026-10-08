@@ -11,7 +11,6 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import {
   ANGLES,
-  generateNewPost,
   generateSelfThreadText,
   regeneratePost,
   suggestTopicTag,
@@ -49,6 +48,7 @@ const generateSchema = z.object({
     error: '첨부 방식 값이 올바르지 않습니다.',
   }),
   extra: z.string().trim().max(500, '추가 지시는 500자 이하로 입력하세요.').nullable(),
+  topics: z.coerce.number().int().min(1, '주제는 1~10개입니다.').max(10, '주제는 1~10개입니다.'),
 })
 
 export type GenerateDefaults = { angle: string; voice: string; media: string }
@@ -87,30 +87,20 @@ export async function generatePostAction(
     voice: emptyToNull(formData.get('voice')),
     media: String(formData.get('media') ?? 'none'),
     extra: emptyToNull(formData.get('extra')),
+    topics: formData.get('topics') ?? '1',
   })
   if (!parsed.success) {
     return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
   }
-  const { angle, voice, media, extra } = parsed.data
+  const { angle, media, extra, topics } = parsed.data
+  void parsed.data.voice // 말투는 주제마다 스타일 5개로 다르게 쓰므로 하나로 정하지 않는다
 
-  const result = await generateNewPost({
-    angle: angle ?? undefined,
-    voice: voice ?? undefined,
-    media: toMediaPlan(media),
-    extraInstruction: extra ?? undefined,
-    // 생성된 글은 사람이 반드시 한 번 본다. 자동 게시 모드여도 수동 생성은 큐에 세운다.
-    forceStatus: 'pending',
-  })
+  // 주제마다 스타일이 다른 글 5개 — 서버가 뒤에서 둘씩 만들고, 다 되면 주제마다 하나를 고른다
+  const { requestCandidates, STYLES_PER_TOPIC } = await import('@/lib/services/post-candidates')
+  const r = requestCandidates({ topics, angle: angle ?? undefined, media: toMediaPlan(media), extra: extra ?? undefined })
   revalidateAll()
-
-  if (!result.ok) return { ok: false, postId: result.postId, message: `생성 실패: ${result.error}` }
-  if (result.reviewReasons?.length) return { ok: true, message: `초안을 만들었지만 확인이 필요해 승인 대기로 남겼습니다. ${result.reviewReasons.join(' / ')} (#${result.postId})` }
-  return {
-    ok: true,
-    message: result.mocked
-      ? `목업 초안을 만들었습니다 (#${result.postId}). Claude 키가 없어 실제 문장은 생성되지 않았습니다.`
-      : `${ANGLES[result.angle].label} 글을 ${VOICES[result.voice].label} 말투로 생성했습니다. (#${result.postId})`,
-  }
+  if (!r.ok) return { ok: false, message: r.error }
+  return { ok: true, message: `주제 ${topics}개를 만들고 있습니다 (주제마다 스타일 ${STYLES_PER_TOPIC}개). 다 되면 주제마다 마음에 드는 스타일을 승인하세요. 그동안 다른 버튼은 그대로 쓸 수 있습니다.` }
 }
 
 /** 이미 있는 초안의 본문을 다시 생성한다. 붙어 있는 미디어는 그대로 둔다. */
@@ -188,4 +178,46 @@ export async function suggestTagAction(
 function emptyToNull(v: FormDataEntryValue | null): string | null {
   const s = typeof v === 'string' ? v.trim() : ''
   return s === '' ? null : s
+}
+
+/**
+ * 이 스타일로 승인(또는 바로 게시) — 사진을 이 글로 옮기고 같은 주제의 나머지 스타일은 지운 뒤 승인한다.
+ * 어떤 스타일을 골랐는지 기록에 남는다.
+ */
+export async function approveVariantAction(postId: number, publish: boolean): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { chooseVariant } = await import('@/lib/services/post-candidates')
+  const chosen = chooseVariant(postId)
+  if (!chosen.ok) { revalidateAll(); return { ok: false, message: chosen.error } }
+  const { approveAction, publishNowAction } = await import('../posts/actions')
+  const r = publish ? await publishNowAction(postId, chosen.revision) : await approveAction(postId, chosen.revision)
+  revalidateAll()
+  const note = chosen.removed ? ` 같은 주제의 다른 스타일 ${chosen.removed}개는 지웠습니다.` : ''
+  return { ...r, message: `${r.message}${r.ok ? note : ''}` }
+}
+
+/** 스타일 하나 삭제 — 사진을 가진 글이면 남은 스타일로 사진을 옮긴다. */
+export async function deleteVariantAction(postId: number, reason: string | undefined): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { deleteVariant } = await import('@/lib/services/post-candidates')
+  const r = deleteVariant(postId, reason ?? null)
+  if (r.ruleId !== undefined && !r.merged && isClaudeConfigured()) {
+    const [{ inBackground }, { mergeSameMeaning }] = await Promise.all([import('@/lib/services/background-work'), import('@/lib/services/deletion-rules')])
+    inBackground(() => mergeSameMeaning(r.ruleId!))
+  }
+  revalidateAll()
+  return { ok: r.ok, message: r.message }
+}
+
+/** 후보 묶음 전체 삭제. 사유를 적으면 '쓰지 말 것' 에 한 번만 넣는다. */
+export async function discardBatchAction(batchId: number, reason: string | undefined): Promise<ActionResult> {
+  if (!Number.isSafeInteger(batchId) || batchId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { discardBatch } = await import('@/lib/services/post-candidates')
+  const r = discardBatch(batchId, reason ?? null)
+  if (r.ruleId !== undefined && !r.merged && isClaudeConfigured()) {
+    const [{ inBackground }, { mergeSameMeaning }] = await Promise.all([import('@/lib/services/background-work'), import('@/lib/services/deletion-rules')])
+    inBackground(() => mergeSameMeaning(r.ruleId!))
+  }
+  revalidateAll()
+  return { ok: r.ok, message: r.message }
 }

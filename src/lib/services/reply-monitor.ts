@@ -39,6 +39,7 @@ import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
 import { replyLevel } from '@/lib/services/reply-level'
 import { commentMediaLabel, hasCommentMedia, isBlankComment } from '@/lib/comment-media'
+import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
 
 export type IncomingReplyRow = {
   id: number
@@ -78,7 +79,7 @@ export type IncomingReplyRow = {
 }
 
 /** 답글을 훑을 기간. 오래된 글의 대화는 이미 식었고 API 호출만 늘어난다. */
-const LOOKBACK_DAYS = 7
+const LOOKBACK_DAYS = REPLY_LOOKBACK_DAYS
 // Threads 는 timestamp 를 '+0000' 으로 준다. SQLite julianday 는 이 형식을 읽지 못해 NULL 이 된다 —
 // 그대로 비교하면 모든 댓글이 '오래된 댓글' 로 빠져 스팸 판정도 초안도 만들어지지 않는다.
 const RECENT_REPLY_SQL = `COALESCE(${sqlTime('timestamp')}, julianday(fetched_at)) >= julianday('now','-${LOOKBACK_DAYS} days')`
@@ -408,19 +409,35 @@ export function fetchNewReplies(): Promise<FetchResult> {
   return inflightPromise
 }
 
-async function collectReplies(): Promise<FetchResult> {
+/**
+ * 글 하나의 댓글만 가져온다 — 게시한 지 7일이 지나 '지금 확인' 이 보지 않는 글도 (댓글 관리의 '이 글 댓글 확인').
+ * 다른 확인이 돌고 있으면 끝난 뒤에 한다. 댓글이 많아 한 번에 다 못 읽으면 다음 '지금 확인' 이 이어 읽는다.
+ */
+export async function fetchRepliesFor(postId: number): Promise<FetchResult> {
+  while (inflightPromise) await inflightPromise.catch(() => undefined)
+  inflightPromise = collectReplies(postId).finally(() => { inflightPromise = undefined })
+  return inflightPromise
+}
+
+/** 글 하나만 고를 때의 조건 — 게시된 내 글이면 기간과 상관없다. */
+const ONE_ROOT_SQL = `p.id=@only AND p.status='published' AND p.type='post' AND p.publication_uncertain=0
+  AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>''`
+
+async function collectReplies(only?: number): Promise<FetchResult> {
   const started = Date.now()
   const result: FetchResult = { postsChecked: 0, added: 0, duplicates: 0, spam: 0, errors: [], pagesFetched: 0, completedRoots: 0, remainingRoots: 0, gone: 0 }
   const db = getDb()
   const credential: ConversationCredential = captureReplyCredential()
   const fingerprint = replyCredentialFingerprint(credential)
   const { eligible, posts } = db.transaction(() => {
+    const where = only === undefined ? ELIGIBLE_ROOT_SQL : ONE_ROOT_SQL
+    const bind = only === undefined ? {} : { only }
     const eligible = (db.prepare(`SELECT COUNT(*) AS count FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id
-      WHERE ${ELIGIBLE_ROOT_SQL}`).get() as { count: number }).count
+      WHERE ${where}`).get(bind) as { count: number }).count
     const posts = db.prepare(`SELECT p.* FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id
-      WHERE ${ELIGIBLE_ROOT_SQL}
-        AND (s.status IS NULL OR s.status<>'blocked' OR s.media_id<>p.threads_media_id OR s.credential_fingerprint<>?)
-      ORDER BY s.last_checked_at IS NOT NULL, s.last_checked_at, p.id LIMIT 30`).all(fingerprint) as PostRow[]
+      WHERE ${where}
+        AND (s.status IS NULL OR s.status<>'blocked' OR s.media_id<>p.threads_media_id OR s.credential_fingerprint<>@fingerprint)
+      ORDER BY s.last_checked_at IS NOT NULL, s.last_checked_at, p.id LIMIT 30`).all({ ...bind, fingerprint }) as PostRow[]
     return { eligible, posts }
   })()
   result.remainingRoots = eligible

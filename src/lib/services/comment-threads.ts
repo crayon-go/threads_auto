@@ -13,6 +13,7 @@ import { isBlankComment } from '@/lib/comment-media'
 import { cancelReplyDrafts, cancellationNote } from '@/lib/services/reply-safety'
 import { levelOf, type ReplyLevel, type ReplyLookup, type ReplyNode } from '@/lib/services/reply-level'
 import { getReply, resetReply, type ReplyView } from '@/lib/services/reply-monitor'
+import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
 import { SQL_NOW } from '@/lib/time'
 
 export type CommentItem = ReplyView & {
@@ -43,6 +44,11 @@ export type CommentGroup = {
   counts: { total: number; replyWaiting: number; drafted: number; caution: number; blank: number; declined: number }
   /** 아직 초안이 없는 생성 대기 댓글 — 필터와 무관하다. '이 글 답글 초안 만들기' 가 이 순서로 만든다 */
   draftTargets: number[]
+  /** 이 글의 댓글을 가져온 상태 — 'never' 면 앱이 한 번도 확인하지 않았다 (댓글이 있어도 모른다) */
+  syncStatus: 'never' | 'pending' | 'complete' | 'blocked'
+  lastCheckedAt: string | null
+  /** '지금 확인' 이 보는 기간(게시 후 7일) 안인가. 아니면 글별 '이 글 댓글 확인' 으로만 가져온다 */
+  inWindow: boolean
 }
 
 
@@ -80,12 +86,22 @@ const matches = (c: CommentItem, filter: CommentFilter) => filter === 'all' || b
  */
 function buildGroups(rootLimit: number): CommentGroup[] {
   const db = getDb()
-  const roots = db.prepare(`SELECT r.root_post_id AS id, p.text, p.permalink, p.published_at, p.threads_media_id
-      FROM incoming_replies r LEFT JOIN posts p ON p.id=r.root_post_id
-     WHERE r.is_reply_owned_by_me=0 AND r.gone_at IS NULL
-     GROUP BY r.root_post_id
-     ORDER BY MAX(COALESCE(r.timestamp, r.fetched_at)) DESC
-     LIMIT ?`).all(rootLimit) as { id: number | null; text: string | null; permalink: string | null; published_at: string | null; threads_media_id: string | null }[]
+  // 댓글이 모인 글 + 댓글이 없거나 아직 확인하지 않은 내 글 — 올린 글은 모두 보여야 확인했는지 알 수 있다
+  const roots = db.prepare(`SELECT u.id, p.text, p.permalink, p.published_at, p.threads_media_id,
+        s.status AS sync_status, s.last_checked_at,
+        COALESCE(julianday(p.published_at) >= julianday('now','-${REPLY_LOOKBACK_DAYS} days'), 0) AS in_window
+      FROM (
+        SELECT r.root_post_id AS id, MAX(COALESCE(r.timestamp, r.fetched_at)) AS activity
+          FROM incoming_replies r WHERE r.is_reply_owned_by_me=0 AND r.gone_at IS NULL GROUP BY r.root_post_id
+        UNION ALL
+        SELECT id, NULL FROM posts WHERE type='post' AND status='published' AND threads_media_id IS NOT NULL AND threads_media_id<>''
+      ) u
+      LEFT JOIN posts p ON p.id=u.id
+      LEFT JOIN reply_sync_state s ON s.post_id=u.id
+     GROUP BY u.id
+     ORDER BY MAX(COALESCE(u.activity, p.published_at)) DESC
+     LIMIT ?`).all(rootLimit) as { id: number | null; text: string | null; permalink: string | null; published_at: string | null; threads_media_id: string | null
+       sync_status: CommentGroup['syncStatus'] | null; last_checked_at: string | null; in_window: number }[]
   if (!roots.length) return []
 
   const ids = roots.map(r => r.id).filter((id): id is number => id !== null)
@@ -171,7 +187,8 @@ function buildGroups(rootLimit: number): CommentGroup[] {
     // 이미 초안 대기열에 있는 것은 빼 다시 요청하지 않게 한다
     const draftTargets = all.filter(c => bucketOf(c) === 'reply' && !c.draft_requested_at)
       .sort((a, b) => (a.timestamp ?? a.fetched_at).localeCompare(b.timestamp ?? b.fetched_at)).map(c => c.id)
-    groups.push({ rootPostId: root.id, rootText: root.text, rootPermalink: root.permalink, rootPublishedAt: root.published_at, comments: top, counts, draftTargets })
+    groups.push({ rootPostId: root.id, rootText: root.text, rootPermalink: root.permalink, rootPublishedAt: root.published_at, comments: top, counts, draftTargets,
+      syncStatus: root.sync_status ?? 'never', lastCheckedAt: root.last_checked_at, inWindow: Boolean(root.in_window) })
   }
   return groups
 }
@@ -182,9 +199,11 @@ export function listCommentGroups(opts: { filter?: CommentFilter; replyId?: numb
   const keep = (c: CommentItem) => opts.replyId !== undefined
     ? c.id === opts.replyId || c.follow_ups.some(f => f.id === opts.replyId)
     : matches(c, filter) || c.follow_ups.some(f => matches(f, filter))
+  // 필터 없이 볼 때는 댓글 0개인 글도 둔다 — 확인했는데 없는 것인지, 아직 확인하지 않은 것인지 보여야 한다
+  const showEmpty = filter === 'all' && opts.replyId === undefined
   return groups
     .map(g => ({ ...g, comments: g.comments.filter(keep) }))
-    .filter(g => g.comments.length > 0)
+    .filter(g => g.comments.length > 0 || (showEmpty && g.counts.total === 0))
 }
 
 export type CommentStats = {

@@ -33,6 +33,28 @@ function revalidateAll() {
  * 잡과 달리 `last_reply_check_at` 을 건드리지 않는다. 사람이 눌러 본 것 때문에 다음
  * 자동 확인이 한 주기 밀리면 오히려 답글 대응이 늦어진다.
  */
+/**
+ * 글 하나의 댓글만 가져온다 — 게시한 지 7일이 지나 '지금 확인' 이 보지 않는 글용. 초안은 만들지 않는다.
+ */
+export async function checkPostAction(postId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  if (!hasToken() && !isMockMode()) return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }
+  const { fetchRepliesFor } = await import('@/lib/services/reply-monitor')
+  let r
+  try {
+    r = await fetchRepliesFor(postId)
+  } catch {
+    revalidateAll()
+    return { ok: false, message: '댓글을 가져오지 못했습니다. 잠시 후 다시 확인하세요. 자동으로 재시도하지 않습니다.' }
+  }
+  revalidateAll()
+  if (r.postsChecked === 0 && r.errors.length === 0) return { ok: false, message: '확인할 수 없는 글입니다. 게시된 내 글인지 확인하세요.' }
+  if (r.errors.length) return { ok: false, message: `댓글을 가져오지 못했습니다: ${r.errors[0]}` }
+  const more = r.completedRoots ? '' : ' 댓글이 많아 아직 다 읽지 못했습니다. 한 번 더 누르면 이어서 읽습니다.'
+  const gone = r.gone ? ` Threads에서 지워진 댓글 ${r.gone}개를 목록에서 뺐습니다.` : ''
+  return { ok: true, message: `글 #${postId} 확인: 새 댓글 ${r.added}개.${gone}${more}` }
+}
+
 export async function checkNow(): Promise<ActionResult> {
   if (!hasToken() && !isMockMode()) {
     return { ok: false, message: '토큰이 없습니다. 설정에서 먼저 등록하세요.' }

@@ -411,3 +411,24 @@ it('shows the next post the consolidated 쓰지 말 것 list, not every deleted 
   // 예전 거절 글의 사유는 마이그레이션이 목록으로 옮긴다 — 글을 직접 읽지 않는다
   expect(prompt).not.toContain('too formal')
 })
+
+it('writes one topic in five styles with a single call, as a group of posts that share one story', async () => {
+  const variants = ['담백한 한두 줄', '친구한테 수다', '새 스타일: 일기장', '장면 묘사', '질문으로 끝맺기'].map((name, i) => ({
+    style_name: name, style_description: `desc ${i}`, text: `같은 이야기, 스타일 ${i + 1}`,
+  }))
+  fake.ai.mockResolvedValueOnce({ point: 'One story', topic_tag: 'test', alt_texts: [], needs_review: false, review_reason: '', variants } as never)
+  const result = await generateNewPost({ media: 'none', styleVariants: 5, forceStatus: 'pending' })
+  if (!result.ok) throw new Error(result.error)
+  expect(fake.ai).toHaveBeenCalledTimes(1)
+  const prompt = fake.ai.mock.calls[0]?.[0] as string
+  expect(prompt).toContain('## 스타일 5개로 쓰기')
+  expect(prompt).toContain('## 스타일 사전')
+  const rows = db.prepare(`SELECT p.id, p.text, p.status, p.point, s.name, s.source FROM posts p JOIN writing_styles s ON s.id=p.style_id
+    WHERE p.topic_group=? ORDER BY p.id`).all(result.postId) as { id: number; text: string; status: string; point: string; name: string; source: string }[]
+  expect(rows.map((r) => r.text)).toEqual(variants.map((v) => v.text))
+  expect(rows.every((r) => r.status === 'pending' && r.point === 'One story')).toBe(true)
+  expect(rows[0].id).toBe(result.postId)
+  // 사전에 없던 스타일은 AI 가 만든 것으로 더해진다
+  expect(rows.find((r) => r.name === '새 스타일: 일기장')?.source).toBe('ai')
+  expect(rows.find((r) => r.name === '담백한 한두 줄')?.source).toBe('seed')
+})

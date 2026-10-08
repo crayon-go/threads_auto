@@ -36,6 +36,7 @@ import { VOICES, type VoiceKey } from '@/lib/services/voice'
 import { hasToken } from '@/lib/settings'
 import { TZ, formatSeoul, parseDbTime, timeAgo, toIso } from '@/lib/time'
 import { CompareChart, TrendChart, type ChartRow } from './charts'
+import { stylePreferences, stylePreferencesBySituation } from '@/lib/services/writing-styles'
 import { CollectButton } from './collect-button'
 
 export const dynamic = 'force-dynamic'
@@ -86,6 +87,9 @@ function voiceLabel(voice: string | null): string {
 }
 
 export default function AnalyticsPage() {
+  // 주제마다 스타일 5개 중 무엇을 골랐는지 — 사람의 취향 기록 (성과 지표와 별개)
+  const styles = stylePreferences()
+  const styleBySituation = stylePreferencesBySituation()
   const snapshots = listSnapshots()
   const latest = latestSnapshot()
   const canCallApi = hasToken() || isMockMode()
@@ -303,6 +307,59 @@ export default function AnalyticsPage() {
                 ))}
               </tbody>
             </Table>
+          )}
+        </Card>
+
+        {/* ── 스타일 선호 ── */}
+        <Card as="section">
+          <CardTitle icon={Sparkles} action={<Badge tone="neutral">내가 고른 스타일</Badge>}>
+            스타일 선호
+          </CardTitle>
+          {styles.length === 0 ? (
+            <EmptyState
+              icon={Sparkles}
+              title="아직 고른 스타일이 없습니다"
+              description="메시지 승인 큐에서 주제마다 스타일 하나를 승인하면 여기에 쌓입니다. 어떤 상황에서 어떤 스타일을 고르는지 보입니다."
+            />
+          ) : (
+            <>
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>스타일</Th>
+                    <Th align="right">승인</Th>
+                    <Th align="right">다른 스타일에 밀림</Th>
+                    <Th align="right">삭제</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {styles.map((st) => (
+                    <tr key={st.styleId}>
+                      <Td>
+                        <span className="font-semibold">{st.name}</span>
+                        {st.source === 'ai' ? <span className="ml-1.5 text-xs text-muted-foreground">(AI가 만든 스타일)</span> : null}
+                        <span className="block text-xs text-muted-foreground">{st.description}</span>
+                      </Td>
+                      <Td align="right" className={NUM_CELL}>{st.chosen}</Td>
+                      <Td align="right" className={NUM_CELL}>{st.notChosen}</Td>
+                      <Td align="right" className={NUM_CELL}>{st.deleted}</Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+              {styleBySituation.length ? (
+                <div className="mt-3">
+                  <p className="mb-1 text-xs font-semibold text-muted-foreground">상황별로 고른 스타일</p>
+                  <ul className="flex flex-col gap-0.5 text-xs">
+                    {styleBySituation.map((r, i) => (
+                      <li key={i}>
+                        <span className="text-muted-foreground">{angleLabel(r.angle)} · {r.withMedia ? '사진 있음' : '글만'}</span> → {r.name} {r.chosen}번
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </>
           )}
         </Card>
 

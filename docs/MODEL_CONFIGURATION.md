@@ -26,6 +26,13 @@ Both now use application inference profile ARNs in `ap-northeast-2`, instead of 
   - Haiku fast tier, forced tool with thinking disabled: valid result in about 1.0 second (728 in / 33 out).
   - Three successful provider requests in total, zero retries. No Threads/R2/Azure request or post/reply change was made.
 
+### Haiku 5.5 Update on 2026-10-08
+
+- `ANTHROPIC_DEFAULT_HAIKU_MODEL` moved to a new application profile. A read-only Bedrock `GetInferenceProfile` call showed it maps to `anthropic.claude-haiku-5-5` (status ACTIVE). The previous `CLAUDE_FAST_MODEL` profile returned "Inference profile not found", so the fast tier would have failed from its next call; it was updated in `.env.local` (still ignored, 0600). Its last successful call was on 2026-10-05.
+- Haiku 5.5 still accepts the fast-tier request shape — `thinking: {type: 'disabled'}` with a forced `tool_choice` — unlike Opus 5.5. No client change was needed.
+- One live check with a synthetic spam-judgement prompt in that exact shape: valid tool result (525 in / 35 out tokens, zero thinking tokens). No Threads/R2/Azure request or post/reply change was made.
+- The fast tier is used for spam/caution judgement of comments and for merging deletion reasons that mean the same thing.
+
 ## Azure Image Deployment
 
 - Deployment: `gpt-image-2.5-sunburst`.

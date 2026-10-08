@@ -23,7 +23,7 @@
  * 확인된 것: 비전(base64 이미지), adaptive thinking, 강제 tool_use, 스트리밍, Haiku/Sonnet ID.
  *
  * **Opus 5.5 (기본 모델) 는 `thinking: {type:'disabled'}` 와 강제 `tool_choice`(`tool`/`any`) 를
- * 둘 다 400 으로 거부한다.** 그래서 두 가지는 전용 fast 모델(Haiku 4.5)에만 보낸다. 기본 모델의
+ * 둘 다 400 으로 거부한다.** 그래서 두 가지는 전용 fast 모델(Haiku 5.5 — 둘 다 받는 것을 2026-10-08 확인)에만 보낸다. 기본 모델의
  * 구조화 출력은 `tool_choice: auto` + 툴 호출 지시로 받고, 툴을 안 부르면 invalid_output 이다.
  *
  * ⚠️ **`@anthropic-ai/sdk` 는 `@anthropic-ai/bedrock-sdk` 와 같은 사본을 써야 한다.**

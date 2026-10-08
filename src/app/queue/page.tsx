@@ -12,6 +12,11 @@ import { isClaudeConfigured } from '@/lib/clients/claude'
 import { inQueue, queueHref, queueKindOf } from '@/lib/status'
 import { QueueCard } from './queue-card'
 import { GeneratePanel } from './generate-panel'
+import { CandidateBatch } from './candidate-batch'
+import { candidateBatches } from '@/lib/services/post-candidates'
+import { listStyles } from '@/lib/services/writing-styles'
+import { MediaStrip } from '@/components/media-strip'
+import type { PostRow } from '@/lib/services/queue'
 
 export const dynamic = 'force-dynamic'
 
@@ -28,6 +33,10 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   const settings = getSettings()
   const canPublish = hasToken() || isMockMode()
   const etas = publishEtas()
+  // 후보 묶음은 따로 모아 보여 준다. 아직 하나도 안 만들어진 묶음도 진행을 보여야 한다
+  const batches = query.post === undefined ? candidateBatches() : []
+  const styles = new Map(listStyles().map((st) => [st.id, st]))
+  const loose = posts.filter((p) => p.candidate_batch === null || !batches.some((b) => b.id === p.candidate_batch))
 
   // 첨부 선택지에 실제 재고를 보여 준다 — 없는 사진을 고르고 나서야 알게 되는 걸 막는다.
   // 검사를 통과한 것만 센다 (검사 대기·격리된 사진은 배정되지 않는다)
@@ -70,7 +79,47 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
           }}
         />
 
-        {posts.length === 0 ? (
+        {batches.map((b) => {
+          const items = posts.filter((p) => p.candidate_batch === b.id)
+          // 주제마다 묶는다 — 같은 주제(topic_group)의 스타일 글들. 묶음 번호가 없으면 혼자인 주제다
+          const topics = new Map<number, PostRow[]>()
+          for (const p of items) {
+            const key = p.topic_group ?? p.id
+            topics.set(key, [...(topics.get(key) ?? []), p])
+          }
+          return (
+            <CandidateBatch key={b.id} batch={b} shown={topics.size}>
+              <ol className="flex flex-col gap-3">
+                {[...topics.entries()].map(([key, group], ti) => {
+                  const shared = group.map((p) => media.get(p.id) ?? []).find((m) => m.length > 0) ?? []
+                  return (
+                    <li key={key} className="rounded-[var(--radius-lg)] border border-border bg-card/50 p-2">
+                      <div className="mb-2 flex flex-wrap items-start gap-2 px-1">
+                        <span className="text-[15px] font-semibold">주제 {ti + 1}</span>
+                        <span className="text-xs text-muted-foreground">스타일 {group.length}개 — 하나를 승인하면 나머지는 지워집니다</span>
+                        {group[0].point ? <p className="basis-full text-[13px] text-muted-foreground">한 줄 요약 · {group[0].point}</p> : null}
+                      </div>
+                      {shared.length ? <div className="mb-2 px-1"><MediaStrip items={shared} /></div> : null}
+                      <ul className="flex flex-col gap-2">
+                        {group.map((p) => (
+                          <li key={p.id} id={`post-${p.id}`}>
+                            <QueueCard post={p} media={[]} canPublish={canPublish}
+                              scheduledLabel={p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'}
+                              publishEta={etas.get(p.id) ?? null}
+                              variant={{ styleName: p.style_id ? styles.get(p.style_id)?.name ?? null : null,
+                                styleDescription: p.style_id ? styles.get(p.style_id)?.description ?? null : null, ready: b.finished }} />
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  )
+                })}
+              </ol>
+            </CandidateBatch>
+          )
+        })}
+
+        {loose.length === 0 && batches.length > 0 ? null : loose.length === 0 ? (
           <Card>
             <EmptyState
               icon={Inbox}
@@ -80,7 +129,7 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
           </Card>
         ) : (
           <ul className="flex flex-col gap-2">
-            {posts.map((p) => (
+            {loose.map((p) => (
               <li key={p.id} id={`post-${p.id}`}>
                 <QueueCard
                   post={p}

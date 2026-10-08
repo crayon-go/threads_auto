@@ -273,6 +273,8 @@ export type BackgroundStatus = {
   drafting: number[]
   /** 마지막 '모두 만들기' 묶음 — 아직 남은 게 있을 때만 */
   batch: BatchProgress | null
+  /** 만드는 중인 글 후보 묶음 수 (메시지 승인 큐의 여러 개 생성) */
+  candidateBatches: number
 }
 
 export function backgroundStatus(): BackgroundStatus {
@@ -293,11 +295,13 @@ export function backgroundStatus(): BackgroundStatus {
     draftOrder: ids('SELECT id FROM incoming_replies WHERE draft_requested_at IS NOT NULL AND draft_started_at IS NULL ORDER BY draft_requested_at, id'),
     drafting: ids('SELECT id FROM incoming_replies WHERE draft_started_at IS NOT NULL'),
     batch,
+    candidateBatches: (db.prepare(`SELECT COUNT(*) AS n FROM candidate_batches WHERE finished_at IS NULL
+      AND julianday(created_at) >= julianday('now','-30 minutes')`).get() as { n: number }).n,
   }
 }
 
 export const backgroundActive = (s: BackgroundStatus) =>
-  s.publishOrder.length + s.draftOrder.length + s.drafting.length > 0
+  s.publishOrder.length + s.draftOrder.length + s.drafting.length + s.candidateBatches > 0
 
 /** 서버가 꺼졌다 켜져 멈춘 요청을 이어서 처리한다. 화면을 그릴 때 부른다. */
 export function resumeBackgroundWork(): void {

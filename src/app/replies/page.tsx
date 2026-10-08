@@ -11,6 +11,7 @@ import { STATUS_META } from '@/lib/status'
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { BulkDraftButton } from './bulk-draft'
 import { CheckButton } from './check-button'
+import { CheckPostButton } from './check-post-button'
 import { ReplyCard } from './reply-card'
 import { ThreadFlag } from './thread-flag'
 import { ThreadBulkToggle, ThreadGroup } from './thread-group'
@@ -43,7 +44,16 @@ const BUCKET_TONE: Partial<Record<CommentBucket, string>> = {
 const hiddenOf = (r: CommentItem) =>
   r.hidden_at !== null || Boolean(r.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(r.hide_status))
 /** 접힌 글 머리에 남은 일을 보여 준다. 0 인 항목은 빼고, 주의·본문 없음은 접혀 있어도 눈에 띄게 칠한다. */
-function GroupSummary({ c }: { c: CommentGroup['counts'] }) {
+function GroupSummary({ c, g }: { c: CommentGroup['counts']; g: CommentGroup }) {
+  if (c.total === 0) {
+    return (
+      <span className="text-muted-foreground">
+        {g.syncStatus === 'never'
+          ? (g.inWindow ? "아직 댓글을 확인하지 않았습니다 — '지금 확인'을 누르세요" : '아직 댓글을 확인하지 않았습니다')
+          : `댓글 0개${g.lastCheckedAt ? ` · ${timeAgo(g.lastCheckedAt)} 확인` : ''}`}
+      </span>
+    )
+  }
   const text = [
     `댓글 ${c.total}개`,
     c.replyWaiting ? `생성 대기 ${c.replyWaiting}` : '',
@@ -208,8 +218,11 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                   <ChevronRight size={16} className="text-[var(--thread-mine)] transition-transform duration-[180ms] group-open/thread:rotate-90" aria-hidden />
                   <span className="font-semibold text-[var(--thread-mine)]">내 글{g.rootPostId ? ` #${g.rootPostId}` : ''}</span>
                   {g.rootPublishedAt ? <span className="text-muted-foreground">{formatSeoul(g.rootPublishedAt)} 게시</span> : null}
-                  <GroupSummary c={g.counts} />
+                  <GroupSummary c={g.counts} g={g} />
                   <span className="ml-auto flex flex-wrap items-center gap-2">
+                    {g.rootPostId && !g.inWindow ? (
+                      <CheckPostButton postId={g.rootPostId} canCallApi={canCallApi} never={g.syncStatus === 'never'} />
+                    ) : null}
                     {g.rootPostId && g.draftTargets.length ? (
                       <BulkDraftButton scope={g.rootPostId} ids={g.draftTargets} claudeReady={claudeReady} label="이 글 답글 초안" queued={queuedDrafts} batch={work.batch} />
                     ) : null}
@@ -223,6 +236,13 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                 <p className="line-clamp-3 whitespace-pre-wrap break-words text-[15px]">{g.rootText ?? '(원글 기록이 없습니다)'}</p>
               </>}
             >
+              {g.comments.length === 0 ? (
+                <p className="mt-2 text-xs text-muted-foreground md:ml-4">
+                  {g.syncStatus === 'never'
+                    ? (g.inWindow ? "아직 이 글의 댓글을 가져오지 않았습니다. 위의 '지금 확인'을 누르세요." : "게시한 지 7일이 지나 '지금 확인'이 보지 않는 글입니다. '이 글 댓글 확인'을 누르면 이 글의 댓글만 가져옵니다.")
+                    : '확인한 댓글이 없습니다.'}
+                </p>
+              ) : null}
               <ul className="mt-2 flex flex-col gap-2 md:ml-4">
                 {g.comments.map((r) => (
                   <li key={r.id} id={`reply-${r.id}`}>
