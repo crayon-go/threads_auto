@@ -56,9 +56,6 @@ next-env.d.ts
 /media/inbox_person/*
 /media/uploads/*
 /media/ready/*
-/media/blocked/*
-/media/trash/*
-/media/used/*
 /media/generated/*
 # 이미지 생성(/studio) 결과와 업로드 원본. 사용자 사진이라 커밋하지 않는다.
 /media/studio/*

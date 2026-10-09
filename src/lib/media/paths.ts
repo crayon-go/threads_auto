@@ -25,14 +25,6 @@ export const INBOX_DIR = path.join(ROOT, 'media', 'inbox')
 export const INBOX_PERSON_DIR = path.join(ROOT, 'media', 'inbox_person')
 /** Browser copies stay outside the inbox scanner, including while validation is in flight. */
 export const UPLOAD_DIR = path.join(ROOT, 'media', 'uploads')
-/** 예전 삭제 흐름의 보존 경로. 현재 미디어 보관은 DB 상태만 변경한다. */
-export const TRASH_DIR = path.join(ROOT, 'media', 'trash')
-/** 예전 검사 통과 파일이 남을 수 있는 경로. 현재 검사는 파일을 옮기지 않는다. */
-export const READY_DIR = path.join(ROOT, 'media', 'ready')
-/** 예전 격리 파일 보존 경로. 현재 차단 여부는 DB에 기록한다. */
-export const BLOCKED_DIR = path.join(ROOT, 'media', 'blocked')
-/** 예전 사용 완료 파일 보존 경로. 현재 사용 완료 처리도 경로를 유지한다. */
-export const USED_DIR = path.join(ROOT, 'media', 'used')
 export const GENERATED_DIR = path.join(ROOT, 'media', 'generated')
 /**
  * 이미지 생성 화면(/studio)의 결과 보관소.
@@ -50,10 +42,6 @@ export async function ensureMediaDirs(): Promise<void> {
       INBOX_DIR,
       INBOX_PERSON_DIR,
       UPLOAD_DIR,
-      TRASH_DIR,
-      READY_DIR,
-      BLOCKED_DIR,
-      USED_DIR,
       GENERATED_DIR,
       STUDIO_DIR,
       STUDIO_SRC_DIR,
