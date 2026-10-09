@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS style_choices (
   at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
+-- 지운 주제 — 사람이 지운 AI 글의 한 줄 요약. 다음 생성에 "이 소재는 또 쓰지 않는다" 로 들어간다
+CREATE TABLE IF NOT EXISTS discarded_topics (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  point      TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
 -- 글 후보 묶음 — 메시지 승인 큐에서 한 번에 여러 개 만들고 하나를 고른다 (posts.candidate_batch 가 가리킨다)
 CREATE TABLE IF NOT EXISTS candidate_batches (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

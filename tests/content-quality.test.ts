@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { chooseTopic, claimsPetOwnership, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
+import { chooseTopic, claimsPetOwnership, distinctTopics, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
 
 it('prefers a less used interest without inventing an unrelated topic', () => {
   expect(chooseTopic('- 카페:\n카페 설명\n- 러닝:\n러닝 설명', ['카페 창가 자리 이야기'], () => 0)).toBe('러닝')
@@ -18,8 +18,10 @@ it('flags repeated openings even when the rest is different', () => {
 })
 
 it('does not accept an unsupported number just because it is a suffix of a known number', () => {
-  expect(reviewDraft('3km를 걸었어.', [], '오늘 13km 걸음', { needsReview: false })).toContain('제공된 소재에서 확인되지 않은 수치가 있습니다.')
-  expect(reviewDraft('13km를 걸었어.', [], '오늘 13 km 걸음', { needsReview: false })).toEqual([])
+  expect(reviewDraft('3kg 빠졌어.', [], '13kg 빠짐', { needsReview: false })).toContain('제공된 소재에서 확인되지 않은 몸 수치(체중·체지방·칼로리)가 있습니다.')
+  expect(reviewDraft('13kg 빠졌어.', [], '13 kg 빠짐', { needsReview: false })).toEqual([])
+  // 일상 숫자는 지어내도 된다
+  expect(reviewDraft('오늘은 5km 뛰고 30분 걸었어.', [], '', { needsReview: false })).toEqual([])
 })
 
 it('requires a completed review and preserves trimming or advertising warnings', () => {
@@ -49,4 +51,20 @@ it('flags drafts that go out of their way to say the animal is someone else\'s',
   for (const text of ['지나가던 강아지가 너무 귀여웠어', '카페 고양이가 의자를 차지했다', '제 강아지는 아니고 카페 강아지예요', '남의 말 신경 안 쓰기']) {
     expect(stressesNotMine(text), text).toBe(false)
   }
+})
+
+it('gives each topic in a batch a different interest, least used first, and frees the rest when interests run out', () => {
+  const interests = '- 아침 루틴:\n설명\n- 러닝:\n설명\n- 카페:\n설명'
+  const recent = ['아침 루틴 완료', '러닝 하고 왔음', '아침 루틴 또']
+  let n = 0
+  const topics = distinctTopics(interests, recent, 5, () => (n++ % 10) / 10)
+  expect(topics.slice(0, 3)).toEqual(['카페', '러닝', '아침 루틴'])
+  expect(topics.slice(3)).toEqual([null, null])
+})
+
+it('notices when recent posts keep going back to the flight attendant days', () => {
+  expect(dwellsOnPast(['승무원 시절 사진', '오늘 러닝', '퇴사하고 처음'])).toBe(true)
+  expect(dwellsOnPast(['승무원 시절 사진', '오늘 러닝', '크루아상 맛집'])).toBe(false)
+  // 오래전 글은 세지 않는다
+  expect(dwellsOnPast([...Array(8).fill('러닝'), '승무원', '퇴사'])).toBe(false)
 })

@@ -432,3 +432,20 @@ it('writes one topic in five styles with a single call, as a group of posts that
   expect(rows.find((r) => r.name === '새 스타일: 일기장')?.source).toBe('ai')
   expect(rows.find((r) => r.name === '담백한 한두 줄')?.source).toBe('seed')
 })
+
+it('lets everyday stories be made up, keeps them vague, and steers away from discarded and over-used topics', async () => {
+  for (const t of ['예전 승무원 시절 유니폼 사진', '퇴사하고 처음 맞은 월요일']) {
+    const id = draft(t)
+    db.prepare("UPDATE posts SET generated_by='ai' WHERE id=?").run(id)
+  }
+  db.prepare("INSERT INTO discarded_topics(point) VALUES ('점프싯 이야기'), ('기내 화장실 옛날 사진')").run()
+  const result = await generateNewPost({ media: 'none', topic: '주말 산책' })
+  if (!result.ok) throw new Error(result.error)
+  const [prompt, , , options] = fake.ai.mock.calls[0] as [string, unknown, unknown, { system: string }]
+  expect(options.system).toContain('일상 이야기는 지어내도 된다')
+  expect(options.system).toContain('이사·연애·가족 같은 큰 일은 두루뭉술하게만')
+  expect(options.system).toContain('이름이나 정확한 위치를 쓰지 않는다')
+  expect(prompt).toContain('## 이번 소재: 주말 산책')
+  expect(prompt).toContain('## 이번 글에서 쓰지 않는 소재')
+  expect(prompt).toContain('## 최근에 사람이 지운 소재 (같은 이야기를 다시 쓰지 않는다)\n1. 기내 화장실 옛날 사진\n2. 점프싯 이야기')
+})

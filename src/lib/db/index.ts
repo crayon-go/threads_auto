@@ -332,6 +332,12 @@ const migrations: Migration[] = [
       ('숫자 한 줄 기록', '시간·횟수 같은 확인된 숫자 하나를 중심으로 짧게 기록. 이모지 없음.'),
       ('긴 생각 정리', '문단 2~3개로 생각을 조금 길게 풀어 쓴다 (300자 안). 이모지 없음.')`)
   },
+  // 34) 지운 주제 — 지운 글은 DB 에서 사라져 다음 생성이 같은 소재를 또 꺼냈다. 한 줄 요약만 남겨 반복을 막는다.
+  (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS discarded_topics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, point TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))`)
+  },
 ]
 
 function applySchema(db: Database.Database) {

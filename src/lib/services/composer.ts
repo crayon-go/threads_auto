@@ -9,6 +9,7 @@ import { getPost, type PostRow } from '@/lib/services/queue'
 import { getSettings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType, type PostType } from '@/lib/status'
 import { SQL_NOW, nowIso, sqlTime } from '@/lib/time'
+import { noteDiscardedTopic } from '@/lib/services/discarded-topics'
 import { mergeDeletionRule } from '@/lib/deletion-rule-merge'
 import { mutationBlocked } from '@/lib/services/post-safety'
 import { reacquirePostAssets, releasePostAssets } from '@/lib/services/media-bindings'
@@ -286,6 +287,7 @@ export function discardPost(id: number, reason: string | null, expectedRevision:
     const note = reason?.trim().slice(0, 300) || null
     const deleted = deleteDraft(id, expectedRevision)
     if (!deleted.ok) return deleted
+    noteDiscardedTopic(post)
     if (!note) return { ok: true, noted: false, ruleId: null, merged: false }
     const rule = mergeDeletionRule(getDb(), note, post.text)
     return { ok: true, noted: true, ruleId: rule.id, merged: rule.merged }

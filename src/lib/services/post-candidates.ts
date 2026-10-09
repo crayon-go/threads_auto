@@ -18,8 +18,11 @@ import { mergeDeletionRule } from '@/lib/deletion-rule-merge'
 import { listUsableAssets } from '@/lib/services/media-manager'
 import { getPost, getPostMedia } from '@/lib/services/queue'
 import { recordStyleChoice } from '@/lib/services/writing-styles'
+import { noteDiscardedTopic } from '@/lib/services/discarded-topics'
 import { inBackground } from '@/lib/services/background-work'
 import { SQL_NOW } from '@/lib/time'
+import { distinctTopics } from '@/lib/services/content-quality'
+import { getPersona } from '@/lib/services/persona'
 
 export const MAX_TOPICS = 10
 export const STYLES_PER_TOPIC = 5
@@ -28,6 +31,10 @@ const WORKERS = 2
 const STALE_MINUTES = 30
 
 const running = new Set<number>()
+
+/** 관심사를 덜 쓴 순서로 나눌 때 보는 최근 글 (생성기가 반복 대조에 쓰는 것과 같은 범위) */
+const recentPostTexts = () => (getDb().prepare(`SELECT text FROM posts WHERE type='post' AND text <> '' AND status <> 'rejected'
+  AND generated_by IS NOT 'mock' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 20`).all() as { text: string }[]).map((r) => r.text)
 
 export type CandidateRequest = { topics: number; angle?: PostAngle; media: MediaPlan; extra?: string }
 
@@ -60,12 +67,15 @@ export function requestCandidates(req: CandidateRequest): { ok: true; batchId: n
 async function runBatch(batchId: number, req: CandidateRequest): Promise<void> {
   const db = getDb()
   const angles = topicAngles(req.topics, req.angle)
+  // 주제끼리 동시에 만들어져 서로를 모른다 — 관심사를 미리 나눠 줘야 같은 이야기를 함께 고르지 않는다
+  const interests = distinctTopics(getPersona().interests ?? '', recentPostTexts(), req.topics)
   let next = 0
   const worker = async () => {
     while (next < angles.length) {
-      const angle = angles[next++]
+      const i = next++
+      const angle = angles[i]
       try {
-        const r = await generateNewPost({ ...(angle ? { angle } : {}), media: req.media, extraInstruction: req.extra, forceStatus: 'pending', styleVariants: STYLES_PER_TOPIC })
+        const r = await generateNewPost({ ...(angle ? { angle } : {}), media: req.media, extraInstruction: req.extra, forceStatus: 'pending', styleVariants: STYLES_PER_TOPIC, topic: interests[i] })
         if (r.postId) {
           // 첫 글과 형제 글 모두 이 묶음에 넣는다 (형제가 없으면 첫 글만)
           db.prepare('UPDATE posts SET candidate_batch=? WHERE id=? OR topic_group=?').run(batchId, r.postId, r.postId)
@@ -164,6 +174,8 @@ export function deleteVariant(postId: number, reason: string | null): { ok: bool
     const rest = topicMembers(postId).filter((id) => id !== postId && editable(id))
     if (getPostMedia(postId).length && rest.length) moveMedia(postId, rest[0])
     recordStyleChoice(postId, 'deleted')
+    // 주제의 마지막 글까지 지웠으면 그 소재는 마음에 안 든 것이다
+    if (!rest.length) noteDiscardedTopic(post)
     const current = getPost(postId)!
     const deleted = deleteDraft(postId, current.content_revision)
     if (!deleted.ok) return { ok: false, message: deleted.error }
@@ -189,7 +201,10 @@ export function discardTopic(topicGroup: number, reason: string | null): { ok: b
     let deleted = 0
     for (const { id } of rows) {
       const p = editable(id)
-      if (p && deleteDraft(id, p.content_revision).ok) deleted++
+      if (p && deleteDraft(id, p.content_revision).ok) {
+        if (deleted === 0) noteDiscardedTopic(p)
+        deleted++
+      }
     }
     const kept = rows.length - deleted
     const note = reason?.trim().slice(0, 300) || null
@@ -206,9 +221,15 @@ export function discardBatch(batchId: number, reason: string | null): { ok: bool
     const first = db.prepare("SELECT text FROM posts WHERE candidate_batch=? AND text<>'' ORDER BY id LIMIT 1").get(batchId) as { text: string } | undefined
     const ids = (db.prepare('SELECT id FROM posts WHERE candidate_batch=?').all(batchId) as { id: number }[]).map((r) => r.id)
     let deleted = 0
+    const noted = new Set<number>()
     for (const id of ids) {
       const p = editable(id)
-      if (p && deleteDraft(id, p.content_revision).ok) deleted++
+      if (p && deleteDraft(id, p.content_revision).ok) {
+        deleted++
+        // 주제마다 한 번만 남긴다 (스타일 5개가 같은 소재다)
+        const topic = p.topic_group ?? p.id
+        if (!noted.has(topic)) { noted.add(topic); noteDiscardedTopic(p) }
+      }
     }
     const kept = ids.length - deleted
     const note = reason?.trim().slice(0, 300) || null

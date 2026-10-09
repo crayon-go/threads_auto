@@ -72,12 +72,12 @@ it.each(['needs_review', 'review_reason'])('flags omitted %s rather than implyin
 
 it('stores unsupported-number and explicit review warnings with the pending draft', async () => {
   setSetting('auto_publish', true)
-  fake.result = { text: '오늘은 9km를 달렸어.', needs_review: true, review_reason: '추가 경험 확인 필요' }
+  fake.result = { text: '이번 주에 2kg 빠졌어.', needs_review: true, review_reason: '추가 경험 확인 필요' }
   const result = await generateSelfThreadAction(parent())
   expect(result).toMatchObject({ ok: true, postId: expect.any(Number) })
   expect(result.message).toContain('확인')
   expect(result).not.toHaveProperty('context')
-  expect(getPost(result.postId!)).toMatchObject({ status: 'pending', generated_by: 'ai', error: expect.stringContaining('확인되지 않은 수치') })
+  expect(getPost(result.postId!)).toMatchObject({ status: 'pending', generated_by: 'ai', error: expect.stringContaining('확인되지 않은 몸 수치') })
   expect(getPost(result.postId!)?.error).toContain('추가 경험 확인 필요')
 })
 

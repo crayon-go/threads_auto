@@ -153,3 +153,35 @@ it('deletes one whole topic at once, releasing its photo and leaving other topic
   expect(stylePreferences()).toEqual([])
   expect(discardTopic(first, null)).toMatchObject({ ok: false })
 })
+
+const discarded = () => (db.prepare('SELECT point FROM discarded_topics ORDER BY id').all() as { point: string }[]).map((r) => r.point)
+
+it('gives every topic in a batch its own interest so topics made side by side do not pick the same one', async () => {
+  db.prepare('DELETE FROM personas').run()
+  db.prepare("INSERT INTO personas(name, interests) VALUES ('Synthetic', '- 아침 루틴:\nx\n- 러닝:\nx\n- 카페:\nx')").run()
+  const r = requestCandidates({ topics: 4, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  const topics = mocks.generate.mock.calls.map((c) => c[0].topic)
+  expect(topics.filter(Boolean).sort()).toEqual(['러닝', '아침 루틴', '카페'])
+  // 관심사보다 주제가 많으면 남는 것은 자유 소재다
+  expect(topics.filter((t) => t === null)).toHaveLength(1)
+})
+
+it('remembers what a deleted topic was about, once per topic, so the next batch does not write it again', async () => {
+  const r = requestCandidates({ topics: 3, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  db.prepare("UPDATE posts SET generated_by='ai'").run()
+  const [first, second] = leads(r.batchId)
+  discardTopic(first, null)
+  expect(discarded()).toEqual(['Point 1'])
+  // 스타일 하나를 지우는 것은 소재 탓이 아니다 — 마지막 하나까지 지웠을 때만 남긴다
+  const members = group(second)
+  for (const id of members.slice(0, 4)) deleteVariant(id, null)
+  expect(discarded()).toEqual(['Point 1'])
+  deleteVariant(members[4], null)
+  expect(discarded()).toEqual(['Point 1', 'Point 2'])
+  discardBatch(r.batchId, null)
+  expect(discarded()).toEqual(['Point 1', 'Point 2', 'Point 3'])
+})
