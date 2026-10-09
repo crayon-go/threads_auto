@@ -12,6 +12,7 @@ import { assetMutationBlocked } from '@/lib/services/media-bindings'
 import type { MediaAssetRow } from '@/lib/services/media-manager'
 import { getSettings } from '@/lib/settings'
 import { nowIso } from '@/lib/time'
+import { ORIGINAL_COPY_GUIDE } from '@/lib/original-copy'
 
 export const MAX_VARIATION_ATTEMPTS = 2
 const LEASE_MS = 30 * 60_000
@@ -309,5 +310,83 @@ export async function ensureVariation(
     // Synchronous invalidation lets a queued successor claim while the old IO is still hung.
     db.prepare('UPDATE media_assets SET variation_token=NULL, variation_started_at=NULL WHERE id=? AND variation_token=?')
       .run(snapshot.id, token)
+  }
+}
+
+export { ORIGINAL_COPY_GUIDE }
+
+/**
+ * 인물 없음 사진을 AI 변형 없이 게시용으로 등록한다 — 원본을 1440px·JPEG 로 다시 저장해 위치·기기 같은
+ * 메타데이터를 지운 사본을 변형본 자리에 둔다. 보이는 사진은 원본과 같다. Azure 를 부르지 않는다.
+ *
+ * 인물 사진은 받지 않는다 (사용자가 정한 것) — 인물 사진은 다른 사람이 찍힌 원본이라 얼굴을 바꿔 쓴다.
+ * 등록 경로·검증은 AI 변형본과 같아서 게시 직전 확인(해시·규격)을 그대로 거친다.
+ */
+export async function applyOriginalCopy(asset: MediaAssetRow): Promise<VariationOutcome> {
+  const db = getDb()
+  const token = randomUUID()
+  const started = nowIso()
+  const claim = db.transaction((): MediaAssetRow | VariationOutcome => {
+    const current = db.prepare('SELECT * FROM media_assets WHERE id=?').get(asset.id) as MediaAssetRow | undefined
+    if (!current || current.deleted_at || current.path !== asset.path) return { status: 'cancelled' }
+    if (current.kind !== 'image') return { status: 'skipped', reason: '사진만 쓸 수 있습니다.' }
+    if (current.subject !== 'scene') return { status: 'skipped', reason: '인물 없음 사진만 원본 그대로 쓸 수 있습니다. 인물 사진은 변형본을 만드세요.' }
+    if (current.screen_state === 'blocked') return { status: 'skipped', reason: '격리된 사진입니다. 검사를 통과한 뒤에 쓸 수 있습니다.' }
+    if (!['inbox', 'reserved'].includes(current.status)) return { status: 'skipped', reason: '현재 상태에서는 바꿀 수 없습니다.' }
+    const blocked = assetMutationBlocked(current.id)
+    if (blocked) return { status: 'skipped', reason: blocked }
+    const changed = db.prepare(`UPDATE media_assets SET variation_token=?, variation_started_at=?
+      WHERE id=? AND variation_token IS NULL`).run(token, started, current.id).changes
+    if (changed !== 1) return { status: 'skipped', reason: '이 사진은 지금 변형 중입니다. 끝난 뒤에 다시 시도하세요.' }
+    return { ...current, variation_token: token, variation_started_at: started }
+  }).immediate()
+  if (!('id' in claim)) return claim
+  const snapshot = claim
+  const assertCurrent = () => {
+    const current = db.prepare('SELECT * FROM media_assets WHERE id=?').get(snapshot.id) as MediaAssetRow | undefined
+    if (!sameAsset(snapshot, current) || assetMutationBlocked(snapshot.id)) throw new DOMException('사진 정보가 변경됐습니다.', 'AbortError')
+  }
+  let staging: string | undefined
+  let output: string | undefined
+  let committed = false
+  try {
+    await checkFile(snapshot.path, assertCurrent)
+    const sourceHash = await fileDigest(snapshot.path)
+    assertCurrent()
+    if (snapshot.source_sha256 !== null && snapshot.source_sha256 !== sourceHash) {
+      return { status: 'skipped', reason: '원본 파일이 변경됐습니다. 사진을 다시 검사한 뒤 사용해 주세요.' }
+    }
+    await fs.mkdir(GENERATED_DIR, { recursive: true })
+    staging = await fs.mkdtemp(path.join(GENERATED_DIR, `.original-${snapshot.id}-`))
+    const input = path.join(staging, `source${path.extname(snapshot.path)}`)
+    await fs.copyFile(snapshot.path, input)
+    if (await fileDigest(input) !== sourceHash) throw new DOMException('입력 파일이 변경됐습니다.', 'AbortError')
+    const fitted = await prepareImage(input, staging, { reencode: true })
+    await checkFile(fitted.path, assertCurrent, staging)
+    const { ext, sha256: hash } = await verifyImage(fitted.path)
+    const finalPath = path.join(GENERATED_DIR, `asset-${snapshot.id}-${sourceHash}-${hash}-original-${randomUUID()}.${ext}`)
+    await fs.rename(fitted.path, finalPath)
+    output = finalPath
+    if (await fileDigest(finalPath) !== hash) throw new Error('등록 전에 사본 파일이 변경됐습니다.')
+    if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
+    db.transaction(() => {
+      assertCurrent()
+      const variant = db.prepare(`INSERT INTO media_variants (asset_id, source_sha256, sha256, path, created_at, parent_variant_id, guide)
+        VALUES (?, ?, ?, ?, ?, NULL, ?)`).run(snapshot.id, sourceHash, hash, finalPath, nowIso(), ORIGINAL_COPY_GUIDE)
+      const activated = db.prepare(`UPDATE media_assets SET active_variant_id=?, source_sha256=?, variation_attempts=0, note=NULL,
+        variation_token=NULL, variation_started_at=NULL
+        WHERE id=? AND variation_token=? AND path=? AND status=? AND deleted_at IS NULL AND active_variant_id IS ?`)
+        .run(variant.lastInsertRowid, sourceHash, snapshot.id, token, snapshot.path, snapshot.status, snapshot.active_variant_id)
+      if (activated.changes !== 1) throw new DOMException('사진 정보가 변경됐습니다.', 'AbortError')
+    }).immediate()
+    committed = true
+    return { status: 'created', path: finalPath }
+  } catch (error) {
+    if (isAbortError(error)) return { status: 'cancelled' }
+    return { status: 'failed', reason: error instanceof Error ? error.message : '원본 사본을 만들지 못했습니다.' }
+  } finally {
+    if (output && !committed) await fs.unlink(output).catch(() => {})
+    if (staging) await fs.rm(staging, { recursive: true, force: true }).catch(() => {})
+    db.prepare('UPDATE media_assets SET variation_token=NULL, variation_started_at=NULL WHERE id=? AND variation_token=?').run(snapshot.id, token)
   }
 }

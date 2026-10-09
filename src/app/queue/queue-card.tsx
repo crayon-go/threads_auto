@@ -4,7 +4,7 @@ import { useState, useTransition, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Ban, Check, Pencil, RefreshCw, Send, Trash2, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
-import { Button } from '@/components/button'
+import { Button, IconButton } from '@/components/button'
 import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
 import { PostEditor } from '@/components/post-editor'
 import { useElapsed } from '@/components/use-elapsed'
@@ -76,10 +76,10 @@ export function QueueCard({
   /** 게시 대기열 — 언제 올라갈지 (없으면 대기열에 없다) */
   publishEta?: PublishEta | null
   /**
-   * 같은 주제를 스타일만 바꿔 쓴 글 — '이 스타일로 승인/바로 게시' 를 누르면 사진이 이 글로 옮겨 오고
+   * 같은 주제를 스타일만 바꿔 쓴 글 — '승인'·'바로 게시' 를 누르면 사진이 이 글로 옮겨 오고
    * 같은 주제의 나머지는 지워진다. ready 는 묶음을 다 만들었는지
    */
-  variant?: { styleName: string | null; styleDescription: string | null; ready: boolean } | null
+  variant?: { styleName: string | null; styleDescription: string | null; ready: boolean; errorShownAbove?: boolean } | null
 }) {
   const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
@@ -95,6 +95,8 @@ export function QueueCard({
   // 거절(답글)·삭제(글) 사유 입력칸이 열려 있는지. 사유는 선택이라 비운 채 눌러도 된다.
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
+  // 삭제·거절은 누르는 즉시 카드를 감춘다 — 서버가 큐 전체를 다시 그리는 동안 기다리지 않게. 실패하면 되살리고 이유만 알린다
+  const [removed, setRemoved] = useState(false)
   const needsConfirmation = Boolean(post.publication_uncertain || (post.threads_container_id && !post.container_fingerprint))
   const editable = ['draft', 'pending', 'approved', 'failed', 'rejected'].includes(post.status)
   // 서버가 뒤에서 올리는 중이다 — 이 카드만 기다리고 다른 카드는 그대로 쓴다
@@ -119,13 +121,35 @@ export function QueueCard({
     startTransition(() => report(fn))
   }
 
+  function remove(fn: () => Promise<ActionResult>) {
+    if (busy || editing) return
+    setRemoved(true)
+    startTransition(async () => {
+      let result: ActionResult
+      try { result = await fn() }
+      catch { result = { ok: false, message: ACTION_NETWORK_ERROR } }
+      if (!result.ok) {
+        setRemoved(false)
+        setResult(result)
+        notify({ postId: post.id, ...result })
+      }
+    })
+  }
+
   const empty = !post.text
   const mocked = post.generated_by === 'mock'
   const angleLabel = post.angle ? ANGLE_LABEL[post.angle] : null
   const voiceLabel = post.voice ? VOICE_LABEL[post.voice] : null
 
+  if (removed) return null
+
   return (
-    <Card as="article">
+    <Card as="article" className={variant ? 'flex h-full flex-col p-3' : ''}>
+      {variant ? (
+        // 스타일 글은 스타일 이름만 — 상태·결·태그·예약·기록 링크는 주제 머리나 다른 화면에 있다
+        <p className="mb-1.5 text-[15px] font-semibold text-primary" title={variant.styleDescription ?? undefined}>{variant.styleName ?? '스타일'}</p>
+      ) : (
+      <>
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <StatusBadge status={post.status} />
         <span className="text-xs text-muted-foreground">
@@ -146,18 +170,14 @@ export function QueueCard({
             #{post.topic_tag}
           </span>
         ) : null}
-        {variant?.styleName ? (
-          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[13px] font-semibold text-primary" title={variant.styleDescription ?? undefined}>
-            스타일 · {variant.styleName}
-          </span>
-        ) : null}
         <span className="ml-auto text-xs text-muted-foreground">{scheduledLabel}</span>
       </div>
-      {variant?.styleDescription ? <p className="-mt-1 mb-2 text-xs text-muted-foreground">{variant.styleDescription}</p> : null}
       <div className="mb-2 flex gap-2 text-xs">
         <Link href={recordHref(post)} className="text-primary underline">{isReply ? '답글' : '게시물'} #{post.id} 기록</Link>
         {post.parent_post_id ? <Link href={`/posts?post=${post.parent_post_id}#post-${post.parent_post_id}`} className="text-primary underline">원글 확인</Link> : null}
       </div>
+      </>
+      )}
       {context}
 
       {mocked ? (
@@ -181,7 +201,7 @@ export function QueueCard({
           본문을 생성 중입니다. 완료 후 새 내용을 확인하고 승인해 주세요.
         </p>
       ) : null}
-      {post.error ? (
+      {post.error && !variant?.errorShownAbove ? (
         <div className="mb-2"><Alert tone="warn">{post.error}</Alert></div>
       ) : null}
       {post.publish_error && !publishQueued ? (
@@ -194,7 +214,7 @@ export function QueueCard({
         <>
           {/* 모델이 본문을 쓰기 전에 적은 한 줄. 이게 시시하면 본문도 시시해서,
               전문을 다 읽지 않고도 거절할지 판단할 수 있다. */}
-          {post.point ? (
+          {post.point && !variant ? (
             <p className="mb-2 border-l-2 border-border pl-2 text-[13px] text-muted-foreground">
               한 줄 요약 · {post.point}
             </p>
@@ -210,7 +230,7 @@ export function QueueCard({
             <div className="mt-2">
               <MediaStrip items={media} />
             </div>
-          ) : post.media_type !== 'TEXT' ? (
+          ) : post.media_type !== 'TEXT' && !variant ? (
             // 미리보기 실패와 "아직 안 붙었다" 를 구분해 준다 — 첨부 없이 승인하면 게시가 실패한다
             <p className="mt-2 text-[13px] text-muted-foreground">
               {MEDIA_TYPE_LABEL[post.media_type]} 글인데 첨부된 파일이 없습니다.
@@ -223,7 +243,8 @@ export function QueueCard({
             </p>
           ) : null}
 
-          <div className="mt-3 flex flex-wrap gap-1.5">
+          {/* 스타일 글은 옆 카드와 높이를 맞추고 버튼을 아래에 붙인다 */}
+          <div className={`flex flex-wrap gap-1.5 ${variant ? "mt-auto pt-3" : "mt-3"}`}>
             {variant ? (
               <>
                 <Button
@@ -235,7 +256,7 @@ export function QueueCard({
                   title={variant.ready ? '이 스타일로 승인합니다. 사진은 이 글로 옮기고, 같은 주제의 다른 스타일은 지웁니다' : '아직 만드는 중입니다. 다 만든 뒤에 고르세요'}
                   onClick={() => run(() => approveVariantAction(post.id, false))}
                 >
-                  이 스타일로 승인
+                  승인
                 </Button>
                 <Button
                   size="sm"
@@ -245,7 +266,7 @@ export function QueueCard({
                   title={canPublish ? '이 스타일로 정하고 게시 대기열에 넣습니다. 같은 주제의 다른 스타일은 지웁니다' : '토큰을 먼저 등록하세요'}
                   onClick={() => run(() => approveVariantAction(post.id, true))}
                 >
-                  이 스타일로 바로 게시
+                  바로 게시
                 </Button>
               </>
             ) : null}
@@ -275,9 +296,16 @@ export function QueueCard({
                 바로 게시
               </Button>
             )}
-            <Button size="sm" icon={Pencil} disabled={busy} onClick={() => setEditing(true)}>
-              수정
-            </Button>
+            {variant ? (
+              // 좁은 카드에서 버튼이 한 줄에 들어가게 아이콘만 둔다 (이름은 마우스를 올리면 보인다)
+              <IconButton icon={Pencil} label="수정" disabled={busy} onClick={() => setEditing(true)} className="border-border" />
+            ) : (
+              <Button size="sm" icon={Pencil} disabled={busy} onClick={() => setEditing(true)}>
+                수정
+              </Button>
+            )}
+            {variant ? null : (
+            <>
             <Button
               size="sm"
               icon={RefreshCw}
@@ -319,7 +347,12 @@ export function QueueCard({
                 ))}
               </select>
             )}
+            </>
+            )}
             {/* 답글은 '거절' (그 댓글은 응답 거절로 간다), 글은 '삭제' (바로 지운다) */}
+            {variant ? (
+              <IconButton icon={Trash2} label="삭제" disabled={busy} onClick={() => setRejecting((v) => !v)} aria-expanded={rejecting} />
+            ) : (
             <Button
               size="sm"
               variant="ghost"
@@ -333,6 +366,7 @@ export function QueueCard({
             >
               {isReply ? '거절' : '삭제'}
             </Button>
+            )}
           </div>
 
           {rejecting ? (
@@ -342,7 +376,7 @@ export function QueueCard({
               className="mt-2 flex flex-wrap items-center gap-1.5"
               onSubmit={(e) => {
                 e.preventDefault()
-                run(() => isReply
+                remove(() => isReply
                   ? rejectAction(post.id, reason, post.content_revision)
                   : variant
                     ? deleteVariantAction(post.id, reason)
@@ -359,7 +393,7 @@ export function QueueCard({
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') setRejecting(false)
                 }}
-                placeholder={isReply ? '왜 거절하는지 (선택) — 예: 너무 길고 설명조라서' : '왜 지우는지 (선택) — 적으면 다음 글에 참고합니다. 예: 퇴사했는데 회사 이야기라서'}
+                placeholder={isReply ? '왜 거절하는지 (선택) — 예: 너무 길고 설명조라서' : variant ? '사유 (선택)' : '왜 지우는지 (선택) — 적으면 다음 글에 참고합니다. 예: 퇴사했는데 회사 이야기라서'}
                 className="min-w-0 flex-1 basis-60"
               />
               <Button type="submit" size="sm" variant="destructive" icon={isReply ? Ban : Trash2} loading={pending} disabled={busy}>
@@ -376,7 +410,7 @@ export function QueueCard({
               거절하면 이 댓글은 &apos;응답 거절&apos;로 옮겨 답글을 달지 않습니다. 초안만 바꾸려면 &apos;다시 생성&apos;이나 &apos;수정&apos;을 쓰세요.
             </p>
           ) : null}
-          {rejecting && !isReply ? (
+          {rejecting && !isReply && !variant ? (
             <p className="mt-1 text-xs text-muted-foreground">
               삭제하면 이 글은 바로 지워지고 게시물 기록에도 남지 않습니다. 사유를 적으면 다음 글을 쓸 때 참고하고, 비우면 아무 데도 반영하지 않습니다. 붙어 있던 사진은 다시 쓸 수 있는 사진으로 돌아갑니다.
             </p>

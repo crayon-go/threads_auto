@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, db, media } from './setup'
-import { purgeArchivedAssets, restoreAsset, trashAsset, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
+import { purgeArchivedAssets, restoreAsset, trashAsset, trashAssets, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
 import { purgeArchivedAction, restoreAssetAction } from '../src/app/media/actions'
 
 const mock = vi.hoisted(() => ({
@@ -518,5 +518,23 @@ describe('archive purge', () => {
     vi.mocked(revalidatePath).mockClear()
     expect(await purgeArchivedAction()).toEqual({ ok: true, message: '1개를 완전히 삭제했습니다.' })
     expect(vi.mocked(revalidatePath).mock.calls.map(([route]) => route)).toEqual(['/media', '/studio'])
+  })
+})
+
+describe('bulk delete', () => {
+  it('moves every listed photo to the archive but keeps photos reserved by a pending post', async () => {
+    const add = (status: string, name: string) => Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,status,screen_state,subject,category)
+      VALUES (?,?,'image',?,'passed','scene','travel_abroad')`).run(name, `/synthetic/media/inbox/${name}`, status).lastInsertRowid)
+    const a = add('inbox', 'a.png')
+    const b = add('inbox', 'b.png')
+    const held = add('reserved', 'c.png')
+    const other = add('inbox', 'd.png')
+    const r = await trashAssets([a, b, held, a])
+    expect(r).toEqual({ deleted: 2, reserved: 1, kept: [held], error: null })
+    expect([a, b].map((id) => asset(id).deleted_at)).not.toContain(null)
+    expect(asset(held)).toMatchObject({ deleted_at: null, status: 'reserved' })
+    expect(asset(other).deleted_at).toBeNull()
+    // 이미 지운 것은 다시 세지 않는다
+    expect(await trashAssets([a])).toMatchObject({ deleted: 0, kept: [] })
   })
 })

@@ -15,6 +15,7 @@ import {
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
 import type { MediaVariantRow } from '@/lib/services/media-variants'
+import { ORIGINAL_COPY_GUIDE } from '@/lib/original-copy'
 import {
   countUncategorized,
   isBulkCategorizeRunning,
@@ -25,6 +26,7 @@ import { variationProgress } from '@/lib/services/variation-queue'
 import { getSettings } from '@/lib/settings'
 import { timeAgo } from '@/lib/time'
 import { AssetCard, type AssetView } from './asset-card'
+import { CategoryDelete } from './category-delete'
 import { ScreenPanel } from './screen-panel'
 import { UploadForm } from './upload-form'
 import { VariationBar, VariationTracker } from './variation-tracker'
@@ -162,6 +164,8 @@ export default async function MediaPage({
       variationUrl: gen ? mediaPreviewUrl(gen.path, 900, gen.sha256) : null,
       variationThumbUrl: gen ? mediaPreviewUrl(gen.path, 480, gen.sha256) : null,
       activeVariantId: gen?.id ?? null,
+      // AI 변형이 아니라 '원본 그대로 사용' 으로 등록한 사본인지
+      variationIsOriginal: gen?.guide === ORIGINAL_COPY_GUIDE,
       variants: (historyByAsset.get(a.id) ?? []).map((v, i) => ({
         id: v.id,
         thumbUrl: mediaPreviewUrl(v.path, 160, v.sha256),
@@ -245,7 +249,7 @@ export default async function MediaPage({
     <>
       <PageHeader
         title="미디어"
-        description="media/inbox_person 은 인물, media/inbox 는 인물 없음으로 등록됩니다. 사진은 검증된 변형본만 게시합니다. 게시에 쓴 사진은 게시물 → 사용한 이미지로 옮겨 갑니다. 프로필 사진처럼 글 밖에서 쓴 사진은 '보관' 을 누르면 보관한 사진으로 옮겨져 글에 쓰이지 않습니다. 삭제하면 삭제함으로 옮겨지고, 삭제함을 비울 때 완전히 지워집니다."
+        description="media/inbox_person 은 인물, media/inbox 는 인물 없음으로 등록됩니다. 게시에 쓴 사진은 게시물 → 사용한 이미지로 옮겨 갑니다. 프로필 사진처럼 글 밖에서 쓴 사진은 '보관' 을 누르면 보관한 사진으로 옮겨져 글에 쓰이지 않습니다. 삭제하면 삭제함으로 옮겨지고, 삭제함을 비울 때 완전히 지워집니다."
       />
 
       <div className="flex flex-col gap-3">
@@ -314,12 +318,7 @@ export default async function MediaPage({
           <Alert tone="info" title="이미지 변형이 설정에서 꺼져 있습니다">
             새 변형을 만들지 않습니다. 검증된 변형본이 없는 사진은 게시되지 않으며, 설정에서 다시 켤 수 있습니다.
           </Alert>
-        ) : (
-          <Alert tone="info" title="사진은 검증된 변형본만 게시합니다">
-            변형은 미리 준비하며 1장에 약 2분, 약 $0.26 이 듭니다. 변형이 있으면 카드에 변형본을,
-            없으면 참고용 원본을 표시합니다. 카드를 눌러 원본과 비교하세요.
-          </Alert>
-        )}
+        ) : null}
 
         {/* 변형 진행 상황은 카드마다 묻지 않고 여기서 한 번 폴링해 나눠 준다 */}
         <VariationTracker initial={variationProgress()}>
@@ -413,6 +412,17 @@ export default async function MediaPage({
                 />
               ) : null}
             </nav>
+          ) : null}
+
+          {cat && shown.length > 0 ? (
+            <div className="mb-2 flex justify-end">
+              <CategoryDelete
+                key={`${cat}-${varFilter ?? ''}`}
+                ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
+                reserved={shown.filter((v) => v.status === 'reserved').length}
+                label={cat === 'none' ? '카테고리 없음' : catTable[cat]}
+              />
+            </div>
           ) : null}
 
           {view === 'blocked' && shown.length > 0 ? (

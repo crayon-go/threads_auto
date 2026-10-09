@@ -209,6 +209,19 @@ export async function deleteVariantAction(postId: number, reason: string | undef
   return { ok: r.ok, message: r.message }
 }
 
+/** 주제 하나(스타일 5개)를 한 번에 삭제. 사유를 적으면 '쓰지 말 것' 에 한 번만 넣는다. */
+export async function discardTopicAction(topicGroup: number, reason: string | undefined): Promise<ActionResult> {
+  if (!Number.isSafeInteger(topicGroup) || topicGroup <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
+  const { discardTopic } = await import('@/lib/services/post-candidates')
+  const r = discardTopic(topicGroup, reason ?? null)
+  if (r.ruleId !== undefined && !r.merged && isClaudeConfigured()) {
+    const [{ inBackground }, { mergeSameMeaning }] = await Promise.all([import('@/lib/services/background-work'), import('@/lib/services/deletion-rules')])
+    inBackground(() => mergeSameMeaning(r.ruleId!))
+  }
+  revalidateAll()
+  return { ok: r.ok, message: r.message }
+}
+
 /** 후보 묶음 전체 삭제. 사유를 적으면 '쓰지 말 것' 에 한 번만 넣는다. */
 export async function discardBatchAction(batchId: number, reason: string | undefined): Promise<ActionResult> {
   if (!Number.isSafeInteger(batchId) || batchId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }

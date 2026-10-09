@@ -142,7 +142,7 @@ export function ScreenPanel({
           사진을 <code className="font-mono">media/inbox</code>(인물 없음)나{' '}
           <code className="font-mono">media/inbox_person</code>(인물)에 넣으면 매일 새벽 03:40 에 한
           번 검사합니다. 격리된 사진은 게시에서 제외되며 파일 위치는 그대로입니다.
-          사진은 검증된 변형본만 게시합니다. 인물 없는 사진은 카테고리도 함께 분류합니다.
+          인물 없는 사진은 카테고리도 함께 분류합니다.
         </p>
         <p className="text-muted-foreground">
           보는 것은 두 가지입니다 — <strong>대한항공이 아닌 항공사 승무복</strong>, 그리고{' '}

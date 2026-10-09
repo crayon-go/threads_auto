@@ -23,6 +23,7 @@ import { Badge } from '@/components/ui'
 import { Button, DownloadButton } from '@/components/button'
 import { Textarea } from '@/components/form'
 import { Overlay } from '@/components/overlay'
+import { ACTION_NETWORK_ERROR } from '@/components/action-notice'
 import { REFINE_GUIDE_MAX } from '@/lib/media/refine'
 import type { VariationJobView } from '@/lib/services/variation-queue'
 import {
@@ -32,6 +33,7 @@ import {
   discardVariation,
   passAsset,
   queueVariation,
+  applyOriginalAction,
   recheckAsset,
   refineVariation,
   selectVariant,
@@ -83,6 +85,8 @@ export type AssetView = {
   variationThumbUrl: string | null
   /** 등록된 변형본. 없으면 null */
   activeVariantId: number | null
+  /** 등록된 것이 AI 변형본이 아니라 '원본 그대로 사용' 으로 만든 사본인지 */
+  variationIsOriginal?: boolean
   /** 이 사진의 변형 결과 전부 (오래된 순) */
   variants: VariantView[]
   /** 마지막 변형 실패 사유. 변형본이 없고 실패 기록이 있을 때만 값이 있다 */
@@ -144,6 +148,20 @@ export function AssetCard({
     })
   }
 
+  // 목록에서 빠지는 작업(삭제·보관)은 누르는 즉시 카드를 감춘다. 실패했을 때만 되살려 이유를 보여 준다
+  const [removed, setRemoved] = useState(false)
+  function remove(fn: () => Promise<ActionResult>, start = startTransition) {
+    setRemoved(true)
+    start(async () => {
+      let r: ActionResult
+      try { r = await fn() } catch { r = { ok: false, message: ACTION_NETWORK_ERROR } }
+      if (!r.ok) {
+        setRemoved(false)
+        setResult({ at: Date.now(), r })
+      }
+    })
+  }
+
   // 변형 대기열의 결과는 이 카드의 액션 응답보다 나중에 온다 — 더 새로운 쪽을 보여 준다
   const shown =
     variation.recent && (!result || variation.recent.at > result.at)
@@ -162,8 +180,10 @@ export function AssetCard({
     if (!hasJob) setHoverCancel(false)
   }, [hasJob])
 
+  if (removed) return null
   return (
     <li
+      data-asset-id={asset.id}
       className={`flex flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-card transition-[border-color,box-shadow,background-color] duration-[180ms] ${
         job
           ? // 변형 중인 카드는 한눈에 구분돼야 한다 — 테두리·링·배경을 같은 색으로 올린다
@@ -265,8 +285,8 @@ export function AssetCard({
           </div>
         ) : asset.variationUrl ? (
           <span className="absolute top-1.5 left-1.5">
-            <Badge tone="success" icon={Sparkles}>
-              변형 완료
+            <Badge tone="success" icon={asset.variationIsOriginal ? ImageIcon : Sparkles}>
+              {asset.variationIsOriginal ? '원본 사용' : '변형 완료'}
             </Badge>
           </span>
         ) : failed ? (
@@ -325,8 +345,6 @@ export function AssetCard({
                 : '검증된 변형본이 준비될 때까지 이 사진은 게시되지 않습니다.'}
             </p>
           </div>
-        ) : asset.kind === 'image' && !asset.variationUrl && !asset.note ? (
-          <p className="text-xs text-muted-foreground">참고용 원본입니다. 검증된 변형본만 게시합니다.</p>
         ) : asset.note ? (
           <p className="text-xs text-destructive">{asset.note}</p>
         ) : null}
@@ -439,6 +457,19 @@ export function AssetCard({
               </Button>
             )
           ) : null}
+          {/* 인물 없음 사진은 AI 변형 없이 원본(메타데이터만 지운 사본)으로도 쓸 수 있다. 인물 사진은 얼굴을 바꿔 쓴다 */}
+          {canVary && !job && !asset.variationUrl && asset.subject === 'scene' && !creationBlocked ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={ImageIcon}
+              loading={pending}
+              title="AI 변형 없이 이 사진을 그대로 게시용으로 씁니다. 위치·기기 정보는 지운 사본을 씁니다 (비용 없음)"
+              onClick={() => run(() => applyOriginalAction(asset.id))}
+            >
+              원본 그대로 사용
+            </Button>
+          ) : null}
 
           {/* 인물 유무 재분류. 미분류(폴더 구분 전 등록·studio 전송)를 정리하는 경로이기도 하다 */}
           {asset.subject !== 'person' ? (
@@ -473,7 +504,7 @@ export function AssetCard({
               icon={BookmarkCheck}
               loading={pending}
               title="프로필 사진처럼 글 밖에서 쓴 사진을 보관한 사진으로 옮깁니다. 글에는 쓰이지 않고, 그곳에서 보관 해제할 수 있습니다"
-              onClick={() => run(() => setAsideAction(asset.id))}
+              onClick={() => remove(() => setAsideAction(asset.id))}
             >
               보관
             </Button>
@@ -490,7 +521,7 @@ export function AssetCard({
               '삭제함으로 옮깁니다. 그곳에서 복원하거나 완전히 지울 수 있고, 미게시 글의 첨부는 다시 확인해야 합니다'
             }
             onClick={() =>
-              run(async () => {
+              remove(async () => {
                 const r = await deleteAsset(asset.id)
                 variation.refresh()
                 return r

@@ -345,6 +345,27 @@ export async function trashAsset(assetId: number): Promise<{ ok: boolean; messag
   })()
 }
 
+/**
+ * 여러 장을 한 번에 삭제함으로 옮긴다 (카테고리 전체 삭제). 게시 예정 사진은 대기 중인 글이 깨지므로 남긴다.
+ * 지우지 못한 것은 kept 로 돌려준다 — 화면이 그 카드만 되살린다.
+ */
+export async function trashAssets(ids: number[]): Promise<{ deleted: number; reserved: number; kept: number[]; error: string | null }> {
+  const db = getDb()
+  let deleted = 0
+  let reserved = 0
+  let error: string | null = null
+  const kept: number[] = []
+  for (const id of new Set(ids)) {
+    const row = db.prepare('SELECT status, deleted_at FROM media_assets WHERE id=?').get(id) as { status: string; deleted_at: string | null } | undefined
+    if (!row || row.deleted_at) continue
+    if (row.status === 'reserved') { reserved++; kept.push(id); continue }
+    const r = await trashAsset(id)
+    if (r.ok) deleted++
+    else { kept.push(id); error ??= r.message }
+  }
+  return { deleted, reserved, kept, error }
+}
+
 /** Restoring visibility is not approval, and never makes a used photo reusable. */
 export async function restoreAsset(assetId: number): Promise<{ ok: boolean; message: string }> {
   const db = getDb()

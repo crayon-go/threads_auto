@@ -177,6 +177,28 @@ export function deleteVariant(postId: number, reason: string | null): { ok: bool
   }).immediate()
 }
 
+/**
+ * 주제 하나를 통째로 지운다 (스타일 5개 모두). 사진도 풀린다. 사유를 적으면 '쓰지 말 것' 에 한 번만 넣는다.
+ * 스타일 기록은 남기지 않는다 — 주제가 마음에 안 든 것이지 스타일 탓이 아니다.
+ */
+export function discardTopic(topicGroup: number, reason: string | null): { ok: boolean; message: string; ruleId?: number; merged?: boolean } {
+  const db = getDb()
+  return db.transaction(() => {
+    const rows = db.prepare('SELECT id, text FROM posts WHERE topic_group=? OR (id=? AND topic_group IS NULL) ORDER BY id').all(topicGroup, topicGroup) as { id: number; text: string }[]
+    if (!rows.length) return { ok: false, message: '주제를 찾을 수 없습니다. 화면을 새로고침하세요.' }
+    let deleted = 0
+    for (const { id } of rows) {
+      const p = editable(id)
+      if (p && deleteDraft(id, p.content_revision).ok) deleted++
+    }
+    const kept = rows.length - deleted
+    const note = reason?.trim().slice(0, 300) || null
+    const rule = note ? mergeDeletionRule(db, note, rows.find((r) => r.text)?.text) : null
+    return { ok: deleted > 0, message: `주제의 글 ${deleted}개를 지웠습니다.${kept ? ` ${kept}개는 처리 중이라 남겼습니다.` : ''}${rule ? (rule.merged ? " 같은 사유가 '쓰지 말 것'에 있어 합쳤습니다." : " 사유를 '쓰지 말 것'에 넣었습니다.") : ''}`,
+      ...(rule ? { ruleId: rule.id, merged: rule.merged } : {}) }
+  }).immediate()
+}
+
 /** 묶음 전체를 지운다. 사유를 적으면 '쓰지 말 것' 에 한 번만 넣는다. 스타일 기록은 남기지 않는다 (스타일 탓이 아니다). */
 export function discardBatch(batchId: number, reason: string | null): { ok: boolean; message: string; ruleId?: number; merged?: boolean } {
   const db = getDb()

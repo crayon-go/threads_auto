@@ -20,11 +20,13 @@ const mocks = vi.hoisted(() => ({
   refine: vi.fn(async () => ({ ok: true, message: '추가 변형을 시작했습니다.' })),
   select: vi.fn(async () => ({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })),
   aside: vi.fn(async () => ({ ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' })),
+  bulkDelete: vi.fn(), notify: vi.fn(), remove: vi.fn(),
 }))
 vi.mock('../src/app/media/actions', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/app/media/actions')>(),
-  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside,
+  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside, deleteAssetsAction: mocks.bulkDelete, deleteAsset: mocks.remove,
 }))
+vi.mock('@/components/action-notice', () => ({ ACTION_NETWORK_ERROR: 'network', useActionNotice: () => ({ notify: mocks.notify }) }))
 vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: () => ({ get: () => ({ n: 0 }), all: () => [] }) }) }))
 vi.mock('@/lib/settings', () => ({ getSettings: () => mocks.settings }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn() }))
@@ -260,11 +262,47 @@ it('keeps a picked result through the refresh and reverts it when registration f
   expect(within(screen.getByRole('dialog')).getByText('사진 정보가 변경됐습니다.')).toBeDefined()
 })
 
-it('offers set-aside only for an unassigned photo and reports the result on the card', async () => {
+it('hides the card at once on set-aside or delete, shows nothing on success, and brings it back with the reason on failure', async () => {
   const view = render(<AssetCard asset={asset} variationDisabledReason={null} />)
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '보관' })) })
   expect(mocks.aside).toHaveBeenCalledExactlyOnceWith(1)
-  expect(screen.getByText('보관했습니다. 글에는 쓰이지 않습니다.')).toBeDefined()
-  view.rerender(<AssetCard asset={{ ...asset, status: 'reserved', usedByPostId: 9 }} variationDisabledReason={null} />)
+  expect(view.container.querySelector('[data-asset-id]')).toBeNull()
+  expect(screen.queryByText('보관했습니다. 글에는 쓰이지 않습니다.')).toBeNull()
+  cleanup()
+
+  let finish: (r: unknown) => void = () => {}
+  mocks.remove.mockReset().mockImplementation(() => new Promise((r) => { finish = r }))
+  const again = render(<AssetCard asset={asset} variationDisabledReason={null} />)
+  fireEvent.click(screen.getByRole('button', { name: '삭제' }))
+  expect(again.container.querySelector('[data-asset-id]')).toBeNull()
+  await act(async () => finish({ ok: false, message: '변형 작업을 확인한 뒤 다시 삭제하세요.' }))
+  expect(again.container.querySelector('[data-asset-id="1"]')).not.toBeNull()
+  expect(screen.getByText('변형 작업을 확인한 뒤 다시 삭제하세요.')).toBeDefined()
+  cleanup()
+
+  render(<AssetCard asset={{ ...asset, status: 'reserved', usedByPostId: 9 }} variationDisabledReason={null} />)
   expect(screen.queryByRole('button', { name: '보관' })).toBeNull()
+})
+
+it('deletes only the photos shown in the selected category, hiding them at once and keeping reserved ones', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1 }, { ...row, id: 2, filename: 'b.jpg' }, { ...row, id: 3, filename: 'c.jpg', status: 'reserved' },
+    { ...row, id: 4, filename: 'd.jpg', category: 'food' },
+  ])
+  let finish: (r: unknown) => void = () => {}
+  mocks.bulkDelete.mockReset().mockImplementation(() => new Promise((r) => { finish = r }))
+  mocks.notify.mockReset()
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'landscape' }) }))
+  fireEvent.click(screen.getByRole('button', { name: '풍경 전체 삭제 (2개)' }))
+  expect(screen.getByText('풍경 2개를 삭제함으로 옮길까요? 게시 예정 1개는 남깁니다.')).toBeDefined()
+  fireEvent.click(screen.getByRole('button', { name: '2개 삭제' }))
+  expect(mocks.bulkDelete).toHaveBeenCalledExactlyOnceWith([1, 2])
+  const card = (id: number) => view.container.querySelector<HTMLElement>(`[data-asset-id="${id}"]`)!
+  expect([card(1).hidden, card(2).hidden, card(3).hidden]).toEqual([true, true, false])
+  await act(async () => finish({ ok: false, message: '1개를 삭제했습니다. 1개는 지우지 못했습니다', kept: [2] }))
+  expect([card(1).hidden, card(2).hidden]).toEqual([true, false])
+  expect(mocks.notify).toHaveBeenCalledOnce()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
+  expect(screen.queryByRole('button', { name: /전체 삭제/ })).toBeNull()
 })

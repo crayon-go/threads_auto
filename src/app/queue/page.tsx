@@ -13,12 +13,16 @@ import { inQueue, queueHref, queueKindOf } from '@/lib/status'
 import { QueueCard } from './queue-card'
 import { GeneratePanel } from './generate-panel'
 import { CandidateBatch } from './candidate-batch'
+import { TopicDelete } from './topic-delete'
 import { candidateBatches } from '@/lib/services/post-candidates'
 import { listStyles } from '@/lib/services/writing-styles'
 import { MediaStrip } from '@/components/media-strip'
 import type { PostRow } from '@/lib/services/queue'
 
 export const dynamic = 'force-dynamic'
+
+/** 주제 머리 색 — 이웃한 주제끼리 확실히 달라 보이게 고른 다섯 가지 */
+const TOPIC_COLORS = ['#2563eb', '#0d9488', '#7c3aed', '#d97706', '#db2777']
 
 export default async function QueuePage({ searchParams }: { searchParams: Promise<{ post?: string | string[] }> }) {
   const query = await searchParams
@@ -89,28 +93,36 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
           }
           return (
             <CandidateBatch key={b.id} batch={b} shown={topics.size}>
-              <ol className="flex flex-col gap-3">
+              <ol className="flex flex-col gap-6">
                 {[...topics.entries()].map(([key, group], ti) => {
                   const shared = group.map((p) => media.get(p.id) ?? []).find((m) => m.length > 0) ?? []
+                  // 주제마다 색을 돌려 칠해 어디서 주제가 바뀌는지 바로 보이게 한다
+                  const color = TOPIC_COLORS[ti % TOPIC_COLORS.length]
+                  // 같은 주제의 글이 모두 같은 검토 메모를 가지면 (주제의 사실에 대한 것이다) 주제 머리에 한 번만 보인다
+                  const sharedError = group[0].error && group.every((p) => p.error === group[0].error) ? group[0].error : null
                   return (
-                    <li key={key} className="rounded-[var(--radius-lg)] border border-border bg-card/50 p-2">
-                      <div className="mb-2 flex flex-wrap items-start gap-2 px-1">
-                        <span className="text-[15px] font-semibold">주제 {ti + 1}</span>
-                        <span className="text-xs text-muted-foreground">스타일 {group.length}개 — 하나를 승인하면 나머지는 지워집니다</span>
-                        {group[0].point ? <p className="basis-full text-[13px] text-muted-foreground">한 줄 요약 · {group[0].point}</p> : null}
+                    <li key={key} className="overflow-hidden rounded-[var(--radius-lg)] border-2" style={{ borderColor: color }}>
+                      <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-white" style={{ background: color }}>
+                        <span className="text-[17px] font-bold">주제 {ti + 1}</span>
+                        {group[0].topic_tag ? <span className="text-[15px] opacity-90">#{group[0].topic_tag}</span> : null}
+                        <TopicDelete topicGroup={key} disabled={!b.finished} />
                       </div>
-                      {shared.length ? <div className="mb-2 px-1"><MediaStrip items={shared} /></div> : null}
-                      <ul className="flex flex-col gap-2">
+                      <div className="p-2" style={{ background: `color-mix(in srgb, ${color} 6%, var(--c-card))` }}>
+                      {shared.length ? <div className="mb-2 px-1"><MediaStrip items={shared} quiet /></div> : null}
+                      {sharedError ? <div className="mb-2 px-1"><Alert tone="warn">{sharedError}</Alert></div> : null}
+                      {/* 스타일 5개를 옆으로 — 넓으면 한 줄에 5개, 보통은 3개·2개로 나눠 두 줄, 좁으면 2개·1개 */}
+                      <ul className="grid gap-2 md:grid-cols-2 lg:grid-cols-3 min-[106rem]:grid-cols-5">
                         {group.map((p) => (
-                          <li key={p.id} id={`post-${p.id}`}>
+                          <li key={p.id} id={`post-${p.id}`} className="h-full">
                             <QueueCard post={p} media={[]} canPublish={canPublish}
                               scheduledLabel={p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'}
                               publishEta={etas.get(p.id) ?? null}
                               variant={{ styleName: p.style_id ? styles.get(p.style_id)?.name ?? null : null,
-                                styleDescription: p.style_id ? styles.get(p.style_id)?.description ?? null : null, ready: b.finished }} />
+                                styleDescription: p.style_id ? styles.get(p.style_id)?.description ?? null : null, ready: b.finished, errorShownAbove: sharedError !== null }} />
                           </li>
                         ))}
                       </ul>
+                      </div>
                     </li>
                   )
                 })}

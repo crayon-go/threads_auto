@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaAssetRow } from '../src/lib/services/media-manager'
-import { ensureVariation, MAX_VARIATION_ATTEMPTS, recoverStuckVariations, variationPath } from '../src/lib/services/media-variants'
+import { applyOriginalCopy, ensureVariation, MAX_VARIATION_ATTEMPTS, ORIGINAL_COPY_GUIDE, recoverStuckVariations, variationPath } from '../src/lib/services/media-variants'
 
 const state = vi.hoisted(() => ({
   db: undefined as unknown as Database.Database,
@@ -941,5 +941,42 @@ describe('cache containment and pre-payment source checks', () => {
     const reason = '사진 변형에 실패했습니다. 파일과 설정을 확인한 뒤 다시 시도해 주세요.'
     expect(await ensureVariation(getAsset())).toEqual({ status: 'failed', reason })
     expect(getAsset().note).toBe(reason)
+  })
+})
+
+describe('using an original scene photo without AI', () => {
+  /** 다시 저장한 사본 — 메타데이터를 뺀 새 파일이 생겼다고 친다 */
+  const reencoded = () => state.prepare.mockImplementation(async (file: string, dir: string, opts?: { reencode?: boolean }) => {
+    expect(opts).toEqual({ reencode: true })
+    const out = path.join(dir, 'fit-copy.jpg')
+    state.files.set(out, Buffer.from(`jpeg:clean-copy-of-${path.basename(file)}`))
+    return { path: out, created: true }
+  })
+
+  it('registers a metadata-free copy as the photo for posting, without calling Azure', async () => {
+    change("subject='scene'")
+    reencoded()
+    const r = await applyOriginalCopy(getAsset())
+    expect(r.status).toBe('created')
+    expect(state.edit).not.toHaveBeenCalled()
+    const [v] = variants() as { path: string; guide: string; asset_id: number }[]
+    expect(v).toMatchObject({ asset_id: 1, guide: ORIGINAL_COPY_GUIDE })
+    expect(v.path).toMatch(/^\/synthetic\/generated\/asset-1-.*-original-.*\.jpg$/)
+    expect(state.files.get(v.path)?.toString()).toBe('jpeg:clean-copy-of-source.jpg')
+    expect(getAsset()).toMatchObject({ variation_token: null })
+    // 등록 경로가 같아 게시 직전 확인(variationPath)도 그대로 통과한다
+    expect(await variationPath(source)).toBe(v.path)
+    expect([...state.dirs]).toEqual([])
+  })
+
+  it('refuses person photos, quarantined photos and photos being varied', async () => {
+    change("subject='person'")
+    expect(await applyOriginalCopy(getAsset())).toMatchObject({ status: 'skipped', reason: expect.stringContaining('인물 없음 사진만') })
+    change("subject='scene', screen_state='blocked'")
+    expect(await applyOriginalCopy(getAsset())).toMatchObject({ status: 'skipped', reason: expect.stringContaining('격리') })
+    change("screen_state='passed', variation_token='other'")
+    expect(await applyOriginalCopy(getAsset())).toMatchObject({ status: 'skipped', reason: expect.stringContaining('변형 중') })
+    expect(variants()).toEqual([])
+    expect(state.prepare).not.toHaveBeenCalled()
   })
 })

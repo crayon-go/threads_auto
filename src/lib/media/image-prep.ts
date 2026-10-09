@@ -148,7 +148,8 @@ export type PreparedImage = {
 export async function prepareImage(
   filePath: string,
   outDir: string,
-  opts: { maxWidth?: number; maxBytes?: number } = {},
+  /** reencode — 규격에 맞아도 다시 저장한다. 원본을 게시용으로 쓸 때 위치·기기 같은 메타데이터를 지우려고 쓴다 */
+  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean } = {},
 ): Promise<PreparedImage> {
   const maxWidth = opts.maxWidth ?? IMAGE_MAX_WIDTH
   const maxBytes = opts.maxBytes ?? IMAGE_MAX_BYTES
@@ -166,7 +167,7 @@ export async function prepareImage(
     const ext = path.extname(filePath).toLowerCase()
     const correctExtension = info.format === 'jpeg' ? ['.jpg', '.jpeg'].includes(ext) : ext === '.png'
 
-    if (!needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
+    if (!opts.reencode && !needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
       return { path: filePath, created: false, info }
     }
 

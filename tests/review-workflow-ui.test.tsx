@@ -305,15 +305,43 @@ it('counts the next reply down second by second and shows it publishing after 0:
   expect(screen.queryByRole('button', { name: /게시를 취소/ })).toBeNull()
 })
 
-it('offers approve-this-style on a style variant instead of plain approve, and no regenerate', async () => {
+it('shows a style variant compactly with approve-this-style instead of plain approve', async () => {
   const { QueueCard } = await import('../src/app/queue/queue-card')
   queueActions.approveVariantAction.mockResolvedValue({ ok: true, message: '승인했습니다.' })
   render(<Frame><QueueCard post={{ ...post, id: 70, topic_group: 69, style_id: 3 }} media={[]} canPublish scheduledLabel="예약 시각 없음"
     variant={{ styleName: '혼잣말 메모', styleDescription: '짧게 끊어 쓴다', ready: true }} /></Frame>)
-  expect(screen.getByText('스타일 · 혼잣말 메모')).toBeDefined()
-  expect(screen.queryByRole('button', { name: '승인' })).toBeNull()
-  expect(screen.queryByRole('button', { name: '바로 게시' })).toBeNull()
-  expect(screen.getByRole('button', { name: /다시 생성/ }).hasAttribute('disabled')).toBe(true)
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '이 스타일로 승인' })) })
+  expect(screen.getByText('혼잣말 메모')).toBeDefined()
+  expect(screen.getAllByRole('button', { name: '승인' })).toHaveLength(1)
+  expect(screen.getAllByRole('button', { name: '바로 게시' })).toHaveLength(1)
+  expect([screen.getByRole('button', { name: '수정' }).textContent, screen.getByRole('button', { name: '삭제' }).textContent]).toEqual(['', ''])
+  // 스타일 글에는 다시 생성·말투·기록 링크·상태 같은 부가 표시를 두지 않는다
+  expect(screen.queryByRole('button', { name: /다시 생성/ })).toBeNull()
+  expect(screen.queryByLabelText('다시 생성할 때 쓸 말투')).toBeNull()
+  expect(screen.queryByText(/기록$/)).toBeNull()
+  expect(screen.queryByText('승인 대기')).toBeNull()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '승인' })) })
   expect(queueActions.approveVariantAction).toHaveBeenCalledExactlyOnceWith(70, false)
+})
+
+it('hides a deleted style card at once, says nothing on success, and brings it back with the reason on failure', async () => {
+  const { QueueCard } = await import('../src/app/queue/queue-card')
+  let finish!: (r: { ok: boolean; message: string }) => void
+  queueActions.deleteVariantAction.mockImplementationOnce(() => new Promise((res) => { finish = res }))
+  const props = { post: { ...post, id: 72, topic_group: 69, style_id: 3 }, media: [], canPublish: true, scheduledLabel: '',
+    variant: { styleName: '반전 한 줄', styleDescription: null, ready: true } }
+  const { unmount } = render(<Frame><QueueCard {...props} /></Frame>)
+  fireEvent.click(screen.getByRole('button', { name: '삭제' }))
+  await act(async () => { fireEvent.submit(screen.getByLabelText('삭제 사유 (선택)').closest('form')!) })
+  // 서버 응답을 기다리지 않고 바로 사라진다
+  expect(screen.queryByText('반전 한 줄')).toBeNull()
+  await act(async () => { finish({ ok: true, message: '삭제했습니다.' }) })
+  expect(screen.queryByText('삭제했습니다.')).toBeNull()
+  unmount()
+
+  queueActions.deleteVariantAction.mockResolvedValueOnce({ ok: false, message: '지울 수 없는 상태입니다.' })
+  render(<Frame><QueueCard {...props} /></Frame>)
+  fireEvent.click(screen.getByRole('button', { name: '삭제' }))
+  await act(async () => { fireEvent.submit(screen.getByLabelText('삭제 사유 (선택)').closest('form')!) })
+  expect(screen.getByText('반전 한 줄')).toBeDefined()
+  expect(screen.getAllByText('지울 수 없는 상태입니다.').length).toBeGreaterThan(0)
 })

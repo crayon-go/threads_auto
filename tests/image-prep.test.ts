@@ -169,3 +169,19 @@ describe('image preparation with synthetic buffers and a mocked filesystem', () 
     expect(disk.unlink).not.toHaveBeenCalled()
   })
 })
+
+it('re-saves a compliant photo without its location and camera metadata when asked', async () => {
+  const file = '/synthetic/with-meta.jpg'
+  const bytes = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#6a93c1' } })
+    .withExif({ IFD0: { Make: 'SyntheticCam', Model: 'Model X' }, IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '37/1 33/1 0/1' } })
+    .jpeg().toBuffer()
+  expect((await sharp(bytes).metadata()).exif).toBeDefined()
+  disk.files.set(file, bytes)
+  // 규격에 맞으면 원래는 그대로 둔다
+  expect(await prepareImage(file, '/synthetic/out')).toMatchObject({ path: file, created: false })
+  const copy = await prepareImage(file, '/synthetic/out', { reencode: true })
+  expect(copy.created).toBe(true)
+  const meta = await sharp(disk.files.get(copy.path)!).metadata()
+  expect(meta.exif).toBeUndefined()
+  expect([meta.width, meta.height, meta.format]).toEqual([640, 480, 'jpeg'])
+})

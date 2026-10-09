@@ -20,10 +20,13 @@ const BOX = {
 export function MediaStrip({
   items,
   size = 'md',
+  quiet = false,
 }: {
   items: PostMediaView[]
   /** sm — 표 안의 한 줄. md — 승인 큐 카드 */
   size?: keyof typeof BOX
+  /** 문제없을 때의 안내 문구를 숨긴다 (변형본이 아닌 사진 경고는 그대로 보인다) */
+  quiet?: boolean
 }) {
   const [openAt, setOpenAt] = useState<number | null>(null)
 
@@ -72,6 +75,7 @@ export function MediaStrip({
           const images = items.filter((m) => m.kind === 'image')
           const missing = images.filter((m) => !m.isVerifiedVariant).length
           if (images.length === 0) return null
+          if (missing === 0 && quiet) return null
           return missing === 0 ? (
             <p className="mt-1 text-[13px] text-muted-foreground">
               검증된 변형본입니다. 누르면 참고용 원본과 비교할 수 있습니다.

@@ -151,6 +151,25 @@ export async function uploadMedia(
  * 된다" 는 제보의 원인이다. 지금은 넣기만 하고, 실행은 variation-queue 가 동시 5장까지
  * 돌린다. 카드는 진행 상황을 폴링해 그린다.
  */
+/**
+ * 인물 없음 사진을 AI 변형 없이 게시용으로 쓴다 — 메타데이터를 지운 사본을 만들어 바로 등록한다 (몇 초, 비용 없음).
+ * 인물 사진은 받지 않는다.
+ */
+export async function applyOriginalAction(assetId: number): Promise<ActionResult> {
+  const blocked = assetLifecycleError(assetId)
+  if (blocked) return { ok: false, message: blocked }
+  const asset = getDb().prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow | undefined
+  if (!asset) return { ok: false, message: '사진을 찾을 수 없습니다.' }
+  const { applyOriginalCopy } = await import('@/lib/services/media-variants')
+  const r = await applyOriginalCopy(asset)
+  // AI 변형본이 생겼을 때와 같이, 이 사진을 붙인 미게시 글을 새 사본으로 맞춘다
+  if (r.status === 'created') getDb().transaction(() => bindActiveVariantToPendingPosts(assetId)).immediate()
+  revalidatePath('/media')
+  revalidatePath('/queue')
+  if (r.status === 'created') return { ok: true, message: '원본 사본을 게시용으로 등록했습니다. 위치·기기 정보는 지웠습니다.' }
+  return { ok: false, message: 'reason' in r && r.reason ? r.reason : '원본 사본을 만들지 못했습니다.' }
+}
+
 export async function queueVariation(assetId: number): Promise<ActionResult> {
   const blocked = assetLifecycleError(assetId)
   if (blocked) return { ok: false, message: blocked }
@@ -299,6 +318,24 @@ export async function deleteAsset(assetId: number): Promise<ActionResult> {
   revalidatePath('/queue')
   revalidatePath('/posts')
   return r
+}
+
+/** 지금 화면에 보이는 사진을 한 번에 삭제함으로 옮긴다. 실패만 알린다 (kept 의 카드는 화면이 되살린다). */
+export async function deleteAssetsAction(ids: number[]): Promise<ActionResult & { kept: number[] }> {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
+    return { ok: false, message: '지울 사진을 확인할 수 없습니다. 화면을 새로고침하세요.', kept: [] }
+  }
+  const { cancelVariation } = await import('@/lib/services/variation-queue')
+  const { trashAssets } = await import('@/lib/services/media-manager')
+  for (const id of ids) cancelVariation(id)
+  const r = await trashAssets(ids)
+  revalidatePath('/media')
+  revalidatePath('/queue')
+  revalidatePath('/posts')
+  const failed = r.kept.length - r.reserved
+  if (!r.kept.length) return { ok: true, message: `${r.deleted}개를 삭제했습니다.`, kept: [] }
+  const parts = [r.reserved ? `게시 예정 ${r.reserved}개는 글에 붙어 있어 남겼습니다.` : '', failed ? `${failed}개는 지우지 못했습니다 — ${r.error}` : '']
+  return { ok: false, message: `${r.deleted}개를 삭제했습니다. ${parts.filter(Boolean).join(' ')}`, kept: r.kept }
 }
 
 /** 삭제함을 비운다. 되돌릴 수 없다. 글에 쓰인 사진은 게시 기록이라 남긴다. */

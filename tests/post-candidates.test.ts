@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createDraft } from '@/lib/services/composer'
 import { getPost, getPostMedia } from '@/lib/services/queue'
-import { candidateBatches, chooseVariant, deleteVariant, discardBatch, requestCandidates, topicAngles } from '../src/lib/services/post-candidates'
+import { candidateBatches, chooseVariant, deleteVariant, discardBatch, discardTopic, requestCandidates, topicAngles } from '../src/lib/services/post-candidates'
 import { stylePreferences, styleCatalog, upsertStyle } from '../src/lib/services/writing-styles'
 import { listDeletionRules } from '../src/lib/services/deletion-rules'
 import { db } from './setup'
@@ -136,4 +136,20 @@ it('mixes the style catalog each time and keeps liked styles in it', () => {
   expect(a[0].name).toBe('Liked style')
   expect(a.map((x) => x.name)).not.toEqual(b.map((x) => x.name))
   expect(upsertStyle(' liked  style ', 'other')).toBe(liked)
+})
+
+it('deletes one whole topic at once, releasing its photo and leaving other topics alone', async () => {
+  mocks.usable.mockReturnValue([{}, {}])
+  const r = requestCandidates({ topics: 2, media: 1 })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  const [first, second] = leads(r.batchId)
+  expect(discardTopic(first, '주제가 너무 뻔하다')).toMatchObject({ ok: true, message: expect.stringContaining('주제의 글 5개를 지웠습니다') })
+  expect(group(first)).toEqual([])
+  expect(db.prepare('SELECT status, used_by_post_id AS o FROM media_assets WHERE filename=?').get('t1.jpg')).toEqual({ status: 'inbox', o: null })
+  expect(group(second)).toHaveLength(5)
+  expect(listDeletionRules().map((x) => x.rule)).toEqual(['주제가 너무 뻔하다'])
+  // 주제 삭제는 스타일 탓이 아니라 기록하지 않는다
+  expect(stylePreferences()).toEqual([])
+  expect(discardTopic(first, null)).toMatchObject({ ok: false })
 })
