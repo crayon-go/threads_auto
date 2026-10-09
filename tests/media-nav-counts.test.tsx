@@ -21,8 +21,8 @@ it('counts photos the way the media tabs do', () => {
     ('c','/s/c','image','inbox','passed','person',NULL,NULL), ('d','/s/d','image','inbox','blocked','person',NULL,NULL),
     ('e','/s/e','image','inbox','passed','scene',NULL,'2026-10-01T00:00:00Z'), ('f','/s/f','image','inbox','passed','scene','2026-10-01T00:00:00Z',NULL),
     ('g','/s/g','image','used','passed','scene',NULL,NULL), ('h','/s/h','image','inbox','passed',NULL,NULL,NULL)`)
-  // 게시에 쓴 사진(g)은 메시지 → 사용한 이미지라 세지 않는다. 미분류(h)는 전체에만 들어간다
-  expect(mediaNavCounts()).toEqual({ total: 5, scene: 2, person: 1, blocked: 1, aside: 1, archived: 1 })
+  // 전체는 보관한 사진(e)까지 센다. 게시에 쓴 사진(g)과 삭제한 사진(f)은 빼고, 미분류(h)는 전체에만 들어간다
+  expect(mediaNavCounts()).toEqual({ total: 6, scene: 2, person: 1, blocked: 1, aside: 1, archived: 1 })
 })
 
 it('shows the counts next to 미디어 and each media tab in the sidebar', () => {
