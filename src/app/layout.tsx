@@ -5,6 +5,7 @@ import { AppShell } from '@/components/app-shell'
 import { HeaderStatus } from '@/components/header-status'
 import { ActionNoticeBanner, ActionNoticeProvider } from '@/components/action-notice'
 import { getPendingCount } from '@/lib/services/queue'
+import { mediaNavCounts, type MediaNavCounts } from '@/lib/services/media-counts'
 import { backgroundActive, backgroundStatus, resumeBackgroundWork } from '@/lib/services/background-work'
 import { LiveRefresh } from '@/components/live-refresh'
 
@@ -34,7 +35,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   const pendingCount = { posts: getPendingCount('post'), replies: getPendingCount('reply') }
   // 서버가 뒤에서 게시·초안을 처리하는 동안 화면을 몇 초마다 다시 그린다. 꺼졌다 켜져 멈춘 요청도 여기서 이어 간다
   let working = false
+  let mediaCounts: MediaNavCounts | null = null
   try {
+    mediaCounts = mediaNavCounts()
     resumeBackgroundWork()
     working = backgroundActive(backgroundStatus())
   } catch {
@@ -48,7 +51,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       </head>
       <body className={`${firaSans.variable} ${firaCode.variable} antialiased`}>
         <ActionNoticeProvider>
-          <AppShell pendingCount={pendingCount} headerStatus={<HeaderStatus />}>
+          <AppShell pendingCount={pendingCount} mediaCounts={mediaCounts} headerStatus={<HeaderStatus />}>
             <LiveRefresh active={working} />
             <ActionNoticeBanner />
             {children}

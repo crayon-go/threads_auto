@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { IconButton } from '@/components/button'
 import { ThemeToggle } from '@/components/theme-toggle'
+import type { MediaNavCounts } from '@/lib/services/media-counts'
 
 type NavItem = {
   href: string
@@ -34,9 +35,11 @@ type NavItem = {
    * `?view=` 로 구분하는 이유: 미디어의 하위 화면들은 같은 페이지의 필터라서 통계·업로드·
    * 검사 패널을 공유한다. 라우트를 쪼개면 그 공통 부분이 화면마다 갈라진다.
    */
-  children?: { view: string; label: string }[]
+  children?: { view: string; label: string; count?: keyof MediaNavCounts }[]
   /** 승인 대기 수를 옆에 띄운다 — 게시물과 답글은 큐가 따로라 수도 따로 센다 */
   badge?: keyof PendingCounts
+  /** 사진 개수를 옆에 흐리게 띄운다 (할 일이 아니라 재고라 승인 대기 배지와 모양을 달리한다) */
+  count?: keyof MediaNavCounts
 }
 
 export type PendingCounts = { posts: number; replies: number }
@@ -53,13 +56,14 @@ const NAV: NavItem[] = [
     href: '/media',
     label: '미디어',
     icon: Images,
+    count: 'total',
     // 인물 유무는 게시할 때 갈라 쓰는 기준이라 카테고리보다 한 단계 위에 둔다
     children: [
-      { view: 'scene', label: '인물 없음' },
-      { view: 'person', label: '인물' },
-      { view: 'blocked', label: '격리' },
-      { view: 'aside', label: '보관한 사진' },
-      { view: 'archived', label: '삭제함' },
+      { view: 'scene', label: '인물 없음', count: 'scene' },
+      { view: 'person', label: '인물', count: 'person' },
+      { view: 'blocked', label: '격리', count: 'blocked' },
+      { view: 'aside', label: '보관한 사진', count: 'aside' },
+      { view: 'archived', label: '삭제함', count: 'archived' },
     ],
   },
   { href: '/studio', label: '이미지 생성', icon: Wand2 },
@@ -81,10 +85,12 @@ function isActive(pathname: string, href: string) {
  */
 export function AppShell({
   pendingCount,
+  mediaCounts,
   headerStatus,
   children,
 }: {
   pendingCount: PendingCounts
+  mediaCounts: MediaNavCounts | null
   headerStatus: ReactNode
   children: ReactNode
 }) {
@@ -111,7 +117,7 @@ export function AppShell({
       >
         <BrandHeader />
         <div className="flex-1 overflow-y-auto">
-          <NavListWithView pathname={pathname} pendingCount={pendingCount} />
+          <NavListWithView pathname={pathname} pendingCount={pendingCount} mediaCounts={mediaCounts} />
         </div>
       </aside>
 
@@ -133,7 +139,7 @@ export function AppShell({
               <BrandHeader />
               <IconButton icon={X} label="메뉴 닫기" onClick={() => setOpen(false)} />
             </div>
-            <NavListWithView pathname={pathname} pendingCount={pendingCount} />
+            <NavListWithView pathname={pathname} pendingCount={pendingCount} mediaCounts={mediaCounts} />
           </div>
         </div>
       ) : null}
@@ -162,7 +168,7 @@ export function AppShell({
  * Suspense 를 요구하므로 이 조각만 떼어 감싼다 (지금 모든 페이지가 force-dynamic 이라
  * 실제로 지연되지는 않는다).
  */
-function NavListWithView(props: { pathname: string; pendingCount: PendingCounts }) {
+function NavListWithView(props: { pathname: string; pendingCount: PendingCounts; mediaCounts: MediaNavCounts | null }) {
   return (
     <Suspense fallback={<NavList {...props} view="" />}>
       <NavListInner {...props} />
@@ -170,7 +176,7 @@ function NavListWithView(props: { pathname: string; pendingCount: PendingCounts 
   )
 }
 
-function NavListInner(props: { pathname: string; pendingCount: PendingCounts }) {
+function NavListInner(props: { pathname: string; pendingCount: PendingCounts; mediaCounts: MediaNavCounts | null }) {
   const view = useSearchParams().get('view') ?? ''
   return <NavList {...props} view={view} />
 }
@@ -178,15 +184,19 @@ function NavListInner(props: { pathname: string; pendingCount: PendingCounts }) 
 function NavList({
   pathname,
   pendingCount,
+  mediaCounts,
   view,
 }: {
   pathname: string
   pendingCount: PendingCounts
+  mediaCounts: MediaNavCounts | null
   view: string
 }) {
+  const stock = (key?: keyof MediaNavCounts) =>
+    key && mediaCounts ? <span className="tnum font-mono text-[13px] text-muted-foreground">{mediaCounts[key]}</span> : null
   return (
     <nav aria-label="주요 메뉴" className="flex flex-col gap-0.5 p-2">
-      {NAV.map(({ href, label, icon: Icon, children, badge }) => {
+      {NAV.map(({ href, label, icon: Icon, children, badge, count: countKey }) => {
         const active = isActive(pathname, href)
         const count = badge ? pendingCount[badge] : 0
         return (
@@ -212,7 +222,7 @@ function NavList({
                 >
                   {count}
                 </span>
-              ) : null}
+              ) : stock(countKey)}
             </Link>
 
             {active && children
@@ -229,7 +239,8 @@ function NavList({
                           : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                       }`}
                     >
-                      {sub.label}
+                      <span className="flex-1">{sub.label}</span>
+                      {stock(sub.count)}
                     </Link>
                   )
                 })
