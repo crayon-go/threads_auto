@@ -35,6 +35,7 @@ export function isCategoryKey(v: unknown): v is CategoryKey {
  */
 export const PERSON_CATEGORIES = {
   stewardess: '스튜어디스',
+  selfie: '셀카',
 } as const
 
 export type PersonCategoryKey = keyof typeof PERSON_CATEGORIES
