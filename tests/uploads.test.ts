@@ -9,6 +9,7 @@ import { saveUpload, scanInbox, recheck, restoreAsset, trashAsset, type MediaAss
 import { uploadMedia } from '../src/app/media/actions'
 import * as actions from '../src/app/media/actions'
 import { UploadForm } from '../src/app/media/upload-form'
+import { ScanButton } from '../src/app/media/scan-button'
 import { INBOX_DIR, INBOX_PERSON_DIR, UPLOAD_DIR } from '../src/lib/media/paths'
 import { BROWSER_UPLOAD_MAX_FILE_BYTES as MAX, BROWSER_UPLOAD_MAX_TOTAL_BYTES, BROWSER_UPLOAD_MAX_FILES,
   SERVER_ACTION_BODY_SIZE, validateBrowserUploads } from '../src/lib/media/upload-rules'
@@ -497,23 +498,20 @@ function submit() {
 }
 
 describe('controlled upload form handlers', () => {
-  it('clears stale scan feedback when selecting or starting a new upload', async () => {
-    const scan = vi.spyOn(actions, 'scanNow').mockResolvedValue({ ok: true, message: 'old scan result' })
+  it('keeps the scan button separate and shows only the latest upload result', async () => {
     const send = vi.spyOn(actions, 'uploadMedia').mockResolvedValue({ ok: true, message: 'new upload result', files: [
       { index: 0, name: 'photo.png', ok: true, message: 'saved', assetId: 1 },
     ] })
     try {
-      const button = formElements().find((element) => element.props.children === 'inbox 다시 스캔')!
-      ;(button.props.onClick as () => void)()
-      await Promise.all(hooks.pending)
-      expect(formElements().find((element) => element.props.role === 'status')?.props.children).toBe('old scan result')
+      // 스캔은 진행을 직접 보여 주는 ScanButton 이 맡는다
+      expect(formElements().some((element) => element.type === ScanButton)).toBe(true)
       choose([new File(['synthetic'], 'photo.png')])
       expect(formElements().find((element) => element.props.role === 'status')).toBeUndefined()
       submit()
       expect(formElements().find((element) => element.props.role === 'status')).toBeUndefined()
       await Promise.all(hooks.pending)
       expect(formElements().find((element) => element.props.role === 'status')?.props.children).toBe('new upload result')
-    } finally { scan.mockRestore(); send.mockRestore() }
+    } finally { send.mockRestore() }
   })
 
   it('retains failed files, keys and subject after partial and thrown-network outcomes, removing only confirmed indices', async () => {

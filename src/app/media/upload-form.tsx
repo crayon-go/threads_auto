@@ -1,17 +1,16 @@
 'use client'
 
 import { useRef, useState, useTransition } from 'react'
-import { RefreshCw, Upload } from 'lucide-react'
+import { Upload } from 'lucide-react'
 import { Alert } from '@/components/ui'
 import { Button } from '@/components/button'
 import { Field } from '@/components/form'
 import { validateBrowserUploads } from '@/lib/media/upload-rules'
-import { scanNow, uploadMedia, type ActionResult, type UploadResult } from './actions'
+import { uploadMedia, type UploadResult } from './actions'
+import { ScanButton } from './scan-button'
 
 export function UploadForm() {
   const [state, setState] = useState<UploadResult | null>(null)
-  const [scanResult, setScanResult] = useState<ActionResult | null>(null)
-  const [scanning, startScan] = useTransition()
   const [sending, startUpload] = useTransition()
   const [files, setFiles] = useState<File[]>([])
   const [subject, setSubject] = useState<'scene' | 'person'>('scene')
@@ -19,8 +18,8 @@ export function UploadForm() {
   const keys = useRef(new Map<File, string>())
   const busy = useRef(false)
 
-  // 마지막 동작의 결과만 보여 준다
-  const shown = scanResult ?? state
+  // 업로드 결과. 스캔 결과는 ScanButton 이 따로 보여 준다
+  const shown = state
 
   return (
     <div className="flex flex-col gap-3">
@@ -28,7 +27,6 @@ export function UploadForm() {
         onSubmit={(event) => {
           event.preventDefault()
           if (busy.current) return
-          setScanResult(null)
           setState(null)
           const invalid = validateBrowserUploads(files)
           if (invalid) {
@@ -76,14 +74,13 @@ export function UploadForm() {
             type="file"
             multiple
             accept=".jpg,.jpeg,.png,.mp4,.mov"
-            disabled={sending || scanning}
+            disabled={sending}
             onChange={(event) => {
               if (busy.current) return
               const added = Array.from(event.target.files ?? [])
               added.forEach((file) => keys.current.set(file, crypto.randomUUID()))
               setFiles((current) => [...current, ...added])
               setState(null)
-              setScanResult(null)
               event.target.value = ''
             }}
             className="w-full cursor-pointer rounded-[var(--radius-md)] border border-border bg-card px-2.5 py-2 text-[15px] file:mr-2 file:cursor-pointer file:rounded-[var(--radius-sm)] file:border-0 file:bg-muted file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-foreground"
@@ -95,7 +92,7 @@ export function UploadForm() {
             {files.map((file) => (
               <li key={keys.current.get(file)} className="flex items-center justify-between gap-2">
                 <span className="min-w-0 break-all font-mono">{file.name}</span>
-                <Button type="button" size="sm" variant="ghost" disabled={sending || scanning}
+                <Button type="button" size="sm" variant="ghost" disabled={sending}
                   aria-label={`${file.name} 선택 제거`}
                   onClick={() => {
                     if (busy.current) return
@@ -103,8 +100,7 @@ export function UploadForm() {
                     keys.current.delete(file)
                     if (files.length === 1) setRetry(null)
                     setState(null)
-                    setScanResult(null)
-                  }}>제거</Button>
+                        }}>제거</Button>
               </li>
             ))}
           </ul>
@@ -118,7 +114,7 @@ export function UploadForm() {
           </p>
         ) : null}
 
-        <fieldset disabled={sending || scanning || retry !== null} className="flex flex-wrap items-center gap-3">
+        <fieldset disabled={sending || retry !== null} className="flex flex-wrap items-center gap-3">
           <legend className="sr-only">인물 유무</legend>
           <label className="flex cursor-pointer items-center gap-1.5 text-sm">
             <input type="radio" name="subject" value="scene" checked={subject === 'scene'} onChange={() => { if (!busy.current && !retry) setSubject('scene') }} className="accent-foreground" />
@@ -131,27 +127,10 @@ export function UploadForm() {
         </fieldset>
 
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" variant="primary" icon={Upload} disabled={sending || scanning || files.length === 0}>
+          <Button type="submit" variant="primary" icon={Upload} disabled={sending || files.length === 0}>
             {sending ? '업로드 중...' : '업로드'}
           </Button>
-          <Button
-            type="button"
-            icon={RefreshCw}
-            disabled={sending || scanning}
-            onClick={() => {
-              if (busy.current) return
-              busy.current = true
-              setState(null)
-              setScanResult(null)
-              startScan(async () => {
-                try { setScanResult(await scanNow()) }
-                catch { setScanResult({ ok: false, message: '스캔 결과를 확인하지 못했습니다. 다시 시도하세요.' }) }
-                finally { busy.current = false }
-              })
-            }}
-          >
-            {scanning ? '스캔 중...' : 'inbox 다시 스캔'}
-          </Button>
+          <ScanButton disabled={sending} onStart={() => setState(null)} />
         </div>
       </form>
 

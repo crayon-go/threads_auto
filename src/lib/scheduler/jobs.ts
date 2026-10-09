@@ -24,7 +24,7 @@ import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
 import { GENERATION_WINDOW, generationSlotTiming } from '@/lib/scheduler/generation-window'
 export { planToday } from '@/lib/scheduler/planner'
-import { scanInbox } from '@/lib/services/media-manager'
+import { runScan } from '@/lib/services/inbox-scan'
 import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetrics } from '@/lib/services/metrics-collector'
@@ -257,7 +257,8 @@ export async function publishDue(): Promise<void> {
 
 /** media/inbox 를 훑어 새 파일을 대장에 등록한다 (Finder 로 넣어도 반영되게) */
 export async function scanMedia(): Promise<void> {
-  await scanInbox()
+  // 화면의 스캔 버튼과 같은 실행을 쓴다 — 둘이 겹쳐 같은 파일을 동시에 등록하지 않게
+  await runScan()
 }
 
 /* ── 4-1. media-screener ──────────────────────────────────── */

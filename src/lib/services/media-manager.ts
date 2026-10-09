@@ -118,10 +118,15 @@ export type ScanResult = {
   rejected: { filename: string; reason: string }[]
 }
 
-export async function scanInbox(): Promise<ScanResult> {
+/** 스캔 진행 — 새 파일 등록(new) 다음에 등록된 파일 확인(check). 파일마다 한 번 부른다 */
+export type ScanStep = { phase: 'new' | 'check'; done: number; total: number; added: number; current: string | null }
+
+export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<ScanResult> {
   await ensureMediaDirs()
   const db = getDb()
   const result: ScanResult = { added: 0, missing: 0, skipped: [], rejected: [] }
+  // 먼저 새 파일만 추려 몇 개인지 알린다 — 대량으로 넣었을 때 얼마나 남았는지 보여야 한다
+  const fresh: { subject: 'scene' | 'person'; name: string; abs: string }[] = []
   for (const [dir, subject] of [[INBOX_DIR, 'scene'], [INBOX_PERSON_DIR, 'person']] as const) {
     let entries: string[]
     try {
@@ -135,33 +140,42 @@ export async function scanInbox(): Promise<ScanResult> {
       const abs = path.join(dir, name)
       // Archived rows retain their unique path and must never be reimported.
       if (db.prepare('SELECT id FROM media_assets WHERE path=?').get(abs)) continue
-      const kind = detectKind(name)
-      if (!kind) { result.skipped.push(name); continue }
-      const stat = await fs.stat(abs).catch(() => null)
-      if (!stat?.isFile()) continue
-      const hash = await fileDigest(abs).catch(() => null)
-      if (!hash) continue
-      let reason: string | null
-      try {
-        reason = validateSize(kind, stat.size) ?? (kind === 'image' ? await imageRejectReason(abs) : null)
-      } catch (error) {
-        if (!isImagePrepBusy(error)) throw error
-        result.skipped.push(name)
-        continue
-      }
-      if (await fileDigest(abs).catch(() => null) !== hash) continue
-      const inserted = db.prepare(`INSERT INTO media_assets
-        (filename, path, kind, bytes, status, note, subject, source_sha256, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${SQL_NOW}) ON CONFLICT(path) DO NOTHING`)
-        .run(name, abs, kind, stat.size, reason ? 'rejected' : 'inbox', reason, subject, hash)
-      if (inserted.changes) {
-        result.added++
-        if (reason) result.rejected.push({ filename: name, reason })
-      }
+      fresh.push({ subject, name, abs })
+    }
+  }
+  let done = 0
+  for (const { subject, name, abs } of fresh) {
+    onStep?.({ phase: 'new', done, total: fresh.length, added: result.added, current: name })
+    done++
+    if (db.prepare('SELECT id FROM media_assets WHERE path=?').get(abs)) continue
+    const kind = detectKind(name)
+    if (!kind) { result.skipped.push(name); continue }
+    const stat = await fs.stat(abs).catch(() => null)
+    if (!stat?.isFile()) continue
+    const hash = await fileDigest(abs).catch(() => null)
+    if (!hash) continue
+    let reason: string | null
+    try {
+      reason = validateSize(kind, stat.size) ?? (kind === 'image' ? await imageRejectReason(abs) : null)
+    } catch (error) {
+      if (!isImagePrepBusy(error)) throw error
+      result.skipped.push(name)
+      continue
+    }
+    if (await fileDigest(abs).catch(() => null) !== hash) continue
+    const inserted = db.prepare(`INSERT INTO media_assets
+      (filename, path, kind, bytes, status, note, subject, source_sha256, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${SQL_NOW}) ON CONFLICT(path) DO NOTHING`)
+      .run(name, abs, kind, stat.size, reason ? 'rejected' : 'inbox', reason, subject, hash)
+    if (inserted.changes) {
+      result.added++
+      if (reason) result.rejected.push({ filename: name, reason })
     }
   }
   const tracked = listAssets()
+  let checked = 0
   for (const asset of tracked) {
+    onStep?.({ phase: 'check', done: checked++, total: tracked.length, added: result.added, current: asset.filename })
     if (assetLifecycleError(asset.id)) continue
     const hash = await fileDigest(asset.path).catch(() => null)
     if (hash === asset.source_sha256 && hash !== null) continue

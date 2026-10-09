@@ -433,7 +433,15 @@ describe('source identity and screening CAS', () => {
     expect(manager.listAssets()).toMatchObject([{ filename: 'ready.png', status: 'inbox', note: null }])
     expect(mock.files).toEqual(files)
 
-    expect(await manager.scanInbox()).toEqual({ added: 1, missing: 0, skipped: [], rejected: [] })
+    // 진행 — 새 파일만 세고(이미 등록된 ready.png 는 빼고), 다음에 등록된 파일을 하나씩 확인한다
+    const steps: { phase: string; done: number; total: number; current: string | null }[] = []
+    expect(await manager.scanInbox((step) => steps.push({ phase: step.phase, done: step.done, total: step.total, current: step.current })))
+      .toEqual({ added: 1, missing: 0, skipped: [], rejected: [] })
+    expect(steps).toEqual([
+      { phase: 'new', done: 0, total: 1, current: 'busy.png' },
+      { phase: 'check', done: 0, total: 2, current: expect.any(String) },
+      { phase: 'check', done: 1, total: 2, current: expect.any(String) },
+    ])
     expect(db.prepare('SELECT * FROM media_assets WHERE path=?').get(busyPath)).toMatchObject({ status: 'inbox', note: null })
     expect(mock.files).toEqual(files)
   })

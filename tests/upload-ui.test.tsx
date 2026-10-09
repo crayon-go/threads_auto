@@ -4,8 +4,12 @@ import { builtinEnvironments, type EnvironmentReturn } from 'vitest/environments
 import { UploadForm } from '../src/app/media/upload-form'
 import type { UploadResult } from '../src/app/media/actions'
 
-const actions = vi.hoisted(() => ({ uploadMedia: vi.fn(), scanNow: vi.fn() }))
+const actions = vi.hoisted(() => ({
+  uploadMedia: vi.fn(), scanNow: vi.fn(),
+  scanProgressAction: vi.fn(async () => ({ running: false, step: null, startedAt: null, last: null })),
+}))
 vi.mock('../src/app/media/actions', () => actions)
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/lib/media/upload-rules', async () => import('../src/lib/media/upload-rules'))
 
 // Keep the shared memory-DB setup in node/SSR mode, then mount against a local DOM.

@@ -16,34 +16,31 @@ import {
   assetLifecycleError,
   relatedAssetPosts,
   saveUpload,
-  scanInbox,
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
 import { bindActiveVariantToPendingPosts, invalidateMediaPost } from '@/lib/services/media-bindings'
 import type { MediaVariantRow } from '@/lib/services/media-variants'
 import { getSettings } from '@/lib/settings'
 import type { VariationProgress } from '@/lib/services/variation-queue'
+import type { ScanProgress } from '@/lib/services/inbox-scan'
 
 export type ActionResult = { ok: boolean; message: string }
 export type UploadResult = ActionResult & {
   files: Array<{ index: number; name: string; ok: boolean; message: string; assetId?: number }>
 }
 
-/** '지금 스캔' 버튼 — 잡을 기다리지 않고 inbox 를 즉시 반영한다. */
-export async function scanNow(): Promise<ActionResult> {
-  const r = await scanInbox()
-  revalidatePath('/media')
+/** 'inbox 다시 스캔' — 시작만 하고 돌아온다. 진행은 scanProgressAction 으로 묻는다 (대량이면 수 분 걸린다). */
+export async function scanNow(): Promise<ScanProgress> {
+  const { startScan } = await import('@/lib/services/inbox-scan')
+  return startScan()
+}
 
-  const rejected = r.rejected.length ? ` 게시 불가 ${r.rejected.length}개 — ${r.rejected[0].reason}` : ''
-  if (r.added === 0 && r.missing === 0) {
-    const skipped = r.skipped.length ? ` (지원하지 않는 파일 ${r.skipped.length}개는 건너뜀)` : ''
-    return { ok: true, message: `새로 추가된 파일이 없습니다.${skipped}` }
-  }
-  const parts = [r.added ? `신규 ${r.added}개` : '', r.missing ? `사라짐 ${r.missing}개` : '']
-  return {
-    ok: r.rejected.length === 0,
-    message: `스캔 완료 — ${parts.filter(Boolean).join(', ')}.${rejected}`,
-  }
+/** 스캔 진행. 끝났으면 화면을 다시 그리도록 미디어 경로를 무효화한다 */
+export async function scanProgressAction(): Promise<ScanProgress> {
+  const { scanProgress } = await import('@/lib/services/inbox-scan')
+  const p = scanProgress()
+  if (!p.running) revalidatePath('/media')
+  return p
 }
 
 /** 파일을 고친 뒤 다시 검사한다. 통과하면 게시 대상으로 되돌린다. */
