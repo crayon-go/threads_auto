@@ -345,73 +345,82 @@ export default async function MediaPage({
             미디어 라이브러리 — {VIEWS[view]}
           </CardTitle>
 
-          {hasCats ? (
-            <nav aria-label="카테고리" className="mb-2 flex flex-wrap items-center gap-1">
-              <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
-              {Object.entries(catTable).map(([key, label]) => {
-                const n = catCounts.get(key) ?? 0
-                if (onlyFilledCats && n === 0 && cat !== key) return null
-                return (
-                  <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={cat === key} />
-                )
-              })}
-              {uncategorized > 0 || cat === 'none' ? (
-                <FilterPill
-                  href={href({ cat: 'none' })}
-                  label="카테고리 없음"
-                  count={uncategorized}
-                  active={cat === 'none'}
-                  tone="warn"
-                />
+          {/* 필터 두 종류를 한 판에 줄로 나눠 둔다 — 붙어 있으면 한 카테고리가 줄바꿈된 것처럼 보였다 */}
+          {hasCats || varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
+            <div className="mb-3 divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-muted/40">
+              {hasCats ? (
+                <nav aria-label="카테고리" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 text-xs font-semibold text-foreground">카테고리</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
+                    {Object.entries(catTable).map(([key, label]) => {
+                      const n = catCounts.get(key) ?? 0
+                      if (onlyFilledCats && n === 0 && cat !== key) return null
+                      return (
+                        <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={cat === key} />
+                      )
+                    })}
+                    {uncategorized > 0 || cat === 'none' ? (
+                      <FilterPill
+                        href={href({ cat: 'none' })}
+                        label="카테고리 없음"
+                        count={uncategorized}
+                        active={cat === 'none'}
+                        tone="warn"
+                      />
+                    ) : null}
+                  </div>
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <Link
+                      href={href({ cats: false })}
+                      aria-current={!onlyFilledCats ? 'true' : undefined}
+                      className={!onlyFilledCats ? 'font-semibold text-foreground' : 'hover:text-foreground'}
+                    >
+                      전체 보기
+                    </Link>
+                    <span aria-hidden>·</span>
+                    <Link
+                      href={href({ cats: true })}
+                      aria-current={onlyFilledCats ? 'true' : undefined}
+                      className={onlyFilledCats ? 'font-semibold text-foreground' : 'hover:text-foreground'}
+                    >
+                      사진 있는 것만
+                    </Link>
+                  </span>
+                </nav>
               ) : null}
-              <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
-                <Link
-                  href={href({ cats: false })}
-                  aria-current={!onlyFilledCats ? 'true' : undefined}
-                  className={!onlyFilledCats ? 'font-semibold text-foreground' : 'hover:text-foreground'}
-                >
-                  전체 보기
-                </Link>
-                <span aria-hidden>·</span>
-                <Link
-                  href={href({ cats: true })}
-                  aria-current={onlyFilledCats ? 'true' : undefined}
-                  className={onlyFilledCats ? 'font-semibold text-foreground' : 'hover:text-foreground'}
-                >
-                  사진 있는 것만
-                </Link>
-              </span>
-            </nav>
-          ) : null}
-
-          {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
-          {varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
-            <nav aria-label="변형 상태" className="mb-2 flex flex-wrap items-center gap-1">
-              <span className="mr-1 text-xs text-muted-foreground">변형</span>
-              <FilterPill href={href({ var: null })} label="전체" count={beforeVar} active={!varFilter} />
-              <FilterPill
-                href={href({ var: 'done' })}
-                label={VARS.done}
-                count={varCounts.done}
-                active={varFilter === 'done'}
-                tone="success"
-              />
-              <FilterPill
-                href={href({ var: 'none' })}
-                label={VARS.none}
-                count={varCounts.none}
-                active={varFilter === 'none'}
-              />
-              {varCounts.failed > 0 || varFilter === 'failed' ? (
-                <FilterPill
-                  href={href({ var: 'failed' })}
-                  label={VARS.failed}
-                  count={varCounts.failed}
-                  active={varFilter === 'failed'}
-                  tone="danger"
-                />
+              {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
+              {varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
+                <nav aria-label="변형 상태" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 text-xs font-semibold text-foreground">변형</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ var: null })} label="전체" count={beforeVar} active={!varFilter} />
+                    <FilterPill
+                      href={href({ var: 'done' })}
+                      label={VARS.done}
+                      count={varCounts.done}
+                      active={varFilter === 'done'}
+                      tone="success"
+                    />
+                    <FilterPill
+                      href={href({ var: 'none' })}
+                      label={VARS.none}
+                      count={varCounts.none}
+                      active={varFilter === 'none'}
+                    />
+                    {varCounts.failed > 0 || varFilter === 'failed' ? (
+                      <FilterPill
+                        href={href({ var: 'failed' })}
+                        label={VARS.failed}
+                        count={varCounts.failed}
+                        active={varFilter === 'failed'}
+                        tone="danger"
+                      />
+                    ) : null}
+                  </div>
+                </nav>
               ) : null}
-            </nav>
+            </div>
           ) : null}
 
           {cat && shown.length > 0 ? (
