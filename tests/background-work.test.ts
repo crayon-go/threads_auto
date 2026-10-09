@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDraft } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
-import { REPLY_GAP_MS, backgroundStatus, cancelPublish, cancelQueuedDrafts, drainPublishes, publishEtas, replyGapUntil, requestDrafts, requestPublish, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
+import { REPLY_GAP_MS, backgroundStatus, cancelPublish, cancelQueuedDrafts, drainPublishes, publishEtas, replyGapUntil, requestDrafts, requestPublish, requestRegenerate, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
 import { getReply } from '../src/lib/services/reply-monitor'
+import { beginGeneration, endGeneration } from '../src/lib/services/post-safety'
 import { db } from './setup'
 
-const mocks = vi.hoisted(() => ({ publish: vi.fn(), draft: vi.fn() }))
+const mocks = vi.hoisted(() => ({ publish: vi.fn(), draft: vi.fn(), regenerate: vi.fn() }))
+vi.mock('@/lib/services/content-generator', () => ({ regeneratePost: mocks.regenerate }))
 vi.mock('@/lib/services/publisher', () => ({ publishPost: mocks.publish }))
 vi.mock('@/lib/services/reply-monitor', async () => ({ ...(await import('../src/lib/services/reply-monitor')), draftRequestedReply: mocks.draft }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }))
@@ -180,5 +182,51 @@ describe('pacing replies like a person', () => {
     const b = approved('b')
     db.prepare("UPDATE posts SET publish_requested_at='2026-01-15T12:00:00Z', publish_request_revision=content_revision WHERE id=?").run(a.id)
     expect(dueForPublish('2026-01-16T00:00:00Z').map((p) => p.id)).toEqual([b.id])
+  })
+})
+
+describe('regenerate in the background', () => {
+  const draft = () => {
+    const r = createDraft({ text: 'Original' }, { forceStatus: 'pending' })
+    if (!r.ok) throw new Error(r.error)
+    return getPost(r.id)!
+  }
+  beforeEach(() => {
+    // 실제 생성기처럼 — 첫 await 전에 생성 표시를 잡고, 끝나면 본문을 바꾸거나 표시만 푼다
+    mocks.regenerate.mockReset().mockImplementation((id: number, opts: { expectedRevision: number }) => {
+      const claim = beginGeneration(id, opts.expectedRevision)
+      if (!claim.ok) return Promise.resolve({ ok: false, skipped: true, error: claim.error })
+      return (async () => {
+        const outcome = await hold(id) as { ok: boolean; error?: string }
+        if (outcome.ok) db.prepare('UPDATE posts SET text=?, content_revision=content_revision+1, generation_token=NULL, generation_started_at=NULL WHERE id=?').run('Rewritten', id)
+        else endGeneration(id, claim.token, claim.revision)
+        return outcome
+      })()
+    })
+  })
+
+  it('returns as soon as the post is marked as generating, and the page keeps refreshing until it is done', async () => {
+    const p = draft()
+    expect(await requestRegenerate(p.id, { expectedRevision: p.content_revision })).toEqual({ ok: true })
+    expect(getPost(p.id)?.generation_token).not.toBeNull()
+    expect(backgroundStatus().generating).toBe(1)
+    expect(await requestRegenerate(p.id, { expectedRevision: getPost(p.id)!.content_revision })).toMatchObject({ ok: false, error: expect.stringContaining('만드는 중') })
+    held[0].done({ ok: true })
+    await vi.waitFor(() => expect(getPost(p.id)?.text).toBe('Rewritten'))
+    expect(backgroundStatus().generating).toBe(0)
+  })
+
+  it('leaves the failure on the post so the card can show it', async () => {
+    const p = draft()
+    await requestRegenerate(p.id, { expectedRevision: p.content_revision })
+    held[0].done({ ok: false, error: 'Synthetic overload' })
+    await vi.waitFor(() => expect(getPost(p.id)?.error).toBe('다시 생성하지 못했습니다: Synthetic overload'))
+    expect(getPost(p.id)?.text).toBe('Original')
+  })
+
+  it('says why at once when it could not start', async () => {
+    const p = draft()
+    expect(await requestRegenerate(p.id, { expectedRevision: p.content_revision - 1 })).toMatchObject({ ok: false, error: expect.stringContaining('변경') })
+    expect(getPost(p.id)?.generation_token).toBeNull()
   })
 })

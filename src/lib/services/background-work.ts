@@ -16,6 +16,8 @@ import { after } from 'next/server'
 import { getDb } from '@/lib/db'
 import { logWarn } from '@/lib/activity-log'
 import { SQL_NOW } from '@/lib/time'
+import type { PostAngle } from '@/lib/services/content-generator'
+import type { VoiceKey } from '@/lib/services/voice'
 
 const DRAFT_WORKERS = 2
 const STALE_MINUTES = 10
@@ -261,6 +263,43 @@ export function drainReplyDrafts(): Promise<void> {
   return drafting
 }
 
+/* ── 글 다시 생성 ──────────────────────────────────────── */
+
+export type RegenerateOptions = { angle?: PostAngle; voice?: VoiceKey; extraInstruction?: string; expectedRevision: number }
+
+/**
+ * 글 본문을 뒤에서 다시 쓴다. 생성 표시(generation_token)는 돌아가기 전에 잡는다 — 그래야 화면이 바로 '생성 중' 을 그린다.
+ * 표시를 잡지 못했으면(다른 생성 중·글이 바뀜) 그 이유를 바로 돌려준다. 실패는 글의 error 에 남겨 카드가 보여 준다.
+ */
+export async function requestRegenerate(postId: number, opts: RegenerateOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { regeneratePost } = await import('@/lib/services/content-generator')
+  const db = getDb()
+  const state = () => db.prepare('SELECT generation_token, content_revision FROM posts WHERE id=?').get(postId) as
+    { generation_token: string | null; content_revision: number } | undefined
+  if (state()?.generation_token) return { ok: false, error: '이미 본문을 만드는 중입니다. 끝나면 카드가 바뀝니다.' }
+  const run = regeneratePost(postId, opts)
+  const claimed = state()
+  if (!claimed?.generation_token) {
+    const r = await run
+    return r.ok ? { ok: true } : { ok: false, error: r.error }
+  }
+  inBackground(async () => {
+    let error: string | null = null
+    try {
+      const r = await run
+      if (!r.ok) error = r.error
+    } catch (e) {
+      error = message(e)
+    }
+    if (!error) return
+    logWarn('generator', `뒤에서 다시 생성 실패 #${postId}`, { error })
+    // 그사이 사람이 고쳤으면(판이 바뀌었으면) 덮지 않는다
+    db.prepare(`UPDATE posts SET error=?, updated_at=${SQL_NOW} WHERE id=? AND generation_token IS NULL AND content_revision=?`)
+      .run(`다시 생성하지 못했습니다: ${error}`, postId, claimed.content_revision)
+  })
+  return { ok: true }
+}
+
 /* ── 화면이 보는 상태 ─────────────────────────────────── */
 
 export type BatchProgress = { total: number; done: number; made: number; skipped: number; flagged: number; failed: number }
@@ -275,6 +314,8 @@ export type BackgroundStatus = {
   batch: BatchProgress | null
   /** 만드는 중인 글 후보 묶음 수 (메시지 승인 큐의 여러 개 생성) */
   candidateBatches: number
+  /** 본문을 만드는 중인 글 수 (다시 생성 등) */
+  generating: number
 }
 
 export function backgroundStatus(): BackgroundStatus {
@@ -297,11 +338,13 @@ export function backgroundStatus(): BackgroundStatus {
     batch,
     candidateBatches: (db.prepare(`SELECT COUNT(*) AS n FROM candidate_batches WHERE finished_at IS NULL
       AND julianday(created_at) >= julianday('now','-30 minutes')`).get() as { n: number }).n,
+    generating: (db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE generation_token IS NOT NULL
+      AND julianday(generation_started_at) >= julianday('now','-30 minutes')`).get() as { n: number }).n,
   }
 }
 
 export const backgroundActive = (s: BackgroundStatus) =>
-  s.publishOrder.length + s.draftOrder.length + s.drafting.length + s.candidateBatches > 0
+  s.publishOrder.length + s.draftOrder.length + s.drafting.length + s.candidateBatches + s.generating > 0
 
 /** 서버가 꺼졌다 켜져 멈춘 요청을 이어서 처리한다. 화면을 그릴 때 부른다. */
 export function resumeBackgroundWork(): void {

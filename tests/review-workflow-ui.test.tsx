@@ -345,3 +345,26 @@ it('hides a deleted style card at once, says nothing on success, and brings it b
   expect(screen.getByText('반전 한 줄')).toBeDefined()
   expect(screen.getAllByText('지울 수 없는 상태입니다.').length).toBeGreaterThan(0)
 })
+
+it('starts a rewrite without waiting, shows it as generating from the server mark, and only reports failures', async () => {
+  const { QueueCard } = await import('../src/app/queue/queue-card')
+  queueActions.regenerateAction.mockReset().mockResolvedValueOnce({ ok: true, message: '본문을 다시 쓰고 있습니다.' })
+  const props = { post, media: [], canPublish: true, scheduledLabel: '' }
+  const view = render(<Frame><QueueCard {...props} /></Frame>)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '다시 생성' })) })
+  expect(queueActions.regenerateAction).toHaveBeenCalledExactlyOnceWith(7, { voice: undefined, expectedRevision: 3 })
+  expect(screen.queryByText('본문을 다시 쓰고 있습니다.')).toBeNull()
+
+  // 서버가 다시 그리면 생성 표시가 남아 있는 동안 '생성 중' 이고 다른 버튼은 잠긴다
+  const started = new Date(Date.now() - 12_000).toISOString()
+  view.rerender(<Frame><QueueCard {...props} post={{ ...post, content_revision: 4, generation_token: 'synthetic', generation_started_at: started }} /></Frame>)
+  expect(screen.getByRole('button', { name: /생성 중… 1[2-3]초/ })).toBeDefined()
+  expect((screen.getByRole('button', { name: '승인' }) as HTMLButtonElement).disabled).toBe(true)
+  view.rerender(<Frame><QueueCard {...props} post={{ ...post, content_revision: 5, error: '다시 생성하지 못했습니다: Synthetic overload' }} /></Frame>)
+  expect(screen.getByText('다시 생성하지 못했습니다: Synthetic overload')).toBeDefined()
+  expect(screen.getByRole('button', { name: '다시 생성' })).toBeDefined()
+
+  queueActions.regenerateAction.mockResolvedValueOnce({ ok: false, message: '재생성 실패: 글이 변경됐습니다.' })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '다시 생성' })) })
+  expect(screen.getAllByText('재생성 실패: 글이 변경됐습니다.').length).toBeGreaterThan(0)
+})

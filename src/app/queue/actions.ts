@@ -12,7 +12,6 @@ import { z } from 'zod'
 import {
   ANGLES,
   generateSelfThreadText,
-  regeneratePost,
   suggestTopicTag,
   type MediaPlan,
   type PostAngle,
@@ -103,27 +102,24 @@ export async function generatePostAction(
   return { ok: true, message: `주제 ${topics}개를 만들고 있습니다 (주제마다 스타일 ${STYLES_PER_TOPIC}개). 다 되면 주제마다 마음에 드는 스타일을 승인하세요. 그동안 다른 버튼은 그대로 쓸 수 있습니다.` }
 }
 
-/** 이미 있는 초안의 본문을 다시 생성한다. 붙어 있는 미디어는 그대로 둔다. */
+/**
+ * 이미 있는 초안의 본문을 다시 생성한다. 붙어 있는 미디어는 그대로 둔다.
+ * 30~60초를 기다리지 않는다 — 생성 표시만 잡고 돌아가고 서버가 뒤에서 쓴다 (그동안 다른 버튼을 그대로 쓴다).
+ */
 export async function regenerateAction(
   postId: number,
   opts: { angle?: PostAngle; voice?: VoiceKey; extra?: string; expectedRevision: number },
 ): Promise<ActionResult> {
-  if (!Number.isInteger(opts.expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 생성하세요.' }
-  const result = await regeneratePost(postId, {
+  if (!Number.isSafeInteger(postId) || !Number.isInteger(opts.expectedRevision)) return { ok: false, message: '화면을 새로고침하고 다시 생성하세요.' }
+  const { requestRegenerate } = await import('@/lib/services/background-work')
+  const r = await requestRegenerate(postId, {
     angle: opts.angle,
     voice: opts.voice,
     extraInstruction: opts.extra,
     expectedRevision: opts.expectedRevision,
   })
   revalidateAll()
-  if (!result.ok) return { ok: false, message: `재생성 실패: ${result.error}` }
-  if (result.reviewReasons?.length) return { ok: true, message: `다시 썼습니다. 확인 후 승인해 주세요. ${result.reviewReasons.join(' / ')}` }
-  return {
-    ok: true,
-    message: result.mocked
-      ? '목업 문장으로 채웠습니다. Claude 키를 설정하세요.'
-      : `${ANGLES[result.angle].label} 결 · ${VOICES[result.voice].label} 말투로 다시 썼습니다.`,
-  }
+  return r.ok ? { ok: true, message: '본문을 다시 쓰고 있습니다.' } : { ok: false, message: `재생성 실패: ${r.error}` }
 }
 
 /** 게시된 내 글에 이어쓸 초안을 AI로 만든다 (게시물 화면). */

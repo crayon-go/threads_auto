@@ -87,7 +87,9 @@ export function QueueCard({
   // 어느 작업이 돌고 있는지 화면에서 구분돼야 한다.
   const [regenerating, startRegenerate] = useTransition()
   // 재생성도 30~60초 걸린다 — 스피너만으로는 멈춘 것과 구분되지 않는다
-  const regenSec = useElapsed(regenerating)
+  // 다시 생성은 서버가 뒤에서 한다 — 버튼은 바로 끝나고, 글의 생성 표시가 남아 있는 동안 '생성 중' 이다
+  const generating = regenerating || Boolean(post.generation_token)
+  const regenSec = useElapsed(generating, post.generation_started_at)
   const [result, setResult] = useState<ActionResult | null>(null)
   const [editing, setEditing] = useState(false)
   // 재생성 시 바꿀 말투. '' 면 기존 말투를 그대로 쓴다.
@@ -309,7 +311,7 @@ export function QueueCard({
             <Button
               size="sm"
               icon={RefreshCw}
-              loading={regenerating}
+              loading={generating}
               disabled={busy || editing || rejecting || !canRegenerate}
               title={
                 isReply
@@ -319,18 +321,24 @@ export function QueueCard({
                     : '같은 미디어로 본문만 다시 씁니다 (30~60초)'
               }
               onClick={() =>
-                startRegenerate(() =>
-                  report(() => isReply
-                    ? regenerateReplyAction(post.id, post.content_revision)
-                    : regenerateAction(post.id, {
-                      voice: nextVoice === '' ? undefined : (nextVoice as VoiceKey),
-                      expectedRevision: post.content_revision,
-                    })),
-                )
+                startRegenerate(async () => {
+                  let r: ActionResult
+                  try {
+                    r = await (isReply
+                      ? regenerateReplyAction(post.id, post.content_revision)
+                      : regenerateAction(post.id, {
+                        voice: nextVoice === '' ? undefined : (nextVoice as VoiceKey),
+                        expectedRevision: post.content_revision,
+                      }))
+                  } catch { r = { ok: false, message: ACTION_NETWORK_ERROR } }
+                  // 시작한 것은 카드의 '생성 중' 이 보여 준다 — 알림은 실패만
+                  setResult(r.ok ? null : r)
+                  if (!r.ok) notify({ postId: post.id, ...r })
+                })
               }
               className="tnum"
             >
-              {regenerating ? `생성 중… ${regenSec}초` : empty ? 'AI 생성' : '다시 생성'}
+              {generating ? `생성 중… ${regenSec}초` : empty ? 'AI 생성' : '다시 생성'}
             </Button>
             {isReply ? null : (
               <select
@@ -416,7 +424,7 @@ export function QueueCard({
             </p>
           ) : null}
 
-          {regenerating ? (
+          {generating && !post.generation_token ? (
             <p aria-live="polite" className="mt-2 text-xs text-muted-foreground">
               {isReply ? '댓글에 맞는 답글을 새로 쓰는 중입니다.' : '본문을 쓰는 중입니다.'} 보통 30~60초 걸립니다.
             </p>
