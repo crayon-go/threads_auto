@@ -118,19 +118,6 @@ export function ScreenPanel({
                 ) : null}
               </>
             ) : null}
-            <Button
-              size="sm"
-              icon={ScanEye}
-              loading={starting}
-              disabled={pending === 0 || !claudeReady || screenRunning}
-              onClick={() => runAndTrack(screenAll)}
-            >
-              {screenRunning
-                ? `검사 중… 남은 ${progress?.screen.remaining ?? pending}장`
-                : pending === 0
-                  ? '검사 대기 없음'
-                  : `미검사 ${pending}장 검사`}
-            </Button>
           </div>
         }
       >
@@ -138,6 +125,29 @@ export function ScreenPanel({
       </CardTitle>
 
       <div className="flex flex-col gap-2 text-[15px]">
+        {/* 검사를 안 하면 사진이 글에 안 쓰이고 카테고리도 비어 있다 — 버튼이 제목 옆에 작게 있어 못 보고 지나쳤다 */}
+        {pending > 0 || screenRunning ? (
+          <div className="flex flex-wrap items-center gap-3 rounded-[var(--radius-md)] border-2 p-3"
+            style={{ borderColor: 'var(--status-pending)', background: 'color-mix(in srgb, var(--status-pending) 10%, var(--c-card))' }}>
+            <div className="min-w-0 flex-1">
+              <p className="tnum font-semibold">
+                {screenRunning ? `검사 중 — 남은 ${progress?.screen.remaining ?? pending}장` : `검사 대기 ${pending}장`}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                검사를 마친 사진만 글에 쓰이고, 인물 없는 사진은 이때 카테고리가 매겨집니다. 사진마다 Claude 비용이 듭니다.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              icon={ScanEye}
+              loading={starting || screenRunning}
+              disabled={pending === 0 || !claudeReady || screenRunning}
+              onClick={() => runAndTrack(screenAll)}
+            >
+              {screenRunning ? '검사 중…' : `미검사 ${pending}장 검사`}
+            </Button>
+          </div>
+        ) : null}
         <p className="text-muted-foreground">
           사진을 <code className="font-mono">media/inbox</code>(인물 없음)나{' '}
           <code className="font-mono">media/inbox_person</code>(인물)에 넣으면 매일 새벽 03:40 에 한

@@ -9,15 +9,32 @@
  * 음식은 완성된 것을 먹는 장면(식당·카페·상차림)이다.
  */
 export const CATEGORIES = {
-  animal: '동물',
-  landscape: '풍경',
-  food: '음식',
-  fitness: '운동',
+  // 먹고 마시는 것
+  food: '식사',
+  cafe: '카페',
+  dessert: '디저트·빵',
+  drink: '술·음료',
   cooking: '요리',
+  // 바깥 풍경 — '풍경' 하나로는 너무 넓어 쪼갠다. 예전에 매긴 landscape 는 남겨 둔다
+  sky: '하늘·노을',
+  sea: '바다·강',
+  nature: '자연·꽃',
+  city: '도시·거리',
+  landscape: '풍경',
   travel_kr: '국내여행',
   travel_abroad: '해외여행',
+  transport: '비행기·교통',
+  // 일상과 취향
+  animal: '동물',
+  fitness: '운동',
+  home: '집·인테리어',
+  study: '공부·작업',
+  book: '책',
+  culture: '전시·공연',
   hobby: '취미',
   fashion: '패션',
+  beauty: '뷰티',
+  shopping: '쇼핑·물건',
   etc: '기타',
 } as const
 

@@ -306,3 +306,26 @@ it('deletes only the photos shown in the selected category, hiding them at once 
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
   expect(screen.queryByRole('button', { name: /전체 삭제/ })).toBeNull()
 })
+
+it('shows the library 60 photos a page, keeping counts for all of them and starting filters again from page 1', async () => {
+  mocks.assets.mockReturnValue(Array.from({ length: 130 }, (_, i) => ({ ...row, id: 1000 - i, filename: `p${i}.jpg`, category: i % 2 ? 'cafe' : 'sky' })))
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', page: '2' }) }))
+  const ids = [...view.container.querySelectorAll('[data-asset-id]')].map((el) => Number((el as HTMLElement).dataset.assetId))
+  expect(ids).toHaveLength(60)
+  expect(ids[0]).toBe(940)
+  expect(screen.getByText('61–120 / 130장')).toBeDefined()
+  const pager = within(screen.getByRole('navigation', { name: '쪽' }))
+  expect(pager.getByRole('link', { name: '2' }).getAttribute('aria-current')).toBe('page')
+  expect(pager.getByRole('link', { name: '다음' }).getAttribute('href')).toBe('/media?view=scene&page=3#library')
+  expect(pager.getByRole('link', { name: '이전' }).getAttribute('href')).toBe('/media?view=scene#library')
+  // 개수와 필터 링크는 전체를 기준으로 하고, 필터를 바꾸면 첫 쪽부터 본다
+  const cats = within(screen.getByRole('navigation', { name: '카테고리' }))
+  expect(cats.getByRole('link', { name: '카페 65' }).getAttribute('href')).toBe('/media?view=scene&cat=cafe')
+  expect(cats.getByRole('link', { name: '하늘·노을 65' })).toBeDefined()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', page: '99' }) }))
+  expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(10)
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'cafe' }) }))
+  expect(within(screen.getByRole('navigation', { name: '쪽' })).getByRole('link', { name: '1' }).getAttribute('aria-current')).toBe('page')
+  expect(screen.getByRole('button', { name: '카페 전체 삭제 (65개)' })).toBeDefined()
+})

@@ -35,6 +35,8 @@ import { AsideMedia } from './aside-media'
 
 export const dynamic = 'force-dynamic'
 
+const PAGE_SIZE = 60
+
 /**
  * 라이브러리 하위 화면. 인물 유무는 게시 때 갈라 쓰는 기준이라 카테고리보다 한 단계
  * 위에 두고 사이드바(app-shell)의 하위 메뉴로 고른다. 여기서는 라벨과 필터만 맡는다.
@@ -61,7 +63,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -232,8 +234,14 @@ export default async function MediaPage({
   const beforeVar = shown.length
   if (varFilter) shown = shown.filter((v) => varOf(v) === varFilter)
 
+  // 한 화면에 수천 장을 그리면 브라우저가 느려진다 — 개수·필터·카테고리 삭제는 전체로, 카드는 쪽마다 그린다
+  const pageCount = Math.max(1, Math.ceil(shown.length / PAGE_SIZE))
+  const requested = Number(params.page)
+  const page = Number.isSafeInteger(requested) ? Math.min(Math.max(requested, 1), pageCount) : 1
+  const pageItems = shown.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
@@ -241,6 +249,8 @@ export default async function MediaPage({
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
     if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
+    // 필터를 바꾸면 첫 쪽으로 간다. 쪽만 바꿀 때는 page 를 준다
+    if (patch.page && patch.page > 1) q.set('page', String(patch.page))
     const qs = q.toString()
     return qs ? `/media?${qs}` : '/media'
   }
@@ -322,6 +332,8 @@ export default async function MediaPage({
 
         {/* 변형 진행 상황은 카드마다 묻지 않고 여기서 한 번 폴링해 나눠 준다 */}
         <VariationTracker initial={variationProgress()}>
+        {/* 쪽을 넘기면 화면 맨 위가 아니라 라이브러리 처음으로 간다 */}
+        <div id="library" className="scroll-mt-[calc(var(--header-height)+8px)]">
         <Card as="section">
           <CardTitle
             icon={Images}
@@ -349,8 +361,8 @@ export default async function MediaPage({
           {hasCats || varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
             <div className="mb-3 divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-muted/40">
               {hasCats ? (
-                <nav aria-label="카테고리" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2.5 py-2">
-                  <span className="w-14 shrink-0 text-xs font-semibold text-foreground">카테고리</span>
+                <nav aria-label="카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">카테고리</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
                     {Object.entries(catTable).map(([key, label]) => {
@@ -370,7 +382,7 @@ export default async function MediaPage({
                       />
                     ) : null}
                   </div>
-                  <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <span className="flex items-center gap-1 pt-1.5 text-xs text-muted-foreground">
                     <Link
                       href={href({ cats: false })}
                       aria-current={!onlyFilledCats ? 'true' : undefined}
@@ -391,8 +403,8 @@ export default async function MediaPage({
               ) : null}
               {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
               {varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
-                <nav aria-label="변형 상태" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2.5 py-2">
-                  <span className="w-14 shrink-0 text-xs font-semibold text-foreground">변형</span>
+                <nav aria-label="변형 상태" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">변형</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     <FilterPill href={href({ var: null })} label="전체" count={beforeVar} active={!varFilter} />
                     <FilterPill
@@ -465,17 +477,45 @@ export default async function MediaPage({
                 : undefined}
             />
           ) : (
-            <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              {shown.map((v, i) => (
-                // 첫 줄(최대 5장)만 priority — 그 아래는 lazy 로 둔다
-                <AssetCard key={v.id} asset={v} priority={i < 5} variationDisabledReason={variationDisabledReason} />
-              ))}
-            </ul>
+            <>
+              <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                {pageItems.map((v, i) => (
+                  // 첫 줄(최대 5장)만 priority — 그 아래는 lazy 로 둔다
+                  <AssetCard key={v.id} asset={v} priority={i < 5} variationDisabledReason={variationDisabledReason} />
+                ))}
+              </ul>
+              {pageCount > 1 ? <Pager page={page} pageCount={pageCount} total={shown.length} href={(n) => `${href({ page: n })}#library`} /> : null}
+            </>
           )}
         </Card>
+        </div>
         </VariationTracker>
       </div>
     </>
+  )
+}
+
+/** 쪽 번호. 지금 쪽 앞뒤 2쪽과 처음·끝만 보여 준다 */
+function Pager({ page, pageCount, total, href }: { page: number; pageCount: number; total: number; href: (n: number) => string }) {
+  const near = new Set([1, pageCount, page - 2, page - 1, page, page + 1, page + 2].filter((n) => n >= 1 && n <= pageCount))
+  const pages = [...near].sort((a, b) => a - b)
+  const cell = 'tnum inline-flex min-h-[44px] min-w-[36px] items-center justify-center rounded-[var(--radius-md)] border px-2 text-sm font-semibold md:min-h-[32px]'
+  const from = (page - 1) * PAGE_SIZE + 1
+  return (
+    <nav aria-label="쪽" className="mt-3 flex flex-wrap items-center justify-center gap-1">
+      {page > 1 ? <Link href={href(page - 1)} className={`${cell} border-border hover:bg-muted`}>이전</Link> : null}
+      {pages.map((n, i) => (
+        <span key={n} className="contents">
+          {i > 0 && n - pages[i - 1] > 1 ? <span aria-hidden className="px-1 text-muted-foreground">…</span> : null}
+          <Link href={href(n)} aria-current={n === page ? 'page' : undefined}
+            className={`${cell} ${n === page ? 'border-foreground bg-foreground text-background' : 'border-border hover:bg-muted'}`}>
+            {n}
+          </Link>
+        </span>
+      ))}
+      {page < pageCount ? <Link href={href(page + 1)} className={`${cell} border-border hover:bg-muted`}>다음</Link> : null}
+      <span className="tnum ml-2 text-xs text-muted-foreground">{from}–{Math.min(page * PAGE_SIZE, total)} / {total}장</span>
+    </nav>
   )
 }
 
