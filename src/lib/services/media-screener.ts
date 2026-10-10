@@ -86,14 +86,18 @@ const CATEGORY_GUIDE = [
   '사진의 주제에 가장 가까운 카테고리 키를 하나 고른다:',
   '- food(식사 — 밥·면·고기 등 끼니 음식, 식당 상차림) / cafe(카페 — 카페 공간이나 커피가 주제) / dessert(디저트·빵 — 케이크·빵·아이스크림) / drink(술·음료 — 술잔·칵테일·병 음료)',
   '- cooking(요리 — 만드는 과정: 주방·조리·재료 손질)',
-  '- sky(하늘·노을 — 하늘이 주인공) / sea(바다·강 — 바다·강·호수·해변) / nature(자연·꽃 — 산·숲·공원·꽃·식물) / city(도시·거리 — 거리·건물·골목·야경)',
-  '- travel_kr(국내 여행지 — 한글 간판·한국 관광지) / travel_abroad(해외 여행지 — 외국 문자·거리·명소) / transport(비행기·교통 — 비행기·공항·기차·차창)',
-  '  여행지에서 찍었어도 하늘·바다·음식이 주인공이면 그 카테고리를 고른다. 여행 분위기 자체가 주제일 때만 여행을 고른다.',
+  '- sky(하늘·노을 — 낮 하늘·구름·노을이 주인공) / night(밤·야경 — 밤하늘·달·야경) / sea(바다·강 — 바다·강·호수·해변)',
+  '- nature(자연·숲 — 산·숲·나무·공원·잔디) / flower(꽃 — 꽃·꽃다발·꽃나무) / city(도시·거리 — 거리·건물·골목)',
+  '- hotel(숙소·리조트 — 호텔 방·리조트·수영장·숙소 창밖)',
+  '- travel_kr(국내 여행지 — 한글 간판·한국 관광지) / travel_abroad(해외 여행지 — 외국 문자·거리·명소) / transport(비행기·교통 — 비행기·기내 창·공항·기차·버스·차창)',
+  '  여행지에서 찍었어도 하늘·바다·음식·숙소가 주인공이면 그 카테고리를 고른다. 여행지라는 것 자체가 주제일 때만 여행을 고른다.',
   '- animal(동물) / fitness(운동 — 헬스·러닝·요가·등산 등)',
   '- home(집·인테리어 — 방·침대·소품·창가) / study(공부·작업 — 노트북·필기·책상 작업) / book(책 — 책·독서가 주제)',
-  '- culture(전시·공연 — 전시회·공연·영화관·팝업) / hobby(취미 — 악기·게임·공예·사진 찍기 등)',
+  '- culture(전시·공연 — 전시회·공연·영화관·팝업) / celebration(기념일·선물 — 생일 케이크·초·크리스마스 장식·선물·편지)',
+  '- hobby(취미 — 악기·게임·공예·사진 찍기 등)',
   '- fashion(패션 — 옷·신발·가방·코디) / beauty(뷰티 — 화장품·네일·향수) / shopping(쇼핑·물건 — 산 물건·포장·매장)',
-  '- landscape(풍경 — 위 풍경 카테고리 어디에도 딱 맞지 않는 넓은 전경) / etc(어디에도 맞지 않을 때)',
+  '- capture(캡처·메모 — 휴대폰 화면 캡처·TV 화면·메모·영수증·글귀가 주인공)',
+  '- etc(어디에도 맞지 않을 때)',
   '여러 카테고리에 걸치면 사진에서 가장 크게 찍힌 주제를 따른다. 확신이 없으면 etc.',
 ].join('\n')
 
@@ -303,7 +307,7 @@ export function countScreenStates(): Record<ScreenState, number> {
  * `limit` 을 두는 이유: 273장을 한 번에 돌리면 30분 넘게 붙잡고 있게 된다. 잡은 매일 돌아
  * 남은 것을 이어서 처리하고, 잘린 장수는 로그에 남겨 조용한 누락이 되지 않게 한다.
  */
-export async function screenPending(limit = 200): Promise<ScreenRunResult> {
+export async function screenPending(limit = 200, run?: { stop: () => boolean; onDone: (ok: boolean) => void }): Promise<ScreenRunResult> {
   const queue = getDb()
     .prepare(
       `SELECT * FROM media_assets
@@ -325,16 +329,20 @@ export async function screenPending(limit = 200): Promise<ScreenRunResult> {
   let cursor = 0
   const worker = async () => {
     while (cursor < queue.length) {
+      // 취소하면 새로 집지 않는다. 이미 보내 둔 것은 끝까지 받는다 (중간에 끊으면 비용만 나간다)
+      if (run?.stop()) break
       const asset = queue[cursor++]
       try {
         const out = await screenAsset(asset)
         result[out.state]++
+        run?.onDone(true)
         if (out.state === 'blocked' && result.blockedExamples.length < 5) {
           result.blockedExamples.push({ filename: out.filename, reason: out.reason })
         }
       } catch (e) {
         // 실패는 pending 으로 남겨 다음 회차에 다시 본다 (통과로 넘기지 않는다)
         result.failed++
+        run?.onDone(false)
         logWarn('media', `사진 검사 실패 — 다음 회차에 다시 봅니다: ${asset.filename}`, { error: e })
       }
     }
@@ -353,41 +361,63 @@ export async function screenPending(limit = 200): Promise<ScreenRunResult> {
   return result
 }
 
+/** 전체 검사 진행 — 화면이 "340 / 1911장" 을 그린다. total 은 시작할 때 남아 있던 수다 */
+export type BulkScreenProgress = { running: boolean; total: number; done: number; failed: number; cancelling: boolean }
+
 /**
- * 사람이 '전체 검사' 를 누른 경우. 남은 것을 전부 볼 때까지 이어 돈다.
+ * 사람이 '전체 검사' 를 누른 경우. 남은 것을 전부 볼 때까지(또는 취소할 때까지) 이어 돈다.
  *
- * `void` 로 띄우고 기다리지 않는다 — 273장이면 20분이 넘어 Server Action 안에서 끝낼 수 없다.
- * 화면은 검사 상태 개수를 새로고침해서 진행을 본다.
+ * `void` 로 띄우고 기다리지 않는다 — 수백 장이면 수십 분이라 Server Action 안에서 끝낼 수 없다.
+ * 화면은 bulkScreenProgress() 를 물어 진행을 그린다.
  */
 export function startBulkScreen(): { started: boolean; pending: number } {
   const pending = countPendingScreen()
-  if (globalThis.__threadsAutoScreening) return { started: false, pending }
+  if (globalThis.__threadsAutoScreenRun?.running) return { started: false, pending }
   if (pending === 0) return { started: false, pending: 0 }
 
-  globalThis.__threadsAutoScreening = true
+  const run = { running: true, total: pending, done: 0, failed: 0, cancelling: false }
+  globalThis.__threadsAutoScreenRun = run
   void (async () => {
     try {
-      // 회차를 나눠 돈다 — 한 배치가 실패해도 다음 배치가 이어서 진행된다
-      for (let round = 0; round < 40; round++) {
-        const r = await screenPending(30)
+      // 회차를 나눠 돈다 — 한 배치가 실패해도 다음 배치가 이어서 진행된다.
+      // 한 회차에서 하나도 못 봤으면(전부 실패) 멈춘다 — 같은 실패를 끝없이 되풀이하지 않게
+      while (!run.cancelling) {
+        const r = await screenPending(30, {
+          stop: () => run.cancelling,
+          onDone: (ok) => { if (ok) run.done++; else run.failed++ },
+        })
         if (r.remaining === 0 || r.passed + r.blocked + r.skipped === 0) break
       }
+      if (run.cancelling) logInfo('media', `전체 사진 검사 취소: ${run.done}/${run.total}장까지 검사`)
     } catch (e) {
       logError('media', '전체 사진 검사 중 예외', { error: e })
     } finally {
-      globalThis.__threadsAutoScreening = false
+      run.running = false
     }
   })()
   return { started: true, pending }
 }
 
+/** 전체 검사를 멈춘다. 지금 보내 둔 몇 장은 끝까지 받고 멈춘다. */
+export function cancelBulkScreen(): boolean {
+  const run = globalThis.__threadsAutoScreenRun
+  if (!run?.running) return false
+  run.cancelling = true
+  return true
+}
+
 export function isBulkScreenRunning(): boolean {
-  return globalThis.__threadsAutoScreening === true
+  return globalThis.__threadsAutoScreenRun?.running === true
+}
+
+export function bulkScreenProgress(): BulkScreenProgress {
+  const run = globalThis.__threadsAutoScreenRun
+  return run ? { ...run } : { running: false, total: 0, done: 0, failed: 0, cancelling: false }
 }
 
 declare global {
   // dev HMR 로 모듈이 다시 평가돼도 같은 실행이 두 번 뜨지 않게 전역에 둔다
-  var __threadsAutoScreening: boolean | undefined
+  var __threadsAutoScreenRun: BulkScreenProgress | undefined
   var __threadsAutoCategorizing: boolean | undefined
   var __threadsAutoCategorizeState: CategorizeState | undefined
 }

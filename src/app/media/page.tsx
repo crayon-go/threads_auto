@@ -533,13 +533,14 @@ function FilterPill({
   active: boolean
   tone?: 'default' | 'warn' | 'success' | 'danger'
 }) {
+  // 사진이 있는 칸은 진하게, 0 인 칸은 테두리 없이 흐리게 — 둘이 비슷해 구분이 안 됐다
   const idle = {
-    default: 'border-border text-muted-foreground hover:bg-muted',
+    default: 'border-foreground/30 bg-card text-foreground shadow-sm hover:bg-muted',
     warn: 'border-[color-mix(in_srgb,var(--status-pending)_40%,transparent)] text-[var(--status-pending)] hover:bg-muted',
     success: 'border-[color-mix(in_srgb,var(--status-published)_40%,transparent)] text-[var(--status-published)] hover:bg-muted',
     danger: 'border-destructive/40 text-destructive hover:bg-muted',
   }[tone]
-  const empty = 'border-dashed border-border text-muted-foreground/60 hover:bg-muted'
+  const empty = 'border-transparent font-normal text-muted-foreground/45 hover:bg-muted hover:text-muted-foreground'
   return (
     <Link
       href={href}

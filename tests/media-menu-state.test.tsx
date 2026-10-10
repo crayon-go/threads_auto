@@ -59,13 +59,13 @@ vi.mock('../src/app/studio/actions', () => ({
 
 const asset: AssetView = {
   id: 1, filename: 'synthetic.jpg', kind: 'image', status: 'inbox', size: '1 KB', when: '방금',
-  screen: 'passed', screenReason: null, screenFlags: [], subject: 'scene', category: 'landscape', categoryLabel: '풍경',
+  screen: 'passed', screenReason: null, screenFlags: [], subject: 'scene', category: 'sky', categoryLabel: '하늘·노을',
   note: null, previewUrl: '/synthetic/source', fullUrl: '/synthetic/source', variationUrl: null,
   variationThumbUrl: null, activeVariantId: null, variants: [], variationError: null, variationGaveUp: false, usedByPostId: null,
 }
 const row: Partial<MediaAssetRow> = {
   id: 1, filename: asset.filename, kind: 'image', status: 'inbox', path: '/synthetic/source',
-  bytes: 1024, screen_state: 'passed', subject: 'scene', category: 'landscape', note: null,
+  bytes: 1024, screen_state: 'passed', subject: 'scene', category: 'sky', note: null,
   variation_attempts: 0, created_at: '2026-01-15T12:00:00Z', used_at: null,
 }
 
@@ -120,17 +120,17 @@ it('blocks creation for disabled settings, missing Azure, and used photos withou
 
 it('keeps variation and category resets visible for video-only and empty selected categories', async () => {
   mocks.assets.mockReturnValue([{ ...row, kind: 'video' }])
-  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'landscape', var: 'done' }) }))
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'sky', var: 'done' }) }))
   const variations = within(screen.getByRole('navigation', { name: '변형 상태' }))
-  expect(variations.getByRole('link', { name: '전체 1' }).getAttribute('href')).toBe('/media?view=scene&cat=landscape')
+  expect(variations.getByRole('link', { name: '전체 1' }).getAttribute('href')).toBe('/media?view=scene&cat=sky')
   expect(screen.getByRole('link', { name: '필터 해제' }).getAttribute('href')).toBe('/media?view=scene')
-  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'landscape' }) }))
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'sky' }) }))
   expect(view.container.querySelector('video')).not.toBeNull()
   expect(screen.queryByRole('button', { name: '변형 만들기' })).toBeNull()
 
   mocks.assets.mockReturnValue([])
-  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'landscape', var: 'done' }) }))
-  expect(screen.getByRole('link', { name: '풍경 0' }).getAttribute('aria-current')).toBe('page')
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'sky', var: 'done' }) }))
+  expect(screen.getByRole('link', { name: '하늘·노을 0' }).getAttribute('aria-current')).toBe('page')
   expect(screen.getByRole('navigation', { name: '변형 상태' })).toBeDefined()
   expect(screen.getByRole('link', { name: '필터 해제' }).getAttribute('href')).toBe('/media?view=scene')
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'none' }) }))
@@ -141,14 +141,14 @@ it('keeps variation and category resets visible for video-only and empty selecte
 it('shows empty categories muted by default and hides them only when asked', async () => {
   const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
   const cats = () => within(screen.getByRole('navigation', { name: '카테고리' }))
-  expect(cats().getByRole('link', { name: '풍경 1' }).className).not.toContain('border-dashed')
-  expect(cats().getByRole('link', { name: '동물 0' }).className).toContain('border-dashed')
+  expect(cats().getByRole('link', { name: '하늘·노을 1' }).className).toContain('text-foreground')
+  expect(cats().getByRole('link', { name: '동물 0' }).className).toContain('border-transparent')
   expect(cats().getByRole('link', { name: '동물 0' }).getAttribute('href')).toBe('/media?view=scene&cat=animal')
   expect(cats().getByRole('link', { name: '사진 있는 것만' }).getAttribute('href')).toBe('/media?view=scene&cats=has')
 
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cats: 'has', var: 'none' }) }))
   expect(cats().queryByRole('link', { name: '동물 0' })).toBeNull()
-  expect(cats().getByRole('link', { name: '풍경 1' }).getAttribute('href')).toBe('/media?view=scene&cat=landscape&var=none&cats=has')
+  expect(cats().getByRole('link', { name: '하늘·노을 1' }).getAttribute('href')).toBe('/media?view=scene&cat=sky&var=none&cats=has')
   expect(cats().getByRole('link', { name: '전체 보기' }).getAttribute('href')).toBe('/media?view=scene&var=none')
 
   mocks.assets.mockReturnValue([])
@@ -292,9 +292,9 @@ it('deletes only the photos shown in the selected category, hiding them at once 
   let finish: (r: unknown) => void = () => {}
   mocks.bulkDelete.mockReset().mockImplementation(() => new Promise((r) => { finish = r }))
   mocks.notify.mockReset()
-  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'landscape' }) }))
-  fireEvent.click(screen.getByRole('button', { name: '풍경 전체 삭제 (2개)' }))
-  expect(screen.getByText('풍경 2개를 삭제함으로 옮길까요? 게시 예정 1개는 남깁니다.')).toBeDefined()
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'sky' }) }))
+  fireEvent.click(screen.getByRole('button', { name: '하늘·노을 전체 삭제 (2개)' }))
+  expect(screen.getByText('하늘·노을 2개를 삭제함으로 옮길까요? 게시 예정 1개는 남깁니다.')).toBeDefined()
   fireEvent.click(screen.getByRole('button', { name: '2개 삭제' }))
   expect(mocks.bulkDelete).toHaveBeenCalledExactlyOnceWith([1, 2])
   const card = (id: number) => view.container.querySelector<HTMLElement>(`[data-asset-id="${id}"]`)!

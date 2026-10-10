@@ -83,7 +83,7 @@ export async function screenAll(): Promise<ActionResult> {
   }
   return {
     ok: true,
-    message: `${r.pending}장 검사를 시작했습니다. 백그라운드로 진행되니 잠시 뒤 새로고침하세요.`,
+    message: `${r.pending}장 검사를 시작했습니다.`,
   }
 }
 
@@ -409,7 +409,7 @@ export async function cancelCategorize(): Promise<ActionResult> {
 
 export type BulkProgress = {
   categorize: { running: boolean; total: number; done: number; failed: number }
-  screen: { running: boolean; remaining: number }
+  screen: { running: boolean; remaining: number; total: number; done: number; failed: number; cancelling: boolean }
 }
 
 /**
@@ -418,13 +418,23 @@ export type BulkProgress = {
  * 돌기 때문에 서버가 화면을 밀어 줄 방법이 없어 폴링으로 당겨 온다.
  */
 export async function bulkProgress(): Promise<BulkProgress> {
-  const { categorizeProgress, countPendingScreen, isBulkScreenRunning } = await import(
+  const { categorizeProgress, countPendingScreen, bulkScreenProgress } = await import(
     '@/lib/services/media-screener'
   )
   return {
     categorize: categorizeProgress(),
-    screen: { running: isBulkScreenRunning(), remaining: countPendingScreen() },
+    screen: { ...bulkScreenProgress(), remaining: countPendingScreen() },
   }
+}
+
+/** 전체 검사 취소 — 지금 보내 둔 몇 장은 끝까지 받고 멈춘다. 검사한 것은 그대로 남는다. */
+export async function cancelScreenAll(): Promise<ActionResult> {
+  const { cancelBulkScreen } = await import('@/lib/services/media-screener')
+  const stopped = cancelBulkScreen()
+  revalidatePath('/media')
+  return stopped
+    ? { ok: true, message: '검사를 멈춥니다. 지금 보내 둔 몇 장만 마저 받고 멈춥니다. 검사한 사진은 그대로 남습니다.' }
+    : { ok: true, message: '돌고 있는 검사가 없습니다.' }
 }
 
 /** 화면용 요약 — 총 용량은 목록 쿼리로는 안 나오므로 여기서 계산한다. */

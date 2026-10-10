@@ -144,7 +144,7 @@ function attachments(id: number) {
 beforeEach(() => {
   mock.files.clear()
   mock.forbidden.length = 0
-  mock.ai.mockReset().mockResolvedValue({ verdict: 'pass', flags: [], reason: 'synthetic pass', category: 'landscape' })
+  mock.ai.mockReset().mockResolvedValue({ verdict: 'pass', flags: [], reason: 'synthetic pass', category: 'sky' })
   mock.stat.mockReset().mockImplementation(async (p: string) => {
     if (!p.startsWith('/synthetic/media/')) { mock.forbidden.push(p); throw new Error('Not synthetic') }
     const bytes = mock.files.get(p)
@@ -648,7 +648,7 @@ describe('source identity and screening CAS', () => {
     if (change === 'source') mock.files.set(asset(id).path, Buffer.from('changed during AI'))
     if (change === 'archive') expect((await manager.trashAsset(id)).ok).toBe(true)
     if (change === 'publishing') db.prepare("UPDATE posts SET status='publishing' WHERE id=?").run(owner)
-    resolve({ verdict: 'pass', flags: [], reason: 'late AI', category: 'landscape' })
+    resolve({ verdict: 'pass', flags: [], reason: 'late AI', category: 'sky' })
     await rejected
     if (change === 'human') expect(asset(id)).toMatchObject({ screen_state: 'blocked', screen_reason: 'human wins' })
     if (change === 'source') expect(asset(id)).toMatchObject({ screen_state: 'pending', active_variant_id: null })
@@ -705,5 +705,34 @@ describe('set aside', () => {
     const queued = addAsset('queued.png')
     expect(manager.setAside(queued, true).ok).toBe(false)
     for (const id of [reserved, used, queued]) expect(asset(id).set_aside_at).toBeNull()
+  })
+})
+
+describe('bulk screening progress', () => {
+  it('counts how many of the waiting photos it has seen, and stops picking new ones when cancelled', async () => {
+    vi.useRealTimers()
+    const ids = Array.from({ length: 6 }, (_, i) => addAsset(`bulk-${i}.png`))
+    for (const id of ids) db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(id)
+    const release: (() => void)[] = []
+    mock.ai.mockImplementation(() => new Promise((done) => {
+      release.push(() => done({ verdict: 'pass', flags: [], reason: 'synthetic pass', category: 'sky' }))
+    }))
+    expect(screener.startBulkScreen()).toEqual({ started: true, pending: 6 })
+    expect(screener.startBulkScreen()).toMatchObject({ started: false })
+    await vi.waitFor(() => expect(release.length).toBeGreaterThan(0))
+    expect(screener.bulkScreenProgress()).toMatchObject({ running: true, total: 6, done: 0 })
+    const first = release.length
+    release.splice(0).forEach((go) => go())
+    await vi.waitFor(() => expect(screener.bulkScreenProgress().done).toBe(first))
+    expect(screener.cancelBulkScreen()).toBe(true)
+    expect(screener.bulkScreenProgress()).toMatchObject({ running: true, cancelling: true })
+    // 이미 보낸 것만 마저 받고 멈춘다
+    await vi.waitFor(() => expect(release.length).toBeGreaterThan(0))
+    const inFlight = release.length
+    release.splice(0).forEach((go) => go())
+    await vi.waitFor(() => expect(screener.bulkScreenProgress().running).toBe(false))
+    expect(screener.bulkScreenProgress()).toMatchObject({ total: 6, done: first + inFlight, cancelling: true })
+    expect(screener.countPendingScreen()).toBe(6 - first - inFlight)
+    expect(screener.cancelBulkScreen()).toBe(false)
   })
 })

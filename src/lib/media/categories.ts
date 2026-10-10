@@ -15,12 +15,14 @@ export const CATEGORIES = {
   dessert: '디저트·빵',
   drink: '술·음료',
   cooking: '요리',
-  // 바깥 풍경 — '풍경' 하나로는 너무 넓어 쪼갠다. 예전에 매긴 landscape 는 남겨 둔다
+  // 바깥 풍경 — '풍경' 하나로는 너무 넓어 쪼갰다 (사진 1,900장을 훑어 자주 나오는 것으로 나눴다)
   sky: '하늘·노을',
+  night: '밤·야경',
   sea: '바다·강',
-  nature: '자연·꽃',
+  nature: '자연·숲',
+  flower: '꽃',
   city: '도시·거리',
-  landscape: '풍경',
+  hotel: '숙소·리조트',
   travel_kr: '국내여행',
   travel_abroad: '해외여행',
   transport: '비행기·교통',
@@ -31,10 +33,12 @@ export const CATEGORIES = {
   study: '공부·작업',
   book: '책',
   culture: '전시·공연',
+  celebration: '기념일·선물',
   hobby: '취미',
   fashion: '패션',
   beauty: '뷰티',
   shopping: '쇼핑·물건',
+  capture: '캡처·메모',
   etc: '기타',
 } as const
 
