@@ -1,13 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { useDashboardRefresh } from '@/components/dashboard-refresh'
 import { History, Trash2, Wand2 } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
 import { JobPanel, POLL_MS, QUALITY_LABEL, isActive } from './job-panel'
 import { StudioForm, type ModelOption } from './studio-form'
-import { deleteJobAction, pollJobs, type ActionResult, type JobSnapshot } from './actions'
+import { deleteJobAction, type ActionResult, type JobSnapshot } from './actions'
+import { useStudioStatus } from '@/components/use-studio-status'
 
 export type JobHistoryView = {
   id: number
@@ -25,7 +26,7 @@ export type JobHistoryView = {
 
 /** Keep current/history identity in one place, so each job has at most one expanded panel. */
 export function StudioWorkspace({ models, disabled, jobs }: { models: ModelOption[]; disabled: boolean; jobs: JobHistoryView[] }) {
-  const router = useRouter()
+  const refreshDashboard = useDashboardRefresh()
   const [currentId, setCurrentId] = useState<number | null>(null)
   const [snapshots, setSnapshots] = useState<Record<number, JobSnapshot>>({})
   const watched = useRef(new Set(jobs.filter((job) => isActive(job.status)).map((job) => job.id)))
@@ -48,14 +49,14 @@ export function StudioWorkspace({ models, disabled, jobs }: { models: ModelOptio
         refresh = true
       }
     }
-    if (refresh) router.refresh()
-  }, [router])
+    if (refresh) refreshDashboard()
+  }, [refreshDashboard])
 
   const onCreated = useCallback((id: number) => {
     watched.current.add(id)
     setCurrentId(id)
-    router.refresh()
-  }, [router])
+    // start/retry actions already revalidate /studio and return its updated server tree.
+  }, [])
 
   return <>
     <Card as="section">
@@ -67,7 +68,7 @@ export function StudioWorkspace({ models, disabled, jobs }: { models: ModelOptio
     </Card>
     <JobHistory jobs={jobs} snapshots={snapshots} currentId={currentId} onSnapshots={onSnapshots} onCreated={onCreated} onDeleted={(id) => {
       if (id === currentId) setCurrentId(null)
-      router.refresh()
+      // deleteJobAction already revalidates /studio.
     }} />
   </>
 }
@@ -80,8 +81,9 @@ export function JobHistory({ jobs, snapshots, currentId, onSnapshots, onCreated,
   onCreated: (id: number) => void
   onDeleted: (id: number) => void
 }) {
-  const router = useRouter()
+  const refreshDashboard = useDashboardRefresh()
   const [openId, setOpenId] = useState<number | null>(null)
+  const readStatus = useStudioStatus()
   const [lookupError, setLookupError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
@@ -100,14 +102,14 @@ export function JobHistory({ jobs, snapshots, currentId, onSnapshots, onCreated,
     const tick = async () => {
       setRefreshing(true)
       try {
-        const next = await pollJobs(ids)
+        const next = await readStatus(ids)
         if (cancelled) return
         onSnapshots(next)
         setRefreshing(false)
         const missing = ids.filter((id) => !next.some((snapshot) => snapshot.id === id))
         if (missing.length) {
           setMissingIds((previous) => new Set([...previous, ...missing]))
-          router.refresh()
+          refreshDashboard()
         }
         setLookupError(null)
         errors = 0
@@ -125,7 +127,7 @@ export function JobHistory({ jobs, snapshots, currentId, onSnapshots, onCreated,
     // Wait one interval on return; opening a job meanwhile cancels its batch membership.
     timer = setTimeout(tick, revision ? 0 : POLL_MS)
     return () => { cancelled = true; if (timer) clearTimeout(timer) }
-  }, [activeIds, revision, onSnapshots, router])
+  }, [activeIds, revision, onSnapshots, refreshDashboard, readStatus])
 
   return (
     <Card as="section">

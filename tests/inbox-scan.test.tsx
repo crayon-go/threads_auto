@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/services/media-manager', () => ({ scanInbox: mocks.scan }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh }) }))
 vi.mock('../src/app/media/actions', () => ({ scanNow: mocks.startAction, scanProgressAction: mocks.progressAction }))
+vi.mock('../src/components/dashboard-status', () => ({ useDashboardStatus: () => mocks.progressAction }))
 
 const { runScan, scanProgress, startScan } = await import('../src/lib/services/inbox-scan')
 const { ScanButton } = await import('../src/app/media/scan-button')

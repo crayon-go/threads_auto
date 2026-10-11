@@ -6,7 +6,8 @@ import { Alert, Badge } from '@/components/ui'
 import { Button } from '@/components/button'
 import { parseDbTime } from '@/lib/time'
 import { ImageComparison, SourceTile } from './source-preview'
-import { pollJob, retryGeneration, sendSelectedToInbox, type ActionResult, type JobSnapshot } from './actions'
+import { retryGeneration, sendSelectedToInbox, type ActionResult, type JobSnapshot } from './actions'
+import { useStudioJobStatus } from '@/components/use-studio-status'
 
 export const POLL_MS = 3000
 export const QUALITY_LABEL: Record<string, string> = { low: '저품질', medium: '중간', high: '고품질' }
@@ -38,6 +39,7 @@ export function JobPanel({ jobId, initialSnapshot, onSnapshots, onCreated }: {
   onSnapshots: (snapshots: JobSnapshot[]) => void
   onCreated: (jobId: number) => void
 }) {
+  const readStatus = useStudioJobStatus()
   const [snapshot, setSnapshot] = useState<JobSnapshot | null>(initialSnapshot ?? null)
   const [selected, setSelected] = useState<Set<number> | null>(null)
   const [lookupError, setLookupError] = useState<string | null>(null)
@@ -63,7 +65,7 @@ export function JobPanel({ jobId, initialSnapshot, onSnapshots, onCreated }: {
     let errors = 0
     const tick = async () => {
       try {
-        const response = await pollJob(jobId)
+        const response = await readStatus(jobId)
         if (cancelled) return
         setLoading(false)
         if (!response) {
@@ -89,7 +91,7 @@ export function JobPanel({ jobId, initialSnapshot, onSnapshots, onCreated }: {
     setLoading(true)
     void tick()
     return () => { cancelled = true; if (timer) clearTimeout(timer) }
-  }, [jobId, revision, onSnapshots])
+  }, [jobId, revision, onSnapshots, readStatus])
 
   const active = snapshot ? isActive(snapshot.status) : false
   useEffect(() => {

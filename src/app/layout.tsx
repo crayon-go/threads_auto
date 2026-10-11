@@ -8,6 +8,10 @@ import { getPendingCount } from '@/lib/services/queue'
 import { mediaNavCounts, type MediaNavCounts } from '@/lib/services/media-counts'
 import { backgroundActive, backgroundStatus, resumeBackgroundWork } from '@/lib/services/background-work'
 import { LiveRefresh } from '@/components/live-refresh'
+import { DashboardStatusProvider } from '@/components/dashboard-status'
+import { DashboardRefreshProvider } from '@/components/dashboard-refresh'
+import { dashboardRevision } from '@/lib/services/dashboard-status'
+import { signMediaPath } from '@/lib/clients/media-host'
 
 const firaSans = Fira_Sans({
   variable: '--font-fira-sans',
@@ -33,7 +37,7 @@ const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('threads-auto-t
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const pendingCount = { posts: getPendingCount('post'), replies: getPendingCount('reply') }
-  // 서버가 뒤에서 게시·초안을 처리하는 동안 화면을 몇 초마다 다시 그린다. 꺼졌다 켜져 멈춘 요청도 여기서 이어 간다
+  // 게시·초안 처리 중에는 변경을 감지해 화면을 갱신한다. 꺼졌다 켜져 멈춘 요청도 여기서 이어 간다
   let working = false
   let mediaCounts: MediaNavCounts | null = null
   try {
@@ -43,6 +47,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   } catch {
     // DB 초기화 전(최초 부팅)에도 레이아웃 렌더가 죽지 않게 한다
   }
+  const revision = dashboardRevision()
+  const expires = Math.ceil((Date.now() / 1000 + 12 * 3600) / 3600) * 3600
+  const statusUrl = `/api/dashboard/status?e=${expires}&s=${signMediaPath('dashboard-status', expires)}`
 
   return (
     <html lang="ko" suppressHydrationWarning>
@@ -51,11 +58,15 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       </head>
       <body className={`${firaSans.variable} ${firaCode.variable} antialiased`}>
         <ActionNoticeProvider>
-          <AppShell pendingCount={pendingCount} mediaCounts={mediaCounts} headerStatus={<HeaderStatus />}>
-            <LiveRefresh active={working} />
-            <ActionNoticeBanner />
-            {children}
-          </AppShell>
+          <DashboardRefreshProvider>
+            <DashboardStatusProvider url={statusUrl}>
+              <AppShell pendingCount={pendingCount} mediaCounts={mediaCounts} headerStatus={<HeaderStatus />}>
+                <LiveRefresh active={working} revision={revision} />
+                <ActionNoticeBanner />
+                {children}
+              </AppShell>
+            </DashboardStatusProvider>
+          </DashboardRefreshProvider>
         </ActionNoticeProvider>
       </body>
     </html>

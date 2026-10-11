@@ -9,6 +9,7 @@ const actions = vi.hoisted(() => ({
   scanProgressAction: vi.fn(async () => ({ running: false, step: null, startedAt: null, last: null })),
 }))
 vi.mock('../src/app/media/actions', () => actions)
+vi.mock('../src/components/dashboard-status', () => ({ useDashboardStatus: () => actions.scanProgressAction }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/lib/media/upload-rules', async () => import('../src/lib/media/upload-rules'))
 

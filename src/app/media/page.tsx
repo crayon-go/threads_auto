@@ -127,22 +127,17 @@ export default async function MediaPage({
     : !azureReady ? 'Azure OpenAI 설정을 확인해 주세요.' : null
 
   // 화면에서는 등록 정보만 조회한다. 파일·해시 검증은 생성·승인·게시 단계에서 수행한다.
-  const variants = getDb().prepare(`SELECT v.* FROM media_variants v
+  const variants = getDb().prepare(`SELECT v.id, v.asset_id, v.path, v.sha256, v.guide FROM media_variants v
     JOIN media_assets a ON a.active_variant_id=v.id AND a.id=v.asset_id
       AND a.source_sha256=v.source_sha256
-    WHERE a.deleted_at IS NULL AND a.kind='image'`).all() as MediaVariantRow[]
+    WHERE a.deleted_at IS NULL AND a.set_aside_at IS NULL AND a.kind='image'
+      AND a.status IN ('inbox','reserved','missing','rejected')`).all() as
+      Pick<MediaVariantRow, 'id' | 'asset_id' | 'path' | 'sha256' | 'guide'>[]
   const variantByAsset = new Map(variants.map((v) => [v.asset_id, v]))
-  // 크게 보기 아래 줄에 보여 줄 이 사진의 변형 이력. 원본이 바뀌기 전 결과는 쓸 수 없으므로 뺀다.
-  const history = getDb().prepare(`SELECT v.* FROM media_variants v
-    JOIN media_assets a ON a.id=v.asset_id AND a.source_sha256=v.source_sha256
-    WHERE a.deleted_at IS NULL AND a.kind='image' ORDER BY v.id`).all() as MediaVariantRow[]
   const historyByAsset = new Map<number, MediaVariantRow[]>()
-  for (const v of history) {
-    const list = historyByAsset.get(v.asset_id)
-    if (list) list.push(v)
-    else historyByAsset.set(v.asset_id, [v])
-  }
-  const views: AssetView[] = assets.map((a) => {
+  // 전체 집계에는 메타데이터만 필요하다. 서명 URL·시각·변형 이력은 표시할 60장에만 만든다.
+  const assetById = new Map(assets.map((a) => [a.id, a]))
+  const toView = (a: MediaAssetRow, previews: boolean): AssetView => {
     const exists = a.status !== 'missing'
     const gen = variantByAsset.get(a.id)
     const failNote = !gen && a.variation_attempts > 0 ? a.note : null
@@ -151,20 +146,20 @@ export default async function MediaPage({
       filename: a.filename,
       kind: a.kind,
       status: a.status,
-      size: a.bytes ? formatBytes(a.bytes) : '—',
-      when: timeAgo(a.used_at ?? a.created_at),
+      size: previews && a.bytes ? formatBytes(a.bytes) : '—',
+      when: previews ? timeAgo(a.used_at ?? a.created_at) : '',
       screen: a.screen_state,
       screenReason: a.screen_reason,
-      screenFlags: screenFlagLabels(a.screen_flags),
+      screenFlags: previews ? screenFlagLabels(a.screen_flags) : [],
       subject: a.subject,
       category: a.category,
       categoryLabel: categoryLabel(a.category, a.subject),
       note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
-      previewUrl: exists
+      previewUrl: previews && exists
         ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined, a.source_sha256 ?? undefined) : null,
-      fullUrl: exists ? mediaPreviewUrl(a.path, undefined, a.source_sha256 ?? undefined) : null,
-      variationUrl: gen ? mediaPreviewUrl(gen.path, 900, gen.sha256) : null,
-      variationThumbUrl: gen ? mediaPreviewUrl(gen.path, 480, gen.sha256) : null,
+      fullUrl: previews && exists ? mediaPreviewUrl(a.path, undefined, a.source_sha256 ?? undefined) : null,
+      variationUrl: previews && gen ? mediaPreviewUrl(gen.path, 900, gen.sha256) : null,
+      variationThumbUrl: previews && gen ? mediaPreviewUrl(gen.path, 480, gen.sha256) : null,
       activeVariantId: gen?.id ?? null,
       // AI 변형이 아니라 '원본 그대로 사용' 으로 등록한 사본인지
       variationIsOriginal: gen?.guide === ORIGINAL_COPY_GUIDE,
@@ -185,13 +180,14 @@ export default async function MediaPage({
         a.kind === 'image' && !gen && a.variation_attempts >= MAX_VARIATION_ATTEMPTS,
       usedByPostId: a.used_by_post_id,
     }
-  })
+  }
+  const views = assets.map((a) => toView(a, false))
 
   const inbox = views.filter((v) => v.status === 'inbox')
   const reserved = views.filter((v) => v.status === 'reserved')
   // 규격 문제로 못 올리는 파일 (검사 격리와는 다른 사유다)
   const broken = views.filter((v) => v.status === 'rejected' || v.status === 'missing')
-  const varied = views.filter((v) => v.variationUrl).length
+  const varied = views.filter((v) => v.activeVariantId !== null).length
 
   // 검사 상태만 집계한다. 사진의 최종 변형본 검증과는 별개다.
   const screened = inbox.filter((v) => v.screen === 'passed' || v.screen === 'skipped')
@@ -225,7 +221,7 @@ export default async function MediaPage({
 
   // 변형 필터 — 현재 화면(인물·카테고리 필터 적용 뒤)의 사진 중에서 센다
   const varOf = (v: AssetView): VarKey | null =>
-    v.kind !== 'image' ? null : v.variationUrl ? 'done' : v.variationError ? 'failed' : 'none'
+    v.kind !== 'image' ? null : v.activeVariantId !== null ? 'done' : v.variationError ? 'failed' : 'none'
   const varCounts: Record<VarKey, number> = { done: 0, none: 0, failed: 0 }
   for (const v of shown) {
     const k = varOf(v)
@@ -238,7 +234,21 @@ export default async function MediaPage({
   const pageCount = Math.max(1, Math.ceil(shown.length / PAGE_SIZE))
   const requested = Number(params.page)
   const page = Number.isSafeInteger(requested) ? Math.min(Math.max(requested, 1), pageCount) : 1
-  const pageItems = shown.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  const pageRows = shown.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  // 크게 보기의 변형 이력도 현재 쪽만 조회한다. 원본이 바뀌기 전 결과는 제외한다.
+  if (pageRows.length) {
+    const history = getDb().prepare(`SELECT v.* FROM media_variants v
+      JOIN media_assets a ON a.id=v.asset_id AND a.source_sha256=v.source_sha256
+      WHERE a.deleted_at IS NULL AND a.kind='image'
+        AND a.id IN (${pageRows.map(() => '?').join(',')}) ORDER BY v.id`)
+      .all(...pageRows.map((a) => a.id)) as MediaVariantRow[]
+    for (const v of history) {
+      const list = historyByAsset.get(v.asset_id)
+      if (list) list.push(v)
+      else historyByAsset.set(v.asset_id, [v])
+    }
+  }
+  const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
   const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number }) => {

@@ -269,12 +269,31 @@ describe('hash-bound tunnel signatures and serving', () => {
       fake.files.set(final, Buffer.from('replacement after read'))
       return reviewed
     })
-    const response = await GET(request(final, digest, 100))
+    const response = await GET(request(final, digest, 101))
     expect(response.status).toBe(200)
     expect(fake.sharp).toHaveBeenCalledExactlyOnceWith(reviewed)
     expect(fake.sharp.mock.calls[0][0]).toBe(reviewed)
     expect(await response.text()).toBe(`thumbnail:${reviewed.toString()}`)
     expect(fake.readFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('reuses thumbnail conversion across URL expiry buckets but still checks bytes and signatures on every request', async () => {
+    const first = request(final, digest, 173)
+    const response = await GET(first)
+    expect(response.status).toBe(200)
+    vi.setSystemTime(Date.now() + 3600_000)
+    const next = request(final, digest, 173)
+    expect(next.url).not.toBe(first.url)
+    expect(await (await GET(next)).text()).toBe(await response.text())
+    expect(fake.sharp).toHaveBeenCalledTimes(1)
+    expect(fake.readFile).toHaveBeenCalledTimes(2)
+
+    fake.files.set(final, Buffer.from('changed despite cached thumbnail'))
+    expect((await GET(next)).status).toBe(409)
+    const tampered = new URL(next.url)
+    tampered.searchParams.set('s', 'a'.repeat(32))
+    expect((await GET(new Request(tampered))).status).toBe(403)
+    expect(fake.sharp).toHaveBeenCalledTimes(1)
   })
 
   it('does not guess an archived basename when the signed file is missing', async () => {

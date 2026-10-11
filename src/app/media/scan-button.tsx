@@ -1,13 +1,15 @@
 'use client'
 
-import { useEffect, useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
+import { useEffect, useRef, useState, useTransition } from 'react'
+import { useDashboardRefresh } from '@/components/dashboard-refresh'
 import { RefreshCw } from 'lucide-react'
 import { Alert } from '@/components/ui'
 import { Button } from '@/components/button'
 import { useElapsed } from '@/components/use-elapsed'
+import { useDashboardStatus } from '@/components/dashboard-status'
+import { useStatusPoll } from '@/components/use-status-poll'
 import type { ScanProgress } from '@/lib/services/inbox-scan'
-import { scanNow, scanProgressAction } from './actions'
+import { scanNow } from './actions'
 
 const PHASE = { new: '새 파일 등록', check: '등록된 사진 확인' } as const
 
@@ -16,7 +18,10 @@ const PHASE = { new: '새 파일 등록', check: '등록된 사진 확인' } as 
  * 대량으로 넣었을 때 멈춘 건지 도는 건지 보여야 한다. 10분마다 도는 스캔이 돌고 있어도 같은 표시를 띄운다.
  */
 export function ScanButton({ disabled, onStart }: { disabled?: boolean; onStart?: () => void }) {
-  const router = useRouter()
+  const refresh = useDashboardRefresh()
+  const read = useDashboardStatus()
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const [progress, setProgress] = useState<ScanProgress | null>(null)
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [starting, start] = useTransition()
@@ -26,24 +31,20 @@ export function ScanButton({ disabled, onStart }: { disabled?: boolean; onStart?
   // 화면을 열었을 때 이미 돌고 있는 스캔이 있으면 이어서 보여 준다
   useEffect(() => {
     let alive = true
-    scanProgressAction().then((p) => { if (alive && p.running) setProgress(p) }, () => {})
-    return () => { alive = false }
-  }, [])
+    const controller = new AbortController()
+    read<ScanProgress>('scan', controller.signal).then((p) => { if (alive && p.running) setProgress(p) }, () => {})
+    return () => { alive = false; controller.abort() }
+  }, [read])
 
-  useEffect(() => {
-    if (!running) return
-    let alive = true
-    const id = setInterval(async () => {
-      const p = await scanProgressAction().catch(() => null)
-      if (!alive || !p) return
-      setProgress(p)
-      if (!p.running) {
-        setResult(p.last)
-        router.refresh()
-      }
-    }, 1000)
-    return () => { alive = false; clearInterval(id) }
-  }, [running, router])
+  useStatusPoll(running, 1000, async () => {
+    const p = await read<ScanProgress>('scan').catch(() => null)
+    if (!mounted.current || !p) return
+    setProgress(p)
+    if (!p.running) {
+      setResult(p.last)
+      refresh()
+    }
+  }, false)
 
   const step = progress?.step
   const pct = step && step.total ? Math.round((step.done / step.total) * 100) : 0
@@ -62,7 +63,7 @@ export function ScanButton({ disabled, onStart }: { disabled?: boolean; onStart?
             try {
               const p = await scanNow()
               setProgress(p)
-              if (!p.running && p.last) { setResult(p.last); router.refresh() }
+              if (!p.running && p.last) { setResult(p.last); refresh() }
             } catch {
               setResult({ ok: false, message: '스캔을 시작하지 못했습니다. 다시 시도하세요.' })
             }

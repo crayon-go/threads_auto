@@ -5,10 +5,10 @@
  *
  * 카드마다 폴링하면 사진 수만큼 요청이 나간다 (수백 장). 그래서 라이브러리 전체를 이
  * 프로바이더로 감싸고, 카드는 컨텍스트에서 자기 사진의 작업만 꺼내 본다. 작업이 하나라도
- * 있을 때만 1.5초 간격으로 묻고, 어떤 작업이 목록에서 사라지면(끝났거나 취소됐거나)
+ * 있을 때만 경량 GET으로 조회하며, 응답 후 1.5초를 기다린다. 어떤 작업이 목록에서 사라지면(끝났거나 취소됐거나)
  * router.refresh() 로 서버 컴포넌트를 다시 그려 '변형 있음' 배지와 버튼을 맞춘다.
  */
-import { useRouter } from 'next/navigation'
+import { useDashboardRefresh } from '@/components/dashboard-refresh'
 import {
   createContext,
   useCallback,
@@ -22,12 +22,14 @@ import {
 } from 'react'
 import { Ban, Loader2 } from 'lucide-react'
 import { Button } from '@/components/button'
+import { useDashboardStatus } from '@/components/dashboard-status'
+import { useStatusPoll } from '@/components/use-status-poll'
 import type {
   VariationJobView,
   VariationProgress,
   VariationResult,
 } from '@/lib/services/variation-queue'
-import { cancelAllVariationsAction, variationQueueProgress } from './actions'
+import { cancelAllVariationsAction } from './actions'
 
 type Ctx = {
   jobs: Map<number, VariationJobView>
@@ -48,14 +50,22 @@ export function VariationTracker({
   initial: VariationProgress
   children: ReactNode
 }) {
-  const router = useRouter()
+  const refresh = useDashboardRefresh()
+  const read = useDashboardStatus()
+  const busy = useRef(false)
+  const alive = useRef(true)
   const [progress, setProgress] = useState(initial)
   const [now, setNow] = useState(() => Date.now())
   const knownIds = useRef(new Set(initial.jobs.map((j) => j.assetId)))
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   const poll = useCallback(async () => {
-    const p = await variationQueueProgress().catch(() => null)
-    if (!p) return
+    if (busy.current) return
+    busy.current = true
+    let p: VariationProgress | null
+    try { p = await read<VariationProgress>('variation').catch(() => null) }
+    finally { busy.current = false }
+    if (!alive.current || !p) return
     setProgress(p)
     setNow(Date.now())
     // 알고 있던 작업 중 사라진 것이 있으면 결과(변형본 파일)가 생겼을 수 있다 → 서버를 다시 그린다
@@ -63,15 +73,11 @@ export function VariationTracker({
     let finished = false
     for (const id of knownIds.current) if (!ids.has(id)) finished = true
     knownIds.current = ids
-    if (finished) router.refresh()
-  }, [router])
+    if (finished) refresh()
+  }, [refresh, read])
 
   const active = progress.jobs.length > 0
-  useEffect(() => {
-    if (!active) return
-    const id = setInterval(() => void poll(), 1500)
-    return () => clearInterval(id)
-  }, [active, poll])
+  useStatusPoll(active, 1500, poll, false)
 
   const value = useMemo<Ctx>(
     () => ({

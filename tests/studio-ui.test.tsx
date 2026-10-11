@@ -12,6 +12,7 @@ const actions = vi.hoisted(() => ({
   pollJobs: vi.fn(), sendSelectedToInbox: vi.fn(), deleteJobAction: vi.fn(),
 }))
 vi.mock('../src/app/studio/actions', () => actions)
+vi.mock('../src/components/use-studio-status', () => ({ useStudioStatus: () => async () => [], useStudioJobStatus: () => async () => null }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/lib/media/upload-rules', () => import('../src/lib/media/upload-rules'))
 

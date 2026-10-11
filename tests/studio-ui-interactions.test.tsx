@@ -18,6 +18,7 @@ const actions = vi.hoisted(() => ({
 }))
 const router = vi.hoisted(() => ({ refresh: vi.fn() }))
 vi.mock('../src/app/studio/actions', () => actions)
+vi.mock('../src/components/use-studio-status', () => ({ useStudioStatus: () => actions.pollJobs, useStudioJobStatus: () => actions.pollJob }))
 vi.mock('next/navigation', () => ({ useRouter: () => router }))
 vi.mock('@/lib/media/upload-rules', () => import('../src/lib/media/upload-rules'))
 

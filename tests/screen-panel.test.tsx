@@ -4,11 +4,13 @@ import { cleanup, render, screen } from '@testing-library/react/pure'
 import { afterEach, expect, it, vi } from 'vitest'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
+vi.mock('../src/components/dashboard-status', () => ({ useDashboardStatus: () => actions.bulkProgress }))
 vi.mock('../src/app/media/actions', () => ({
   bulkProgress: vi.fn(async () => ({ categorize: { running: false, total: 0, done: 0, failed: 0 }, screen: { running: false, remaining: 0 } })),
   screenAll: vi.fn(), categorizeAll: vi.fn(), cancelCategorize: vi.fn(), cancelScreenAll: vi.fn(),
 }))
 const { ScreenPanel } = await import('../src/app/media/screen-panel')
+const actions = await import('../src/app/media/actions')
 afterEach(cleanup)
 
 const props = { blocked: 0, enabled: true, claudeReady: true, running: false, uncategorized: 0, categorizing: false }

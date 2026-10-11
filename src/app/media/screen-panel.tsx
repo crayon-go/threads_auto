@@ -9,13 +9,14 @@
  * 돌고 있는 동안만 진행 상황을 폴링해 "12/255" 를 그리고, 끝난 것을 감지하면
  * router.refresh() 로 서버 컴포넌트 숫자(탭 개수·카테고리 칩)까지 다시 그린다.
  */
-import { useRouter } from 'next/navigation'
-import { useEffect, useState, useTransition } from 'react'
+import { useDashboardRefresh } from '@/components/dashboard-refresh'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import { Ban, ScanEye, Tags } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
+import { useDashboardStatus } from '@/components/dashboard-status'
+import { useStatusPoll } from '@/components/use-status-poll'
 import {
-  bulkProgress,
   cancelCategorize,
   cancelScreenAll,
   categorizeAll,
@@ -44,7 +45,10 @@ export function ScreenPanel({
   uncategorized: number
   categorizing: boolean
 }) {
-  const router = useRouter()
+  const refresh = useDashboardRefresh()
+  const read = useDashboardStatus()
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const [result, setResult] = useState<ActionResult | null>(null)
   const [starting, start] = useTransition()
   const [progress, setProgress] = useState<BulkProgress | null>(null)
@@ -54,23 +58,13 @@ export function ScreenPanel({
   const screenRunning = progress ? progress.screen.running : running
   const anyRunning = catRunning || screenRunning
 
-  useEffect(() => {
-    if (!anyRunning) return
-    let alive = true
-    const tick = async () => {
-      const p = await bulkProgress().catch(() => null)
-      if (!alive || !p) return
-      setProgress(p)
-      // 끝났다 — 서버 컴포넌트를 다시 그려 개수·탭·버튼 상태를 맞춘다
-      if (!p.categorize.running && !p.screen.running) router.refresh()
-    }
-    tick()
-    const id = setInterval(tick, 1500)
-    return () => {
-      alive = false
-      clearInterval(id)
-    }
-  }, [anyRunning, router])
+  useStatusPoll(anyRunning, 1500, async () => {
+    const p = await read<BulkProgress>('bulk').catch(() => null)
+    if (!alive.current || !p) return
+    setProgress(p)
+    // 끝났다 — 서버 컴포넌트를 다시 그려 개수·탭·버튼 상태를 맞춘다
+    if (!p.categorize.running && !p.screen.running) refresh()
+  })
 
   // 시작 액션 뒤 곧바로 한 번 물어 폴링이 걸리게 한다 (props 는 새로고침 전까지 옛값이다)
   function runAndTrack(fn: () => Promise<ActionResult>) {
@@ -78,7 +72,7 @@ export function ScreenPanel({
       // 진행은 상자가 보여 준다 — 알림은 실패만
       const r = await fn()
       setResult(r.ok ? null : r)
-      setProgress(await bulkProgress().catch(() => null))
+      setProgress(await read<BulkProgress>('bulk').catch(() => null))
     })
   }
 

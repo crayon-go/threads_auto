@@ -18,6 +18,7 @@ import { logWarn } from '@/lib/activity-log'
 import { verifyMediaSignature } from '@/lib/clients/media-host'
 import { isInsideMedia } from '@/lib/media/paths'
 import { fileDigest } from '@/lib/media/file-hash'
+import { cachedThumbnail } from '../../../../lib/media/thumbnail-cache'
 
 const MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
@@ -76,16 +77,18 @@ export async function GET(req: Request) {
   let outType = type
   try {
     bytes = await fs.readFile(filePath)
-    if (expectedSha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== expectedSha256) {
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    if (expectedSha256 !== undefined && digest !== expectedSha256) {
       return NextResponse.json({ error: 'Media bytes changed.' }, { status: 409 })
     }
     if (width > 0 && width <= 2048) {
       // 썸네일은 항상 JPEG 로 통일한다 (PNG 원본이 커서 목록이 느려지는 것을 막는다)
-      bytes = await sharp(bytes)
+      const source = bytes
+      bytes = await cachedThumbnail(digest, width, () => sharp(source)
         .rotate()
         .resize({ width, withoutEnlargement: true })
         .jpeg({ quality: 78 })
-        .toBuffer()
+        .toBuffer())
       outType = 'image/jpeg'
     }
   } catch (e) {

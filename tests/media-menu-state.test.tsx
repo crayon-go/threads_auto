@@ -21,19 +21,21 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(async () => ({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })),
   aside: vi.fn(async () => ({ ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' })),
   bulkDelete: vi.fn(), notify: vi.fn(), remove: vi.fn(), purge: vi.fn(),
+  preview: vi.fn(() => '/synthetic/preview'),
+  prepare: vi.fn(() => ({ get: () => ({ n: 0 }), all: (): unknown[] => [] })),
 }))
 vi.mock('../src/app/media/actions', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/app/media/actions')>(),
   refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside, deleteAssetsAction: mocks.bulkDelete, deleteAsset: mocks.remove, purgeBlockedAction: mocks.purge,
 }))
 vi.mock('@/components/action-notice', () => ({ ACTION_NETWORK_ERROR: 'network', useActionNotice: () => ({ notify: mocks.notify }) }))
-vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: () => ({ get: () => ({ n: 0 }), all: () => [] }) }) }))
+vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: mocks.prepare }) }))
 vi.mock('@/lib/settings', () => ({ getSettings: () => mocks.settings }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn() }))
 vi.mock('@/lib/services/media-bindings', () => ({ invalidateMediaPost: vi.fn(), bindActiveVariantToPendingPosts: vi.fn() }))
 vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: mocks.azure }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
-vi.mock('@/lib/clients/media-host', () => ({ mediaPreviewUrl: () => '/synthetic/preview' }))
+vi.mock('@/lib/clients/media-host', () => ({ mediaPreviewUrl: mocks.preview }))
 vi.mock('@/lib/media/categories', () => import('../src/lib/media/categories'))
 vi.mock('@/lib/media/spec', () => import('../src/lib/media/spec'))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
@@ -56,6 +58,7 @@ vi.mock('../src/app/media/variation-tracker', () => ({
 vi.mock('../src/app/studio/actions', () => ({
   pollJob: mocks.pollJob, sendSelectedToInbox: mocks.sendSelectedToInbox, retryGeneration: mocks.retryGeneration,
 }))
+vi.mock('../src/components/use-studio-status', () => ({ useStudioJobStatus: () => mocks.pollJob }))
 
 const asset: AssetView = {
   id: 1, filename: 'synthetic.jpg', kind: 'image', status: 'inbox', size: '1 KB', when: '방금',
@@ -74,8 +77,34 @@ beforeEach(() => {
   mocks.settings.image_variation_prompt = 'synthetic prompt'
   mocks.azure.mockReturnValue(true)
   mocks.assets.mockReturnValue([row])
+  mocks.prepare.mockImplementation(() => ({ get: () => ({ n: 0 }), all: () => [] }))
 })
 afterEach(cleanup)
+
+it('signs previews and reads variation history only for the current page, preserving full-library filters', async () => {
+  const rows = Array.from({ length: 121 }, (_, i) => ({ ...row, id: 121 - i, path: `/synthetic/${121 - i}.jpg` }))
+  mocks.assets.mockReturnValue(rows)
+  const variants = rows.map((a) => ({ id: a.id, asset_id: a.id, path: `/synthetic/v${a.id}.jpg`, sha256: 'a'.repeat(64) }))
+  const historyIds: number[][] = []
+  mocks.prepare.mockImplementation((...args: unknown[]) => ({
+    get: () => ({ n: 0 }),
+    all: (...ids: number[]) => {
+      if (String(args[0]).includes('a.id IN')) {
+        historyIds.push(ids)
+        return variants.filter((v) => ids.includes(v.asset_id))
+      }
+      return variants
+    },
+  }))
+  render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', var: 'done', page: '2' }) }))
+  expect(historyIds).toEqual([Array.from({ length: 60 }, (_, i) => 61 - i)])
+  // 4 source/active URLs + 3 history URLs per displayed photo, regardless of total inventory.
+  expect(mocks.preview).toHaveBeenCalledTimes(60 * 7)
+  expect(screen.getByRole('link', { name: '변형 완료 121' })).toBeDefined()
+  expect(screen.getByText('61–120 / 121장')).toBeDefined()
+  expect(screen.queryByText('#121')).toBeNull()
+  expect(screen.getByText('#61')).toBeDefined()
+})
 
 it('labels screening separately from publication readiness for a photo without a variant', async () => {
   render(await MediaPage({ searchParams: Promise.resolve({}) }))
