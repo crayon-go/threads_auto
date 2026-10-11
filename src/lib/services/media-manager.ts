@@ -536,6 +536,28 @@ export async function purgeArchivedAssets(): Promise<PurgeResult> {
   return { ok: count.failed === 0, message: `${count.purged}개를 완전히 삭제했습니다.${notes ? ` ${notes}` : ''}`, ...count }
 }
 
+/**
+ * 격리된 사진을 삭제함을 거치지 않고 원본·변형 파일까지 바로 지운다 (되돌릴 수 없다).
+ * 사람이 격리 탭에서 훑어보고 지우는 사진이라 삭제함에 다시 쌓을 이유가 없다.
+ * 붙어 있던 미게시 글 정리는 보통 삭제(trashAsset)와 같고, 글에 쓰인 사진은 게시 기록이라 남긴다.
+ */
+export async function purgeBlockedAssets(ids: number[]): Promise<{ purged: number; kept: number[]; failed: number }> {
+  recoverStuckVariations()
+  const db = getDb()
+  const out = { purged: 0, kept: [] as number[], failed: 0 }
+  for (const id of new Set(ids)) {
+    const row = db.prepare('SELECT screen_state, deleted_at FROM media_assets WHERE id=?').get(id) as { screen_state: string; deleted_at: string | null } | undefined
+    if (!row) continue
+    if (row.screen_state !== 'blocked') { out.kept.push(id); continue }
+    if (!row.deleted_at && !(await trashAsset(id)).ok) { out.kept.push(id); continue }
+    const r = await purgeOne(id)
+    if (r === 'purged') out.purged++
+    else { out.kept.push(id); if (r === 'failed') out.failed++ }
+  }
+  if (out.purged) logInfo('media', `격리 사진 완전 삭제: ${out.purged}개 (원본 포함)`, { kept: out.kept.length, failed: out.failed })
+  return out
+}
+
 export async function reserveAssets(postId: number, count: number, kind: MediaKind, generationGuard?: () => boolean): Promise<MediaAssetRow[]> {
   recoverStuckVariations()
   const db = getDb()

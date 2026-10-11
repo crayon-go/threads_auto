@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, db, media } from './setup'
-import { purgeArchivedAssets, restoreAsset, trashAsset, trashAssets, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
+import { purgeArchivedAssets, purgeBlockedAssets, restoreAsset, trashAsset, trashAssets, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
 import { purgeArchivedAction, restoreAssetAction } from '../src/app/media/actions'
 
 const mock = vi.hoisted(() => ({
@@ -536,5 +536,42 @@ describe('bulk delete', () => {
     expect(asset(other).deleted_at).toBeNull()
     // 이미 지운 것은 다시 세지 않는다
     expect(await trashAssets([a])).toMatchObject({ deleted: 0, kept: [] })
+  })
+})
+
+describe('quarantine delete', () => {
+  function blocked(name: string) {
+    const p = `/synthetic/media/inbox/${name}`
+    const bytes = Buffer.from(`blocked ${name}`)
+    mock.files.set(p, bytes)
+    return Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,bytes,status,source_sha256,screen_state,subject)
+      VALUES (?,?,'image',?,'inbox',?,'blocked','scene')`).run(name, p, bytes.length, digest(bytes)).lastInsertRowid)
+  }
+
+  it('deletes quarantined photos and their variants for good without passing through the archive, and leaves other photos alone', async () => {
+    const a = blocked('a.png')
+    const b = blocked('b.png')
+    variant(b)
+    const pendingPost = addPost('pending')
+    link(pendingPost, b)
+    const passed = blocked('c.png')
+    db.prepare("UPDATE media_assets SET screen_state='passed' WHERE id=?").run(passed)
+    const r = await purgeBlockedAssets([a, b, passed])
+    expect(r).toEqual({ purged: 2, kept: [passed], failed: 0 })
+    expect([a, b].map(asset)).toEqual([undefined, undefined])
+    expect(db.prepare('SELECT COUNT(*) AS n FROM media_variants').get()).toEqual({ n: 0 })
+    expect([...mock.files.keys()]).toEqual(['/synthetic/media/inbox/c.png'])
+    // 붙어 있던 미게시 글은 보통 삭제처럼 첨부만 빠지고 다시 확인 대상이 된다
+    expect(attachments()).toEqual([])
+    expect(post(pendingPost)).toMatchObject({ status: 'pending' })
+    expect(db.prepare("SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL").get()).toEqual({ n: 0 })
+  })
+
+  it('keeps a quarantined photo that a published post used', async () => {
+    const id = blocked('used.png')
+    db.prepare("UPDATE media_assets SET status='used', used_by_post_id=? WHERE id=?").run(addPost('published'), id)
+    expect(await purgeBlockedAssets([id])).toEqual({ purged: 0, kept: [id], failed: 0 })
+    expect(asset(id)).toMatchObject({ status: 'used' })
+    expect(mock.files.has('/synthetic/media/inbox/used.png')).toBe(true)
   })
 })

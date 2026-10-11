@@ -317,6 +317,26 @@ export async function deleteAsset(assetId: number): Promise<ActionResult> {
   return r
 }
 
+/** 격리 사진을 원본까지 바로 지운다 (하나든 격리 전체든). 실패만 알린다 — kept 의 카드는 화면이 되살린다. */
+export async function purgeBlockedAction(ids: number[]): Promise<ActionResult & { kept: number[] }> {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 5000 || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
+    return { ok: false, message: '지울 사진을 확인할 수 없습니다. 화면을 새로고침하세요.', kept: [] }
+  }
+  const { cancelVariation } = await import('@/lib/services/variation-queue')
+  const { purgeBlockedAssets } = await import('@/lib/services/media-manager')
+  for (const id of ids) cancelVariation(id)
+  const r = await purgeBlockedAssets(ids)
+  revalidatePath('/media')
+  revalidatePath('/queue')
+  revalidatePath('/posts')
+  if (!r.kept.length) return { ok: true, message: `${r.purged}개를 완전히 삭제했습니다.`, kept: [] }
+  return {
+    ok: false,
+    message: `${r.purged}개를 완전히 삭제했습니다. ${r.kept.length}개는 ${r.failed ? '파일을 지우지 못했거나 ' : ''}글에 쓰였거나 처리 중이라 남겼습니다.`,
+    kept: r.kept,
+  }
+}
+
 /** 지금 화면에 보이는 사진을 한 번에 삭제함으로 옮긴다. 실패만 알린다 (kept 의 카드는 화면이 되살린다). */
 export async function deleteAssetsAction(ids: number[]): Promise<ActionResult & { kept: number[] }> {
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {

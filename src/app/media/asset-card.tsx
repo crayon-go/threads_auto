@@ -30,6 +30,7 @@ import {
   cancelVariationAction,
   classifySubject,
   deleteAsset,
+  purgeBlockedAction,
   discardVariation,
   passAsset,
   queueVariation,
@@ -510,7 +511,7 @@ export function AssetCard({
             </Button>
           ) : null}
 
-          {/* 삭제함으로 옮긴다. 완전 삭제는 삭제함에서만 한다. */}
+          {/* 보통은 삭제함으로 옮긴다. 격리된 사진은 사람이 훑어보고 지우는 것이라 원본까지 바로 지운다 */}
           <Button
             size="sm"
             variant="destructive"
@@ -518,17 +519,19 @@ export function AssetCard({
             loading={deleting}
             title={
               (job ? '진행 중인 변형을 끊고 ' : '') +
-              '삭제함으로 옮깁니다. 그곳에서 복원하거나 완전히 지울 수 있고, 미게시 글의 첨부는 다시 확인해야 합니다'
+              (asset.screen === 'blocked'
+                ? '삭제함을 거치지 않고 원본 파일까지 바로 지웁니다. 되돌릴 수 없습니다'
+                : '삭제함으로 옮깁니다. 그곳에서 복원하거나 완전히 지울 수 있고, 미게시 글의 첨부는 다시 확인해야 합니다')
             }
             onClick={() =>
               remove(async () => {
-                const r = await deleteAsset(asset.id)
+                const r = asset.screen === 'blocked' ? await purgeBlockedAction([asset.id]) : await deleteAsset(asset.id)
                 variation.refresh()
                 return r
               }, startDelete)
             }
           >
-            삭제
+            {asset.screen === 'blocked' ? '완전 삭제' : '삭제'}
           </Button>
         </div>
       </div>

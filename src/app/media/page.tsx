@@ -435,6 +435,18 @@ export default async function MediaPage({
             </div>
           ) : null}
 
+          {view === 'blocked' && shown.length > 0 ? (
+            <div className="mb-2 flex justify-end">
+              <CategoryDelete
+                permanent
+                key={`blocked-${varFilter ?? ''}`}
+                ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
+                reserved={shown.filter((v) => v.status === 'reserved').length}
+                label="격리"
+              />
+            </div>
+          ) : null}
+
           {cat && shown.length > 0 ? (
             <div className="mb-2 flex justify-end">
               <CategoryDelete
@@ -449,7 +461,7 @@ export default async function MediaPage({
           {view === 'blocked' && shown.length > 0 ? (
             <Alert tone="danger" title="검사에서 걸러진 사진입니다">
               사유를 확인하고 잘못 막힌 것은 &lsquo;통과로 되돌리기&rsquo;, 쓰지 않을 사진은
-              &lsquo;삭제&rsquo; 를 누르세요. 삭제한 사진은 삭제함으로 옮겨집니다.
+              &lsquo;완전 삭제&rsquo; 를 누르세요. 격리 사진은 삭제함을 거치지 않고 원본 파일까지 바로 지워지며 되돌릴 수 없습니다.
             </Alert>
           ) : null}
 

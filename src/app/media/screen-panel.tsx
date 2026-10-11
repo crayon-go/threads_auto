@@ -202,7 +202,7 @@ export function ScreenPanel({
         ) : blocked > 0 ? (
           <Alert tone="danger" title={`격리된 사진이 ${blocked}장 있습니다`}>
             라이브러리의 &lsquo;격리&rsquo; 탭에서 사유를 확인하세요. 잘못 막힌 것은 &lsquo;통과로
-            되돌리기&rsquo;, 쓰지 않을 사진은 &lsquo;삭제&rsquo; 를 누르세요. 삭제한 사진은 삭제함으로 옮겨집니다.
+            되돌리기&rsquo;, 쓰지 않을 사진은 &lsquo;완전 삭제&rsquo; 를 누르세요. 원본 파일까지 바로 지워집니다.
           </Alert>
         ) : null}
 

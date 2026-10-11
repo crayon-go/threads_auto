@@ -20,11 +20,11 @@ const mocks = vi.hoisted(() => ({
   refine: vi.fn(async () => ({ ok: true, message: '추가 변형을 시작했습니다.' })),
   select: vi.fn(async () => ({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })),
   aside: vi.fn(async () => ({ ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' })),
-  bulkDelete: vi.fn(), notify: vi.fn(), remove: vi.fn(),
+  bulkDelete: vi.fn(), notify: vi.fn(), remove: vi.fn(), purge: vi.fn(),
 }))
 vi.mock('../src/app/media/actions', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/app/media/actions')>(),
-  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside, deleteAssetsAction: mocks.bulkDelete, deleteAsset: mocks.remove,
+  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside, deleteAssetsAction: mocks.bulkDelete, deleteAsset: mocks.remove, purgeBlockedAction: mocks.purge,
 }))
 vi.mock('@/components/action-notice', () => ({ ACTION_NETWORK_ERROR: 'network', useActionNotice: () => ({ notify: mocks.notify }) }))
 vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: () => ({ get: () => ({ n: 0 }), all: () => [] }) }) }))
@@ -328,4 +328,20 @@ it('shows the library 60 photos a page, keeping counts for all of them and start
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'cafe' }) }))
   expect(within(screen.getByRole('navigation', { name: '쪽' })).getByRole('link', { name: '1' }).getAttribute('aria-current')).toBe('page')
   expect(screen.getByRole('button', { name: '카페 전체 삭제 (65개)' })).toBeDefined()
+})
+
+it('deletes quarantined photos for good, one at a time or all at once, after saying it cannot be undone', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, screen_state: 'blocked' }, { ...row, id: 2, filename: 'b.jpg', screen_state: 'blocked' },
+    { ...row, id: 3, filename: 'c.jpg' },
+  ])
+  mocks.purge.mockReset().mockResolvedValue({ ok: true, message: 'done', kept: [] })
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked' }) }))
+  expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(2)
+  expect(screen.getAllByRole('button', { name: '완전 삭제' })).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button', { name: '격리 전체 삭제 (2개)' }))
+  expect(screen.getByText('격리 2개를 원본까지 완전히 지울까요? 되돌릴 수 없습니다.')).toBeDefined()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '2개 완전 삭제' })) })
+  expect(mocks.purge).toHaveBeenCalledExactlyOnceWith([1, 2])
+  expect(mocks.bulkDelete).not.toHaveBeenCalled()
 })
