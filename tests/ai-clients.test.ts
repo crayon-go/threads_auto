@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { db } from './setup'
+import { batchUsage, withAiContext } from '../src/lib/services/ai-usage'
 
 const fake = vi.hoisted(() => {
   class APIError extends Error {
@@ -98,46 +100,71 @@ afterEach(() => {
 })
 
 describe('Claude request bounds', () => {
-  it('passes configured application inference profiles unchanged for main and fast requests', async () => {
+  it('uses the configured Opus identifier for every request and ignores the obsolete fast model', async () => {
     fake.backend.mockReturnValue('bedrock')
     fake.env.BEDROCK_REGION = 'us-east-1'
-    for (const role of ['opus', 'sonnet', 'haiku', 'fable']) {
-      const profile = `arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-${role}`
+    for (const profile of ['global.anthropic.claude-opus-5-5', 'arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-opus']) {
       fake.env.CLAUDE_MODEL = profile
       await claude.generateText('Synthetic prompt')
       expect(fake.create).toHaveBeenLastCalledWith(expect.objectContaining({ model: profile }), expect.anything())
     }
     fake.env.CLAUDE_FAST_MODEL = 'arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-fast'
     fake.create.mockResolvedValueOnce({ ...textBody, content: [{ type: 'tool_use', name: 'respond', input: {} }] })
-    await claude.generateStructured('Synthetic prompt', { type: 'object' }, z.object({}), { tier: 'fast', think: false })
-    expect(fake.create).toHaveBeenLastCalledWith(expect.objectContaining({ model: fake.env.CLAUDE_FAST_MODEL }), expect.anything())
+    const legacy = { tier: 'fast', think: false, toolName: 'respond' }
+    await claude.generateStructured('Synthetic prompt', { type: 'object' }, z.object({}), legacy)
+    expect(fake.create).toHaveBeenLastCalledWith(expect.objectContaining({ model: fake.env.CLAUDE_MODEL,
+      thinking: { type: 'adaptive' }, tool_choice: { type: 'auto' } }), expect.anything())
     expect(fake.bedrock).toHaveBeenCalledWith(expect.objectContaining({ awsRegion: 'us-east-1' }))
   })
 
-  it('never sends disabled thinking or forced tool_choice to the main model', async () => {
+  it('never sends disabled thinking or forced tool_choice, even with stale fast-tier options', async () => {
     const toolBody = { ...textBody, content: [{ type: 'tool_use', name: 'respond', input: {} }] }
     const lastParams = () => fake.create.mock.calls.at(-1)![0]
     fake.create.mockResolvedValue(toolBody)
 
-    // No CLAUDE_FAST_MODEL: the fast tier falls back to the main model.
-    await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), { tier: 'fast', think: false, system: 'Base' })
+    const legacy = { tier: 'fast', think: false, system: 'Base' }
+    await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), legacy)
     expect(lastParams()).toMatchObject({ thinking: { type: 'adaptive' }, tool_choice: { type: 'auto' } })
     expect(lastParams().system).toMatch(/^Base\n\n.*`respond`/)
     fake.create.mockResolvedValueOnce(textBody)
-    await claude.generateText('Prompt', { think: false })
+    await claude.generateText('Prompt', legacy)
     expect(lastParams()).toMatchObject({ thinking: { type: 'adaptive' } })
 
     fake.env.CLAUDE_FAST_MODEL = 'synthetic-haiku'
-    await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), { tier: 'fast', think: false, system: 'Base' })
+    await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), legacy)
     expect(lastParams()).toMatchObject({
-      model: 'synthetic-haiku', thinking: { type: 'disabled' }, tool_choice: { type: 'tool', name: 'respond' }, system: 'Base',
+      model: 'claude-opus-5-5', thinking: { type: 'adaptive' }, tool_choice: { type: 'auto' },
     })
+    expect(lastParams().system).toMatch(/^Base\n\n.*`respond`/)
   })
 
   it('reports a main-model answer without the tool as invalid output', async () => {
     await expect(claude.generateStructured('Prompt', { type: 'object' }, z.object({}))).rejects.toMatchObject({
       outcome: 'invalid_output', retryable: false,
     })
+    expect(db.prepare('SELECT status,input_tokens,output_tokens FROM ai_calls').get()).toEqual({ status: 'invalid_output', input_tokens: 1, output_tokens: 1 })
+  })
+
+  it('retains usage from a malformed structured response and attributes concurrent calls to their own batch', async () => {
+    const gate = deferred<typeof textBody>()
+    fake.create.mockReturnValueOnce(gate.promise).mockResolvedValueOnce({ ...textBody,
+      usage: { input_tokens: 20, output_tokens: 5, cache_read_input_tokens: 7, cache_creation_input_tokens: 3 },
+      content: [{ type: 'tool_use', name: 'respond', input: { valid: 'not boolean' } }],
+    })
+    const first = withAiContext({ batchId: 101, postId: 11 }, () => claude.generateText('First'))
+    await expect(withAiContext({ batchId: 202, postId: 22 }, () => claude.generateStructured('Second', { type: 'object' }, z.object({ valid: z.boolean() }))))
+      .rejects.toMatchObject({ outcome: 'invalid_output' })
+    gate.resolve(textBody)
+    await first
+    expect(batchUsage(101)).toMatchObject({ calls: 1, failed: 0, input: 1, output: 1 })
+    expect(batchUsage(202)).toMatchObject({ calls: 1, failed: 1, input: 20, output: 5, cacheRead: 7, cacheWrite: 3, unrecorded: 0 })
+    expect(db.prepare('SELECT batch_id,post_id FROM ai_calls ORDER BY id').all()).toEqual([{ batch_id: 101, post_id: 11 }, { batch_id: 202, post_id: 22 }])
+  })
+
+  it('does not turn a telemetry storage failure into a repeated paid generation', async () => {
+    db.exec("CREATE TEMP TRIGGER fail_ai_history BEFORE INSERT ON ai_calls BEGIN SELECT RAISE(ABORT,'Synthetic history failure'); END")
+    expect(await claude.generateText('Hello')).toBe('Hello')
+    expect(fake.create).toHaveBeenCalledOnce()
   })
 
   it('uses the new image deployment and preserves source-photo edits with resource or generations URLs', async () => {

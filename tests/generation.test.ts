@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fitText, generateNewPost, regeneratePost } from '../src/lib/services/content-generator'
+import { fitText, generateDraftText, generateNewPost, regeneratePost } from '../src/lib/services/content-generator'
 import { approvePost, createDraft, updateDraft } from '@/lib/services/composer'
 import { publishPost } from '@/lib/services/publisher'
 import { getPost, getPostMedia } from '@/lib/services/queue'
 import { contentFingerprint } from '@/lib/services/post-safety'
 import { captureAssetSnapshot, verifyMediaSnapshot } from '@/lib/services/media-integrity'
 import { setSetting } from '@/lib/settings'
+import { savePostFeedback } from '../src/lib/services/post-feedback'
+import { topicReady } from '../src/lib/services/topic-readiness'
 import type { MediaAssetRow } from '@/lib/services/media-manager'
 import { api, db } from './setup'
 
@@ -63,6 +65,86 @@ vi.mock('sharp', () => ({ default: () => {
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 
 const generated = { point: 'New point', text: 'NEW', topic_tag: 'test', alt_texts: ['NEW ALT', 'SECOND ALT'], needs_review: false, review_reason: '' }
+
+it('keeps a candidate hidden from review until its batch coordinator marks all styles committed', async () => {
+  db.prepare('INSERT INTO candidate_batches(id,requested) VALUES (900,1)').run()
+  const result = await generateNewPost({ media: 'none', candidateBatchId: 900 })
+  if (!result.ok) throw new Error(result.error)
+  const post = getPost(result.postId)!
+  expect(post).toMatchObject({ candidate_batch: 900, candidate_ready: 0, text: 'NEW' })
+  expect(topicReady([post])).toBe(false)
+})
+
+it('keeps the original topic and body in the rewrite context and applies expression-only feedback', async () => {
+  const id = draft('AI에게 고맙다고 하는 내 습관')
+  db.prepare('UPDATE posts SET point=? WHERE id=?').run('AI에게 느끼는 예의', id)
+  savePostFeedback(id, getPost(id)!.content_revision, 'expression_cliche', '억지 다짐으로 끝내지 말기')
+  expect(await regeneratePost(id, { expectedRevision: getPost(id)!.content_revision, preserveTopic: true })).toMatchObject({ ok: true })
+  expect(fake.ai.mock.calls[0][0]).toContain('AI에게 느끼는 예의')
+  expect(fake.ai.mock.calls[0][0]).toContain('AI에게 고맙다고 하는 내 습관')
+  expect((fake.ai.mock.calls[0][3] as { system: string }).system).toContain('억지 다짐으로 끝내지 말기')
+  expect(getPost(id)?.status).toBe('pending')
+})
+
+it.each([false, true])('applies calculation edits while retaining existing review requirements: flagged=%s', async (flagged) => {
+  fake.ai.mockResolvedValueOnce({ ...generated, needs_review: flagged, review_reason: flagged ? '사진 촬영 시점을 확인하세요.' : '', point: '남은 횟수를 계산함', variants: [
+    { style_name: '짧게', style_description: '짧게', text: '나이에 두 번을 곱해 남은 횟수를 계산했다.' },
+    { style_name: '길게', style_description: '길게', text: '계산해보니 남은 횟수가 작아서 놀랐다.' },
+  ] } as typeof generated)
+    .mockResolvedValueOnce({ point: '함께할 시간이 무한하지 않다는 생각', texts: ['함께할 시간이 끝없이 남은 건 아니라는 생각.', '매번 오는 날처럼 생각했는데 그렇지만은 않다는 생각이 들었다.'], needs_review: false, review_reason: '' } as unknown as typeof generated)
+  const result = await generateNewPost({ media: 'none', angle: 'free', styleVariants: 2 })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(getPost(result.postId)).toMatchObject({ point: '함께할 시간이 무한하지 않다는 생각', text: '함께할 시간이 끝없이 남은 건 아니라는 생각.' })
+  if (flagged) expect(getPost(result.postId)?.error).toContain('사진 촬영 시점')
+  expect((fake.ai.mock.calls[1][3] as { toolName: string }).toolName).toBe('review_post_calculations')
+})
+
+it('preserves generated text for review if the calculation reviewer fails instead of auto-approving it', async () => {
+  setSetting('auto_publish', true)
+  fake.ai.mockResolvedValueOnce({ ...generated, point: '횟수 계산', variants: [
+    { style_name: '짧게', style_description: '짧게', text: '횟수를 계산했다.' },
+    { style_name: '길게', style_description: '길게', text: '횟수를 계산해보다가 생각에 잠겼다.' },
+  ] } as typeof generated).mockRejectedValueOnce(new Error('Synthetic reviewer interruption'))
+  const result = await generateNewPost({ media: 'none', angle: 'free', styleVariants: 2 })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(getPost(result.postId)).toMatchObject({ text: '횟수를 계산했다.', status: 'pending', error: expect.stringContaining('계산·논리 추가 검토') })
+})
+
+it.each([false, true])('passes a free-form topic brief through real generation to the writer (styled=%s)', async (styled) => {
+  const brief = { subject: 'AI 도구의 대기 화면', premise: '빠른 도구 앞에서 오히려 조급해지는 마음', approach: '툭 던지는 한마디' }
+  if (styled) fake.ai.mockResolvedValueOnce({ ...generated,
+    variants: [{ style_name: '한마디', style_description: '짧게', text: '기다리는 시간보다 새로고침하는 손이 더 바쁨.' },
+      { style_name: '생각', style_description: '차분하게', text: '기다림을 줄이려고 도구를 쓰는데 내가 더 조급해지는 건 좀 이상하네.' }] } as typeof generated)
+  const result = await generateNewPost({ media: 'none', angle: 'free', topicBrief: brief, ...(styled ? { styleVariants: 2 } : {}) })
+  expect(result.ok).toBe(true)
+  const [prompt, , , options] = fake.ai.mock.calls[0] as [string, unknown, unknown, { system: string; toolName: string }]
+  expect(prompt).toContain(JSON.stringify(brief))
+  expect(prompt).toContain('기획이나 이번 사용자 요청에 직접 없는 과거 직업·퇴사 회상')
+  expect(prompt).toContain('자유로운 생각·발견')
+  expect(prompt).not.toContain('이 관심사 안에서')
+  expect(prompt).not.toContain('아침루틴, 홈트, 식단기록')
+  expect(options.system).toContain('point는 내부에서 소재를 구분하기 위한 메모')
+  expect(options.system).toContain('실제 경험, 해보지 않은 일, 해봤을 법한 일, 가정·상상을 모두 허용한다')
+  expect(prompt).not.toContain('구체적으로 제공된 경험만 사용하고')
+  expect(options.toolName).toBe(styled ? 'write_post_styles' : 'write_post')
+  expect(fake.ai).toHaveBeenCalledOnce()
+})
+
+it.each([false, true])('keeps valid drafts with a long review reason (styled=%s) and preserves review requirements', async (styled) => {
+  const reason = '소재의 표현과 사실을 확인해 주세요. '.repeat(30)
+  fake.ai.mockImplementation(async (...args: unknown[]) => {
+    const schema = args[2] as { parse: (value: unknown) => typeof generated }
+    return schema.parse({ ...generated, needs_review: true, review_reason: reason,
+      variants: [{ style_name: '담백한 한두 줄', style_description: '짧고 담백하게', text: '함께 이야기 나누는 프로젝트를 시작해 볼까 해.' }] })
+  })
+  const result = await generateDraftText({ extraInstruction: '스하리 1000명 프로젝트',
+    ...(styled ? { styles: { count: 1, catalog: [{ name: '담백한 한두 줄', description: '짧고 담백하게' }] } } : {}) })
+  expect(result.text).not.toBe('')
+  expect(result.reviewReasons?.some((note) => note.includes('소재의 표현과 사실'))).toBe(true)
+  expect(fake.ai).toHaveBeenCalledTimes(1)
+})
 
 function deferred<T>() {
   let resolve!: (value: T) => void

@@ -1,5 +1,68 @@
 # Stage 12 Preparation Checks
 
+## Generation History and Feedback Management · 2026-10-13
+
+The current tree passes **2,263 tests in 92 files**, lint/typecheck, an isolated production
+build, fourteen page checks and seven populated history/feedback HTTP checks. Coverage adds
+durable batch membership, conservative legacy backfill, Korean date boundaries, pagination,
+observed-quality counts, feedback edit/delete conflicts, active guidance and preserved input.
+No live AI request was made for this pass. See [scope and results](../docs/HISTORY_AND_FEEDBACK.md).
+
+## Generation Workflow · 2026-10-13
+
+The preceding pass passed **2,251 tests in 89 files**, lint/typecheck, isolated production
+build and twelve HTTP page checks. Coverage adds stage-aware cancellation, migration
+idempotency, scoped feedback, source-preserving rewrites, exact photo-slot selection and
+reservation, concurrent usage attribution and usage retention on invalid provider output.
+An approved live test used a synthetic image and memory DB to create five styles,
+rewrite one with the same image, record four Opus responses, and cancel another batch
+before any API call. See [workflow details](../docs/GENERATION_WORKFLOW.md).
+
+## All-Claude Opus Unification · 2026-10-13
+
+The preceding pass passed **2,228 tests in 84 files**, lint/typecheck, isolated production build
+and twelve HTTP page checks. Client regressions now verify one configured Opus model and
+adaptive/auto requests even when obsolete fast settings/options are supplied.
+Nine separately approved live feature checks all returned Opus 5.5, covering text, three
+reply scenarios, comment classification, tags, rule merging and synthetic-image screening/
+classification. See [the full scope](../docs/OPUS_UNIFICATION.md).
+
+## Main-Model Topic Editing and Calculation Review · 2026-10-13
+
+The final pass passes **2,228 tests in 84 files**, lint and typecheck, plus an isolated
+production build and twelve HTTP page checks. New coverage exercises separate main-model
+topic editing, persona-change guards, exclusion of career anchoring, calculation edits,
+retention of existing review requirements and reviewer-failure preservation.
+Actual Sonnet/Opus comparisons and their quality limits are documented in the
+[model comparison](../docs/TOPIC_MODEL_COMPARISON_2026-10-13.md). Paid evaluation ran outside
+the operating database and did not publish posts.
+
+## Open-Ended Topic Planning · 2026-10-13
+
+The earlier topic-planning pass passed **2,220 tests in 83 files**, lint and typecheck.
+It adds whole-batch planning, topic-level recent history, free-form writing and
+calendar context. Tests cover valid/invalid plans, persona changes, explicit subjects,
+single/styled generation propagation, topic deduplication and Korean calendar boundaries.
+The obsolete fixed-interest allocation helpers and their two tests were removed.
+A code-only copy passed production build and twelve HTTP page checks. Existing local
+persona/settings/recent topic records were read-only inputs to the review; actual
+model creativity was not evaluated with paid generation. See [topic diversity](../docs/TOPIC_DIVERSITY.md).
+
+## Project Workflow Review · 2026-10-13
+
+The preceding workflow review passed **2,210 tests in 82 files**, full lint and typecheck.
+The first sixteen new regressions cover metric collection coalescing/rotation/date ordering,
+reply collection request scopes, failed candidate visibility and lifecycle, partial
+deletion feedback, detached exceptions, worker-lock retention and publication pacing.
+Eleven additional regressions cover durable candidate request replay/rollback/restart,
+mounted response-loss retries and retained input, and scan directory/file errors.
+The page error fallback is typechecked but has no new mounted test. A code-only
+temporary copy passed a production build and twelve HTTP page checks with an empty
+test DB and no provider keys. The live development server was not restarted and no
+live provider operation was performed. Desktop visual checks were unavailable because
+the `orca` executable was missing. See the
+[project review](../docs/PROJECT_REVIEW_2026-10-13.md).
+
 ## Redirect and Image Identity Follow-Up
 
 The bounded Azure redirect and decoded-buffer identity pass passes **1,950 tests in

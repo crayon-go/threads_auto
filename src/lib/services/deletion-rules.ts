@@ -62,7 +62,7 @@ export async function mergeSameMeaning(id: number): Promise<void> {
       ].join('\n'),
       { type: 'object', properties: { same_as: { type: ['integer', 'null'], description: '같은 지적인 목록 항목의 id, 없으면 null' } }, required: ['same_as'] },
       SameAs,
-      { tier: 'fast', think: false, toolName: 'match_rule', maxTokens: 200 },
+      { toolName: 'match_rule', maxTokens: 2048 },
     ))
     sameAs = res.same_as
   } catch (e) {

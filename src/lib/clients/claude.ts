@@ -20,11 +20,10 @@
  * 4. `output_config.effort` 는 받아들여지지만 위 1번 때문에 `format` 과는 같이 못 쓴다.
  * 5. Bedrock 은 token counting·Batch API·prompt caching 을 지원하지 않는다(SDK 타입에서도 제외됨).
  *
- * 확인된 것: 비전(base64 이미지), adaptive thinking, 강제 tool_use, 스트리밍, Haiku/Sonnet ID.
- *
- * **Opus 5.5 (기본 모델) 는 `thinking: {type:'disabled'}` 와 강제 `tool_choice`(`tool`/`any`) 를
- * 둘 다 400 으로 거부한다.** 그래서 두 가지는 전용 fast 모델(Haiku 5.5 — 둘 다 받는 것을 2026-10-08 확인)에만 보낸다. 기본 모델의
- * 구조화 출력은 `tool_choice: auto` + 툴 호출 지시로 받고, 툴을 안 부르면 invalid_output 이다.
+ * 모든 Claude 작업은 CLAUDE_MODEL(Opus)을 사용한다. 이전 CLAUDE_FAST_MODEL 분기는 제거했다.
+ * Opus 5.5는 thinking disabled와 강제 tool_choice(tool/any)를 거부하므로,
+ * adaptive thinking + tool_choice auto + 툴 호출 지시를 공통으로 사용한다.
+ * 툴을 호출하지 않은 응답은 invalid_output으로 처리한다.
  *
  * ⚠️ **`@anthropic-ai/sdk` 는 `@anthropic-ai/bedrock-sdk` 와 같은 사본을 써야 한다.**
  * bedrock-sdk 가 `@anthropic-ai/sdk >=0.115.1` 을 요구하는데 최상위가 그보다 낮으면
@@ -39,6 +38,7 @@ import type { z } from 'zod'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { claudeBackend, optionalEnv, requireEnv } from '@/lib/env'
 import { sanitizeText } from '@/lib/redact'
+import { startAiCall, recordAiResponse, finishAiCall } from '@/lib/services/ai-usage'
 
 const REQUEST_TIMEOUT_MS = 120_000
 const MAX_RETRY_WAIT_MS = 30_000
@@ -131,15 +131,6 @@ function model(): string {
   )
 }
 
-/**
- * 스팸 판별처럼 값싼 판단은 CLAUDE_FAST_MODEL(Haiku). 미설정이면 기본 모델로 폴백하는데,
- * 그때는 기본 모델이 거부하는 thinking 끄기·강제 tool_choice 를 쓰면 안 된다.
- */
-function target(tier: GenerateOptions['tier']): { mdl: string; dedicatedFast: boolean } {
-  const fast = tier === 'fast' ? optionalEnv('CLAUDE_FAST_MODEL') : undefined
-  return fast ? { mdl: fast, dedicatedFast: true } : { mdl: model(), dedicatedFast: false }
-}
-
 export type ImageInput = { base64: string; mediaType: 'image/jpeg' | 'image/png' }
 
 export type GenerateOptions = {
@@ -147,13 +138,6 @@ export type GenerateOptions = {
   /** 이미지를 보고 글을 쓸 때 (비전). Bedrock 에서 동작 확인됨. */
   images?: ImageInput[]
   maxTokens?: number
-  /** 값싼 판단은 'fast' 로 — 스팸 필터·점수 매기기 등 */
-  tier?: 'main' | 'fast'
-  /**
-   * adaptive thinking 사용 여부. 기본 true.
-   * 짧고 기계적인 판단에는 false 로 두면 토큰이 절약된다. 전용 fast 모델에만 적용된다.
-   */
-  think?: boolean
 }
 
 function toMessages(prompt: string, images?: ImageInput[]): MessageParam[] {
@@ -225,16 +209,18 @@ async function request(params: MessageCreateParamsNonStreaming): Promise<Message
 
 /** 자유 텍스트 한 번 받기. */
 export async function generateText(prompt: string, opts: GenerateOptions = {}): Promise<string> {
-  const { mdl, dedicatedFast } = target(opts.tier)
+  const mdl = model()
+  const call = startAiCall(mdl, 'text')
   try {
     const res = await request({
       model: mdl,
       max_tokens: opts.maxTokens ?? 2048,
       // Bedrock 은 enabled/budget_tokens 를 거부한다 — adaptive 또는 disabled 만.
-      thinking: dedicatedFast && opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
+      thinking: { type: 'adaptive' },
       ...(opts.system ? { system: opts.system } : {}),
       messages: toMessages(prompt, opts.images),
     })
+    recordAiResponse(call, res)
     const text = res.content
       .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
       .map((b) => b.text)
@@ -253,9 +239,11 @@ export async function generateText(prompt: string, opts: GenerateOptions = {}): 
       out: res.usage.output_tokens,
       stop: res.stop_reason,
     })
+    finishAiCall(call, 'success')
     return text
   } catch (e) {
     const err = wrap(e)
+    finishAiCall(call, err.outcome ?? 'error', err.message)
     logError('claude', `텍스트 생성 실패: ${err.message}`, { status: err.status, outcome: err.outcome, model: mdl })
     throw err
   }
@@ -266,7 +254,7 @@ export async function generateText(prompt: string, opts: GenerateOptions = {}): 
  *
  * Bedrock 이 `output_config.format` 과 `strict:true` 를 모두 거부하므로(파일 상단 주석 참고)
  * 스키마를 툴 입력으로 넘기고, 돌아온 입력을 **zod 로 우리가 검증한다.**
- * 툴 강제는 전용 fast 모델에서만 하고, 기본 모델은 auto + 지시문이라 툴을 안 부를 수 있다.
+ * Opus 호환을 위해 auto + 지시문을 사용하며, 툴을 안 부르면 실패로 구분한다.
  *
  * @param jsonSchema 툴 입력 스키마 (JSON Schema object)
  * @param schema     같은 형태의 zod 스키마 — 응답 검증용
@@ -277,15 +265,16 @@ export async function generateStructured<T>(
   schema: z.ZodType<T>,
   opts: GenerateOptions & { toolName?: string; toolDescription?: string } = {},
 ): Promise<T> {
-  const { mdl, dedicatedFast } = target(opts.tier)
+  const mdl = model()
   const name = opts.toolName ?? 'respond'
+  const call = startAiCall(mdl, name)
   const instruction = `결과는 반드시 \`${name}\` 툴을 한 번 호출해 반환한다. 툴 밖에 답을 쓰지 않는다.`
-  const system = dedicatedFast ? opts.system : [opts.system, instruction].filter(Boolean).join('\n\n')
+  const system = [opts.system, instruction].filter(Boolean).join('\n\n')
   try {
     const res = await request({
       model: mdl,
       max_tokens: opts.maxTokens ?? 4096,
-      thinking: dedicatedFast && opts.think === false ? { type: 'disabled' } : { type: 'adaptive' },
+      thinking: { type: 'adaptive' },
       ...(system ? { system } : {}),
       tools: [
         {
@@ -294,9 +283,11 @@ export async function generateStructured<T>(
           input_schema: jsonSchema,
         },
       ],
-      tool_choice: dedicatedFast ? { type: 'tool', name } : { type: 'auto' },
+      tool_choice: { type: 'auto' },
       messages: toMessages(prompt, opts.images),
     })
+    // Capture billed usage before tool/schema validation can reject the response.
+    recordAiResponse(call, res)
 
     const block = res.content.find(
       (b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use' && b.name === name,
@@ -320,9 +311,11 @@ export async function generateStructured<T>(
       out: res.usage.output_tokens,
       tool: name,
     })
+    finishAiCall(call, 'success')
     return parsed.data
   } catch (e) {
     const err = wrap(e)
+    finishAiCall(call, err.outcome ?? 'error', err.message)
     logError('claude', `구조화 생성 실패: ${err.message}`, { status: err.status, outcome: err.outcome, model: mdl })
     throw err
   }

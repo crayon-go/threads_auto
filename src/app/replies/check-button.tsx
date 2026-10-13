@@ -9,7 +9,7 @@ import { checkNow, type ActionResult } from './actions'
 /**
  * '지금 확인' 버튼.
  *
- * 최근 7일 게시물 수만큼 API 를 호출하므로 수십 초 걸린다 — 결과 알림을 헤더 아래에
+ * 수집 기간 안의 게시물 수만큼 API 를 호출하므로 수십 초 걸린다 — 결과 알림을 헤더 아래에
  * 띄우려면 상태를 들고 있어야 해서 별도 클라이언트 컴포넌트로 뺐다.
  */
 export function CheckButton({ canCallApi }: { canCallApi: boolean }) {

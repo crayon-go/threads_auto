@@ -1,10 +1,5 @@
 import { expect, it } from 'vitest'
-import { chooseTopic, claimsPetOwnership, distinctTopics, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
-
-it('prefers a less used interest without inventing an unrelated topic', () => {
-  expect(chooseTopic('- 카페:\n카페 설명\n- 러닝:\n러닝 설명', ['카페 창가 자리 이야기'], () => 0)).toBe('러닝')
-  expect(chooseTopic('', [], () => 0)).toBeNull()
-})
+import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
 
 it('flags exact and lightly rewritten duplicates', () => {
   const previous = '카페에서 자리를 고를 때는 콘센트보다 의자가 편한지 먼저 보게 돼. 오래 앉을 곳이면 커피 맛만큼 중요한 것 같아.'
@@ -51,15 +46,6 @@ it('flags drafts that go out of their way to say the animal is someone else\'s',
   for (const text of ['지나가던 강아지가 너무 귀여웠어', '카페 고양이가 의자를 차지했다', '제 강아지는 아니고 카페 강아지예요', '남의 말 신경 안 쓰기']) {
     expect(stressesNotMine(text), text).toBe(false)
   }
-})
-
-it('gives each topic in a batch a different interest, least used first, and frees the rest when interests run out', () => {
-  const interests = '- 아침 루틴:\n설명\n- 러닝:\n설명\n- 카페:\n설명'
-  const recent = ['아침 루틴 완료', '러닝 하고 왔음', '아침 루틴 또']
-  let n = 0
-  const topics = distinctTopics(interests, recent, 5, () => (n++ % 10) / 10)
-  expect(topics.slice(0, 3)).toEqual(['카페', '러닝', '아침 루틴'])
-  expect(topics.slice(3)).toEqual([null, null])
 })
 
 it('notices when recent posts keep going back to the flight attendant days', () => {

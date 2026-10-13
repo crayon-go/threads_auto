@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
-import { getPendingCount, listPosts } from '@/lib/services/queue'
+import { getPendingCount, getQueueCount, listPosts, listQueuePosts } from '@/lib/services/queue'
 import { queueHref } from '@/lib/status'
 import { replyQueueContext } from '@/lib/services/comment-threads'
 import { ActionNoticeProvider } from '../src/components/action-notice'
@@ -65,7 +65,7 @@ it('shows each reply with the comment it answers and my post', async () => {
   const regenerate = html.match(/<button[^>]*title="같은 댓글에 답글 초안을 새로 만듭니다[^>]*>/)?.[0]
   expect(regenerate).toBeDefined()
   expect(regenerate).not.toContain('disabled=""')
-  expect(html).toContain('응답 거절')
+  expect(html).toContain('응답 안 함')
   db.prepare("UPDATE incoming_replies SET gone_at='2026-01-01T00:00:00Z'").run()
   expect(await page(ReplyQueuePage)).toContain('Threads에서 지워진 댓글입니다')
 })
@@ -75,4 +75,48 @@ it('sends old links to the queue that owns the post', async () => {
   await expect(page(QueuePage, { post: String(ids.reply) })).rejects.toThrow(`redirect:/reply-queue?post=${ids.reply}#post-${ids.reply}`)
   await expect(page(ReplyQueuePage, { post: String(ids.thread) })).rejects.toThrow(`redirect:/queue?post=${ids.thread}#post-${ids.thread}`)
   expect(await page(ReplyQueuePage, { post: String(ids.reply) })).toContain('선택한 답글을 확인하고 있습니다.')
+})
+
+it('retains three old topics when ten new topics arrive, shows all styles and counts topics in the sidebar', async () => {
+  db.prepare("INSERT INTO candidate_batches(id,requested,made,finished_at) VALUES (1,3,3,'2026-01-14T12:00:00Z'),(2,10,10,'2026-01-15T12:00:00Z')").run()
+  const insert = db.prepare("INSERT INTO posts(id,type,status,text,topic_group,candidate_batch,created_at) VALUES (?,'post','pending',?,?,?,?)")
+  for (let topic = 0; topic < 13; topic++) {
+    const lead = topic * 5 + 1
+    for (let style = 0; style < 5; style++) {
+      insert.run(lead + style, `stored-topic-${topic}-style-${style}`, lead, topic < 3 ? 1 : 2,
+        topic < 3 ? '2026-01-14T12:00:00Z' : '2026-01-15T12:00:00Z')
+    }
+  }
+  expect(getPendingCount('post')).toBe(65)
+  expect(getQueueCount('post')).toBe(13)
+  expect(listQueuePosts('post')).toHaveLength(65)
+  const html = await page(QueuePage)
+  for (let topic = 0; topic < 13; topic++) {
+    for (let style = 0; style < 5; style++) expect(html).toContain(`stored-topic-${topic}-style-${style}`)
+  }
+  expect(html).toContain('남은 주제·개별 글 13개')
+  expect(html).toContain('스타일 포함 65개 글')
+  expect(html).not.toMatch(/>주제 \d+<\/span>/)
+})
+
+it('counts standalone drafts and queued publications with the same membership as the displayed queue', () => {
+  db.prepare("INSERT INTO posts(type,status,publish_requested_at) VALUES ('post','draft',NULL),('post','approved',NULL),('post','approved','2026-01-15T12:00:00Z'),('reply','pending',NULL),('post','published',NULL)").run()
+  expect(listQueuePosts('post')).toHaveLength(2)
+  expect(getQueueCount('post')).toBe(2)
+  expect(getQueueCount('reply')).toBe(1)
+})
+
+it('shows a retained failed topic as a failed draft with regeneration instead of an empty style or scheduled slot', async () => {
+  db.prepare("INSERT INTO candidate_batches(id,requested,failed,finished_at) VALUES (1,1,1,'2026-01-15T12:00:00Z')").run()
+  db.prepare(`INSERT INTO posts(type,status,text,error,candidate_batch)
+    VALUES ('post','pending','','Claude invalid_output: review_reason maximum 200',1)`).run()
+  const html = await page(QueuePage)
+  expect(html).toContain('본문 생성 실패')
+  expect(html).toContain('본문 생성에 실패한 초안입니다')
+  expect(html).not.toContain('아직 본문이 생성되지 않은 예약 슬롯입니다')
+  expect(html).not.toContain('>스타일</p>')
+  expect(html).toContain('이전 생성 실패 기록')
+  const generate = html.match(/<button[^>]*title="AI로 본문을 생성합니다[^>]*>/)?.[0]
+  expect(generate).toBeDefined()
+  expect(generate).not.toContain('disabled=""')
 })

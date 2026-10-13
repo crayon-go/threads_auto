@@ -16,6 +16,8 @@ const request = (scope: string) => new Request(`https://example.invalid/api/dash
 it('keeps revision stable on reads, detects DB writes and reports active work without starting it', () => {
   const revision = dashboardRevision()
   expect(dashboardStatus()).toEqual({ active: false, revision })
+  db.prepare("INSERT INTO activity_log(level,category,message) VALUES ('info','test','unrelated log')").run()
+  expect(dashboardRevision()).toBe(revision)
   db.prepare("INSERT INTO posts(id,type,status,publish_requested_at) VALUES (1,'post','approved','2026-01-15T12:00:00Z')").run()
   const queued = dashboardStatus()
   expect(queued.active).toBe(true)

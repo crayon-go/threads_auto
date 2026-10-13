@@ -1,4 +1,4 @@
-import { PageHeader } from '@/components/ui'
+import { LinkButton, PageHeader } from '@/components/ui'
 import { PersonaForm } from './persona-form'
 import { getPersona } from '@/lib/services/persona'
 import { personaEditVersion } from '@/lib/services/edit-versions'
@@ -23,6 +23,7 @@ export default async function PersonaPage() {
       <PageHeader
         title="페르소나"
         description="글과 답글을 쓰는 사람이 누구인지 정합니다. 생성 프롬프트에 그대로 들어갑니다."
+        action={<LinkButton href="/queue/feedback">피드백 관리</LinkButton>}
       />
 
       <div className="flex flex-col gap-3">

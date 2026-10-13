@@ -2,7 +2,7 @@
 
 import { useState, useTransition, type ReactNode } from 'react'
 import Link from 'next/link'
-import { Ban, Check, Pencil, RefreshCw, Send, Trash2, X } from 'lucide-react'
+import { ArrowUpRight, Ban, Check, Pencil, RefreshCw, Send, Trash2, X } from 'lucide-react'
 import { Alert, Card, StatusBadge } from '@/components/ui'
 import { Button, IconButton } from '@/components/button'
 import { ACTION_NETWORK_ERROR, useActionNotice } from '@/components/action-notice'
@@ -16,6 +16,8 @@ import { MEDIA_TYPE_LABEL, POST_TYPE_LABEL, recordHref } from '@/lib/status'
 import type { PostMediaView } from '@/lib/media/post-preview'
 import type { PostRow } from '@/lib/services/queue'
 import type { VoiceKey } from '@/lib/services/voice'
+import type { FeedbackView } from '@/lib/services/post-feedback'
+import { FeedbackControls } from './feedback-controls'
 import { approveVariantAction, deleteVariantAction, regenerateAction } from './actions'
 import { regenerateReplyAction } from '../replies/actions'
 import {
@@ -29,6 +31,7 @@ import {
 
 /** 글의 결 라벨 — 서버의 ANGLES 와 같은 키. 어떤 지시로 쓴 글인지 큐에서 바로 보인다. */
 const ANGLE_LABEL: Record<string, string> = {
+  free: '자유롭게',
   question: '질문',
   daily: '일상 기록',
   struggle: '솔직한 어려움',
@@ -62,8 +65,10 @@ export function QueueCard({
   canPublish,
   scheduledLabel,
   context,
+  threadsHref = null,
   publishEta = null,
   variant = null,
+  feedback,
 }: {
   post: PostRow
   /** 이 글과 함께 올라갈 사진·영상 */
@@ -73,6 +78,8 @@ export function QueueCard({
   scheduledLabel: string
   /** 본문 위에 보여 줄 맥락 — 답글이면 어느 댓글에 다는 답인지 */
   context?: ReactNode
+  /** 승인 전에 Threads에서 답할 댓글을 확인하는 링크 */
+  threadsHref?: string | null
   /** 게시 대기열 — 언제 올라갈지 (없으면 대기열에 없다) */
   publishEta?: PublishEta | null
   /**
@@ -80,6 +87,7 @@ export function QueueCard({
    * 같은 주제의 나머지는 지워진다. ready 는 묶음을 다 만들었는지
    */
   variant?: { styleName: string | null; styleDescription: string | null; ready: boolean; errorShownAbove?: boolean } | null
+  feedback?: FeedbackView
 }) {
   const { notify } = useActionNotice()
   const [pending, startTransition] = useTransition()
@@ -204,7 +212,12 @@ export function QueueCard({
         </p>
       ) : null}
       {post.error && !variant?.errorShownAbove ? (
-        <div className="mb-2"><Alert tone="warn">{post.error}</Alert></div>
+          <div className="mb-2"><Alert tone="warn" title={post.error.includes('Claude invalid_output:') ? '이전 생성 실패 기록' : undefined}>
+            {post.error}
+            {post.error.includes('review_reason') && post.error.includes('200') ? (
+              <p className="mt-1">검토 사유 길이 오류의 처리 방식은 수정됐습니다. 이 초안은 이전 실패 기록으로 남아 있으므로 다시 생성하거나 직접 작성해 주세요.</p>
+            ) : null}
+          </Alert></div>
       ) : null}
       {post.publish_error && !publishQueued ? (
         <div className="mb-2"><Alert tone="warn" title="게시하지 못했습니다">{post.publish_error}</Alert></div>
@@ -224,7 +237,9 @@ export function QueueCard({
           <p className="text-[15px] whitespace-pre-wrap">
             {post.text || (
               <span className="text-muted-foreground">
-                아직 본문이 생성되지 않은 예약 슬롯입니다.
+                {post.error ? '본문 생성에 실패한 초안입니다. 다시 생성하거나 직접 작성해 주세요.'
+                  : post.generation_token ? '본문을 생성하고 있습니다.'
+                    : post.scheduled_at ? '아직 본문이 생성되지 않은 예약 슬롯입니다.' : '아직 작성된 본문이 없습니다.'}
               </span>
             )}
           </p>
@@ -245,6 +260,8 @@ export function QueueCard({
             </p>
           ) : null}
 
+          {post.type === 'post' && !empty && !mocked ? <FeedbackControls postId={post.id} revision={post.content_revision}
+            disabled={busy || editing || (variant !== null && !variant.ready)} initial={feedback} /> : null}
           {/* 스타일 글은 옆 카드와 높이를 맞추고 버튼을 아래에 붙인다 */}
           <div className={`flex flex-wrap gap-1.5 ${variant ? "mt-auto pt-3" : "mt-3"}`}>
             {variant ? (
@@ -255,7 +272,7 @@ export function QueueCard({
                   icon={Check}
                   loading={pending}
                   disabled={empty || busy || !variant.ready}
-                  title={variant.ready ? '이 스타일로 승인합니다. 사진은 이 글로 옮기고, 같은 주제의 다른 스타일은 지웁니다' : '아직 만드는 중입니다. 다 만든 뒤에 고르세요'}
+                   title={variant.ready ? '이 스타일로 승인합니다. 사진은 이 글로 옮기고, 같은 주제의 다른 스타일은 지웁니다' : '이 주제의 작성이 끝나면 고를 수 있습니다'}
                   onClick={() => run(() => approveVariantAction(post.id, false))}
                 >
                   승인
@@ -368,13 +385,20 @@ export function QueueCard({
               loading={pending}
               disabled={busy}
               title={isReply
-                ? '이 댓글에는 답글을 달지 않습니다 (응답 거절). 사유를 적으면 다음 답글 초안에 반영됩니다 (선택)'
+                ? '이 댓글에는 답글을 달지 않습니다 (응답 안 함). 사유를 적으면 다음 답글 초안에 반영됩니다 (선택)'
                 : '이 글을 바로 지웁니다. 사유를 적으면 다음 글을 쓸 때 참고하고, 비우면 아무 데도 남기지 않습니다'}
               onClick={() => setRejecting((v) => !v)}
             >
               {isReply ? '거절' : '삭제'}
             </Button>
             )}
+            {threadsHref ? (
+              <a href={threadsHref} target="_blank" rel="noreferrer noopener"
+                title="승인·게시 전에 Threads에서 답할 댓글을 확인합니다. 댓글 링크가 없으면 원글을 엽니다."
+                className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[var(--radius-md)] border border-border bg-card px-2.5 text-xs font-semibold text-foreground hover:bg-muted md:min-h-[32px]">
+                Threads에서 열기<ArrowUpRight size={13} aria-hidden />
+              </a>
+            ) : null}
           </div>
 
           {rejecting ? (
@@ -415,7 +439,7 @@ export function QueueCard({
 
           {rejecting && isReply ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              거절하면 이 댓글은 &apos;응답 거절&apos;로 옮겨 답글을 달지 않습니다. 초안만 바꾸려면 &apos;다시 생성&apos;이나 &apos;수정&apos;을 쓰세요.
+              거절하면 이 댓글은 &apos;응답 안 함&apos;으로 옮겨 답글을 달지 않습니다. 초안만 바꾸려면 &apos;다시 생성&apos;이나 &apos;수정&apos;을 쓰세요.
             </p>
           ) : null}
           {rejecting && !isReply && !variant ? (

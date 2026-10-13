@@ -12,7 +12,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh }
 vi.mock('../src/app/media/actions', () => ({ scanNow: mocks.startAction, scanProgressAction: mocks.progressAction }))
 vi.mock('../src/components/dashboard-status', () => ({ useDashboardStatus: () => mocks.progressAction }))
 
-const { runScan, scanProgress, startScan } = await import('../src/lib/services/inbox-scan')
+const { runScan, scanProgress, startScan, scanMessage } = await import('../src/lib/services/inbox-scan')
 const { ScanButton } = await import('../src/app/media/scan-button')
 
 beforeEach(() => {
@@ -20,6 +20,16 @@ beforeEach(() => {
   for (const m of Object.values(mocks)) m.mockReset()
 })
 afterEach(cleanup)
+
+it('reports rejected files even when the scan did not add or lose any files', () => {
+  expect(scanMessage({ added: 0, missing: 0, skipped: [], rejected: [{ filename: 'broken.jpg', reason: '손상된 사진' }] }))
+    .toEqual({ ok: false, message: '스캔 완료. 게시 불가 1개 — 손상된 사진' })
+})
+
+it('does not report an unreadable folder as a successful unchanged scan', () => {
+  expect(scanMessage({ added: 0, missing: 0, skipped: [], rejected: [], errors: ['inbox 폴더를 읽지 못했습니다.'] }))
+    .toMatchObject({ ok: false, message: expect.stringContaining('확인 실패 1건') })
+})
 
 it('runs one scan at a time in the background and reports how far it got', async () => {
   let report!: (s: ScanStep) => void

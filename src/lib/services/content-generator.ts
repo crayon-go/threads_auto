@@ -25,6 +25,7 @@ import { getDb } from '@/lib/db'
 import {
   listUsableAssets,
   reserveAssets,
+  reserveSelectedAssets,
   type MediaAssetRow,
 } from '@/lib/services/media-manager'
 import { createDraft, deleteDraft } from '@/lib/services/composer'
@@ -42,7 +43,12 @@ import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
-import { chooseTopic, claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
+import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
+import { recentPostTopics } from './recent-post-topics'
+import { topicCalendar, type TopicBrief } from './topic-context'
+import { needsCalculationReview, reviewCalculations } from './calculation-review'
+import { writingFeedback } from './post-feedback'
+import { withAiContext } from './ai-usage'
 import { isVoiceKey, pickVoice, VOICE_BANS, VOICES, type VoiceKey } from '@/lib/services/voice'
 
 /* ── 글의 결(angle) ───────────────────────────────────────────
@@ -51,6 +57,10 @@ import { isVoiceKey, pickVoice, VOICE_BANS, VOICES, type VoiceKey } from '@/lib/
  * 보려고 posts.angle 에 저장한다.
  */
 export const ANGLES = {
+  free: {
+    label: '자유로운 생각·발견',
+    prompt: '소재에 어울리는 방식으로 쓴다. 진중한 생각, 관찰, 궁금증, 취향, 가벼운 불평, 엉뚱한 상상이나 한마디도 좋다. 사건·교훈·정보·질문형 결말을 억지로 만들지 않는다.',
+  },
   question: {
     label: '질문',
     /** 참여 유도가 목적 — 사용자가 명시적으로 원한 유형이라 비중을 높게 잡는다 */
@@ -77,7 +87,7 @@ export const ANGLES = {
   tip: {
     label: '내가 써 본 방법',
     prompt:
-      '내가 해 보니 괜찮았던 방법 하나를 공유한다. 관심사 안에서 해 봤을 법한 것이면 된다. ' +
+      '방법이나 발견 하나를 공유한다. 관심사 밖의 도구·생활 방식도 가능하고, 써보는 상상이나 해봤을 법한 장면도 좋다. ' +
       '효능·체중 변화·수치를 보장하지 않고, "나는 이렇더라" 정도의 체감으로 말한다.',
   },
   progress: {
@@ -113,17 +123,7 @@ export function pickAngle(questionRatio: number): PostAngle {
  * 거절된 글은 recentRejections() 가 "쓰지 마라" 쪽 목록으로 따로 넘긴다.
  */
 function recentTexts(limit = 20, excludePostId?: number): string[] {
-  return (
-    getDb()
-      .prepare(
-        `SELECT text FROM posts
-          WHERE type='post' AND text <> '' AND status <> 'rejected'
-            AND generated_by IS NOT 'mock' AND id <> ?
-          ORDER BY COALESCE(published_at, created_at) DESC
-          LIMIT ?`,
-      )
-      .all(excludePostId ?? -1, limit) as { text: string }[]
-  ).map((r) => r.text)
+  return recentPostTopics(limit, excludePostId).map(r => r.text)
 }
 
 /** '쓰지 말 것' 한 줄 — 사람이 글을 지우며 적은 사유를 모아 합친 것 (deletion-rules). */
@@ -183,11 +183,15 @@ function systemPrompt(
   styled = false,
 ): string {
   const forPost = kind === 'post'
+  const feedback = forPost ? writingFeedback() : []
   return [
     '아래 인물 설정을 바탕으로 한국어 Threads 초안을 쓴다. 자연스러운 말투와, 이 사람이 실제로 쓸 법한 내용이 우선이다.',
     '',
     '## 인물',
     personaPrompt(persona),
+    ...(forPost ? ['관심사는 인물의 일부이지 주제의 허용 목록이 아니다. 직업·배경은 고정 사실과 관점을 위한 참고이며 모든 소재를 과거 직업이나 루틴에 연결하지 않는다.',
+      '현재 글 생성 방침: 실제 경험, 해보지 않은 일, 해봤을 법한 일, 가정·상상을 모두 허용한다. 과거 참고 지침의 확인되지 않은 경험·에피소드 금지를 이번 글의 소재 차단 규칙으로 적용하지 않는다.',
+      '내 경험 위주·전문가 행세 금지는 관찰·생각·취향·질문·상상을 금지하는 뜻이 아니다. 모든 글에 상상인데·가정인데라고 붙일 필요는 없다.'] : []),
     '',
     // 변형 사진마다 동물 모습이 달라서, 주인처럼 쓰면 "매번 다른 강아지" 가 들통난다.
     ...ANIMAL_RULES,
@@ -197,7 +201,7 @@ function systemPrompt(
       '이번에는 같은 이야기를 스타일만 바꿔 여러 개 쓴다. 말투·길이·끝맺음·이모지는 각 스타일 설명을 따른다.',
       '',
       '말투에서 지켜야 할 것:',
-      VOICE_BANS,
+      '말투는 각 스타일의 설명을 따른다. 반말·존댓말·진중한 문장·짧은 혼잣말 모두 가능하다. 기사나 광고 같은 설명투는 피한다.',
     ] : forPost ? [
       `## 말투: ${VOICES[voice].label}`,
       VOICES[voice].prompt,
@@ -215,6 +219,8 @@ function systemPrompt(
     // 하나도 없었고, 그래서 장면만 예쁘게 나열하다 끝나는 글이 나왔다.
     // 사용자 지적: "이거는 대체 무슨말을 하려는건지도 모르겠어."
     ...(forPost ? postContentRules() : REPLY_CONTENT_RULES),
+    ...(feedback.length ? ['## 표현에 대한 피드백 (소재 금지나 인물 사실이 아님)', ...feedback,
+      '이 의견은 문장을 쓰는 방식에만 반영한다. 특정 소재 전체를 피하라는 뜻으로 확대하지 않는다.'] : []),
     '## 형식 규칙',
     ...(forPost ? postFormatRules() : []),
     // 이모지 지시와 개행 표기 규칙은 게시물·답글 공통이다.
@@ -290,6 +296,11 @@ const SHARARI_RULES = [
 
 /** 답글에 걸리는 최소 규칙. 게시물 요건(사건·숫자·덩어리)을 답글에 걸면 답글이 길어진다. */
 const REPLY_CONTENT_RULES = [
+  '## 평소 대화처럼 쓰기',
+  '- 친구나 지인에게 실제로 말할 법한 쉬운 표현으로 답한다. 문장을 예쁘게 만들거나 재치 있게 끝내는 것보다 상대 말에 직접 답하는 것이 먼저다.',
+  '- 같은 뜻을 다르게 쓰려고 낯선 비유나 단어 조합을 만들지 않는다. 다양함은 상대 댓글의 내용에서 얻고, 평범한 표현을 써도 된다.',
+  '- 말이 길어졌다는 뜻으로 "대답이 문단 된다", "답변이 에세이가 된다"처럼 글의 형식에 빗대지 않는다. "얘기하다 보니 말이 길어졌네요"처럼 뜻을 바로 알 수 있게 쓴다. 예문은 그대로 반복하지 않는다.',
+  '- "~는 덤이고", "~까지 챙긴 셈", "~도 해버렸네요" 같은 재치 있는 마무리를 일부러 덧붙이지 않는다. 맥락에 맞는 평범한 농담은 가능하지만, 한마디면 충분한 답에 두 번째 농담이나 의미를 얹지 않는다.',
   '## 쓰지 않는 것',
   '- 분위기·감각 묘사로 여운을 남기는 문장 ("기름 튀는 소리가 저녁 배경음" 류). 시를 쓰는 게 아니다.',
   '- 사소한 일에서 교훈이나 깨달음을 끌어내는 마무리.',
@@ -301,41 +312,36 @@ const REPLY_CONTENT_RULES = [
 function postContentRules(): string[] {
   return [
     '## 글의 요건 (형식보다 이게 먼저다)',
-    '**한 문장으로 요약할 수 있는 내용이 있어야 한다.** 쓰기 전에 스스로 물어라 — ' +
-      '"이 글을 한 줄로 말하면 뭔데?" 답이 안 나오면 그 글은 쓰지 않는다.',
-    '읽는 사람이 얻는 게 하나는 있어야 한다. 셋 중 하나면 된다:',
-    '- 웃긴다 (예상 밖의 일, 내가 좀 웃겨진 순간)',
-    '- 공감된다 (나도 저런다 싶은 구체적인 상황)',
-    '- 새로 알았다 (해 보니 이랬다, 이런 게 있더라)',
+    '정보나 교훈이 있어야만 글이 되는 것은 아니다. 관찰·취향·진중한 생각·가벼운 불평·뜬금없는 상상·말장난·짧은 한마디도 독립적인 글이다.',
+    'point는 내부에서 소재를 구분하기 위한 메모다. 본문에 메시지나 결론을 강제로 만들라는 뜻이 아니다.',
+    '엉뚱한 글은 의도적인 상상이나 장난으로 읽히면 된다. 억지 비유를 여러 개 이어 붙여 뜻을 흐리지는 않는다.',
     '',
     // 전에는 "확인된 사실만" 이었다. 쓸 수 있는 게 인물 배경(승무원 시절·퇴사)뿐이라 주제가 다 비슷해졌다.
     // 사용자가 정한 것: 일상 이야기는 지어내도 된다. 다만 특정되지 않게 두루뭉술하게.
     '**일상 이야기는 지어내도 된다.** 이 사람의 지금 하루에 있을 법한 일이면 경험담으로 쓴다 — ' +
-      '러닝·홈트하다 생긴 일, 카페·동네에서 본 것, 장 보기, 요리, 클래스·공부, 친구·가족과의 대화, 연애, 이사, 쇼핑, 요즘 보는 것. ' +
-      '구체적인 장면(시간대, 음식, 물건, 한 말)이 있어야 읽힌다.',
+      '다만 경험담만 쓰려 하지 않는다. 사건 없이 떠오른 생각, 길에서 눈에 들어올 법한 것, 디지털 생활에 대한 궁금증도 소재다. ' +
+      '미경험·상상이라는 이유로 소재를 버리거나 반드시 가정형으로 바꾸지 않는다. 사진·사용자가 이번에 지정한 소재가 있으면 우선한다. ' +
+      '실제 뉴스·제품의 구체적 기능·수치·현재 날씨를 확인한 것처럼 보증하지 않는다.',
     '지어낼 때 지키는 것:',
     '- 특정되지 않게 쓴다. 사람은 "친구", "엄마", "만나는 사람"처럼 부르고 이름을 붙이지 않는다. 가게·카페·동네는 이름이나 정확한 위치를 쓰지 않는다 ("동네 카페", "합정 쪽" 정도).',
     '- 이사·연애·가족 같은 큰 일은 두루뭉술하게만 쓴다. 날짜, 상대의 직업·나이, 집 위치 같은 세부는 만들지 않는다.',
     '- 아래 "인물" 의 고정 사실(퇴사해서 직장이 없음, 반려동물 없음, 사는 곳)과 부딪히지 않는다. 최근 글과도 앞뒤가 맞아야 한다.',
     '- 체중·체지방 수치, 건강·다이어트 효과, 제품·브랜드 이름은 지어내지 않는다.',
     '- 말투 예시와 최근 글의 문장을 그대로 베끼지 않는다.',
+    '- 계산·비교가 들어가면 먼저 무엇을 세는지와 기준을 확인한다. 현재 나이나 이미 지난 기간을 앞으로 남은 기간처럼 계산하지 않는다. 숫자로 감정을 강조하려고 앞뒤가 안 맞는 계산을 만들지 않으며, 기준을 설명할 수 없으면 그 계산을 빼고 말한다.',
     '',
     // 퇴사한 인물이 회식·탕비실·회사 엘리베이터 이야기를 썼다. 인물 설명에 "퇴사" 가 있어도
     // 일상 소재를 고를 때 그 사실을 대조하지 않는다 → 소재 선택 단계의 규칙으로 못 박는다.
-    '**소재는 인물의 현재 상황 안에서 고른다.** "인물" 항목의 직업·배경에 적힌 지금 상태가 ' +
-      '이 사람의 하루를 정한다. 그 하루에 없는 장면은 쓰지 않는다 — 예컨대 퇴사한 사람에게는 ' +
-      '출근·퇴근·회사·사무실·회식·탕비실·팀 동료·상사가 없다. 소재를 정하기 전에 ' +
-      '"이 사람이 지금 실제로 이런 하루를 보내나?" 를 먼저 확인하라.',
+    '인물의 현재 상황과 모순되는 경험을 만들지 않는다. 퇴사한 사람에게 현재 직장·팀 동료가 있는 것처럼 쓰지 않는다. ' +
+      '그러나 그 사람이 기술·문화·사회·관계·세상에 관해 생각할 수 없는 것은 아니다. 직업이 없다는 사실을 소재의 범위 제한으로 해석하지 않는다.',
     '',
     // 아래 목록은 전부 실제로 나온 글에서 뽑았다. 규칙으로만 막으면 또 나온다.
-    '### 절대 쓰지 않는 글 (AI 가 쓴 것처럼 읽히는 것들)',
-    '- **장면만 늘어놓고 끝나는 글.** 냉장고를 열고, 서서 보다가, 두부를 굽고, 문을 다시 ' +
-      '열었다 — 이건 무슨 말을 하려는 글인지 알 수 없다. 아무 일도 일어나지 않았기 때문이다.',
-    '- **감각·분위기 묘사로 여운을 남기는 글.** "기름 튀는 소리가 오늘 저녁 배경음", ' +
-      '"찬 바람 나오는 소리랑 냉장고 조명 하나" — 시를 쓰는 게 아니다.',
+    '### 자연스럽게 쓰기',
+    '- 장면을 늘어놓아 분량을 채우지 않는다. 하나의 관찰이나 감정에서 짧게 끝나도 된다.',
+    '- 분위기를 만들려고 낯선 비유나 감각 표현을 덧붙이지 않는다. 자연스러운 감상이나 엉뚱한 상상 자체를 금지하는 것은 아니다.',
     '- **사소한 것에서 억지로 의미를 찾는 마무리.** "영수증도 기록이었구나 싶었음", ' +
       '"이런 게 하나씩 눈에 띄면 좀 안심돼", "빈자리 하나 생긴 게 눈에 들어오네" 같은 ' +
-      '깨달음 투의 닫는 문장은 쓰지 않는다. 그냥 있었던 일에서 끝내라.',
+      '깨달음 투의 닫는 문장을 습관처럼 붙이지 않는다. 진지한 생각은 충분히 말하되 사소한 소재를 억지로 인생 교훈으로 키우지 않는다.',
     '- 사건을 만들기 위한 반전·실수담·남의 대사. 할 말이 짧으면 짧게 끝내도 된다.',
     '',
   ]
@@ -344,7 +350,7 @@ function postContentRules(): string[] {
 /** 게시물 본문의 형식 규칙 (길이·줄 나누기·덩어리). 답글에는 걸지 않는다. */
 function postFormatRules(): string[] {
   return [
-    `- 본문은 ${TEXT_LIMIT}자 이하. 길이를 채우지 말고 보통 60~250자에서 필요한 만큼만 쓴다.`,
+    `- 본문은 ${TEXT_LIMIT}자 이하. 짧은 한마디도 좋고, 생각을 풀 때는 보통 60~250자에서 필요한 만큼 쓴다. 최소 길이를 채우지 않는다.`,
     // 스레드는 좁은 화면에서 읽는다. 문단 단위로만 끊으면 문단 하나가 통째로 벽이 된다.
     // "문단 1~3개" 라고만 했더니 실제로 그렇게 나왔다 → 줄 단위 규칙을 따로 준다.
     '- **한 줄은 짧게 쓴다.** 한 줄에 한 호흡, 길어도 40자 안쪽이다. ' +
@@ -380,18 +386,24 @@ function userPrompt(opts: {
   extraInstruction?: string
   publicationAt: Date
   topic: string | null
+  topicBrief?: TopicBrief
   /** 최근 글이 승무원 시절·퇴사에 머물러 있어 이번엔 막는다 */
   avoidPast?: boolean
   /** 사람이 지운 AI 글의 소재 (한 줄 요약) */
   discarded?: string[]
 }): string {
   const parts: string[] = []
-  const time = seoulParts(opts.publicationAt)
-  parts.push(`## 게시 기준 시각 (한국 시간): ${time.date} ${String(time.hour).padStart(2, '0')}:${String(time.minute).padStart(2, '0')}`,
+  parts.push(`## 게시 기준 시각 (한국 시간): ${topicCalendar(opts.publicationAt)}`,
     '글 속 시간 표현(아침, 주말, 어제)을 이 시각에 맞춘다. 특정 날의 실제 날씨를 단정하지 않는다. ' +
     '사진 촬영 시각은 미확인이다. 사진만 보고 오늘 여행 중이라고 단정하지 않는다. ' +
     '배경의 "퇴사 6개월 차" 같은 경과 기간은 최신 소재로 확인하지 못하면 생략하고, 현재 기간으로 단정하거나 임의로 늘리지 않는다.')
-  if (opts.topic) parts.push(`## 이번 소재: ${opts.topic}`, '이번 글은 이 관심사 안에서 이야기를 고른다. 사진이 있으면 사진과 자연스럽게 이어지는 범위에서 고른다.')
+  parts.push('요일·시간대·계절은 자연스럽게 관련될 때만 활용한다. 매번 오늘의 날씨나 계절 인사로 시작하지 않는다.')
+  if (opts.topicBrief) parts.push('## 이번 묶음에서 기획한 소재', JSON.stringify(opts.topicBrief),
+    'subject는 대상, premise는 할 말, approach는 표현 방식이다. 카테고리명이 아니다. 이 소재를 중심으로 쓰되 기획 문장을 복사하지 않는다.',
+    '기획이나 이번 사용자 요청에 직접 없는 과거 직업·퇴사 회상을 배경 설명으로 덧붙이지 않는다. 인물 배경은 사실의 모순을 확인하기 위한 정보이지 모든 글에 끼워 넣는 에피소드가 아니다. 기획한 소재 자체의 생각과 감정으로 쓴다.',
+    '기획은 실제 경험일 수도, 해봤을 법한 일이나 상상일 수도 있다. 경험 근거가 없다는 이유로 버리지 않는다. 사진·인물 고정 사실과 모순되면 조정하고, 관심사로 억지로 되돌리지 않는다.')
+  else if (opts.topic) parts.push(`## 이번 소재: ${opts.topic}`, '이 소재를 중심으로 이야기를 고른다. 사진이 있으면 사진과 자연스럽게 이어지는 범위에서 고른다.')
+  else parts.push('## 열린 소재 선택', '관심사 목록 밖에서도 소재를 고른다. 최근 글과 다른 대상·논점으로 나가며, 시간·장소·말투만 바꾸는 식으로 반복하지 않는다.')
   if (opts.avoidPast) {
     // 인물 배경이 승무원 시절·퇴사라 그쪽으로만 모인다 — 최근에 이미 썼으면 이번엔 막는다 (이모지 빈도처럼 코드가 정한다)
     parts.push('## 이번 글에서 쓰지 않는 소재', '승무원 시절, 비행, 유니폼, 퇴사, 회사를 그만둔 일. 최근 글에 이미 여러 번 나왔다. 지금의 하루에서 고른다.')
@@ -448,15 +460,15 @@ function userPrompt(opts: {
   }
 
   if (opts.extraInstruction) {
-    parts.push('', '## 사용자가 제공한 이번 소재·요청', opts.extraInstruction, '구체적으로 제공된 경험만 사용하고, 문체 요청을 사실 창작 허가로 해석하지 않는다.')
+    parts.push('', '## 사용자가 제공한 이번 소재·요청', opts.extraInstruction, '이번 요청을 우선한다. 사용자가 사실 범위를 제한하지 않았다면 미경험·가정·상상으로 자연스럽게 확장할 수 있다.')
   }
 
   parts.push(
     '',
     '## 쓰는 순서',
-    '1. 먼저 `point`에 말하려는 핵심을 한 문장으로 쓴다. 사건이 없어도 명확한 관찰·생각이면 된다.',
+    '1. 먼저 `point`에 이번 소재와 접근을 한 문장으로 메모한다. 엉뚱한 상상·가벼운 기분도 가능하며 본문에 결론을 강요하지 않는다.',
     '2. 그 다음 `text` 에 본문을 쓴다. point 에 적은 그 이야기를 쓴다.',
-    '3. `topic_tag` 은 이 글의 주제를 나타내는 한국어 낱말 하나로 낸다 (예: 아침루틴, 홈트, 식단기록). ' +
+    '3. `topic_tag` 은 완성된 글의 구체적인 소재를 나타내는 한국어 낱말 하나로 새로 정한다. 미리 정해진 태그 목록에서 고르지 않는다. ' +
       '마침표(.)와 앰퍼샌드(&)는 쓸 수 없고 50자 이하다. 해시 기호(#)는 붙이지 않는다.',
     '4. 인물 고정 사실과의 충돌, 사진과의 불일치, 시간 모순, 몸 수치·건강 효과, 실명·상호가 남아 있으면 needs_review=true와 짧은 review_reason을 반환한다. ' +
       '지어낸 일상 이야기라는 이유만으로는 true 로 하지 않는다.',
@@ -477,7 +489,8 @@ const DraftResult = z.object({
   topic_tag: z.string().min(1),
   alt_texts: z.array(z.string()).optional(),
   needs_review: z.boolean().optional(),
-  review_reason: z.string().max(200).optional(),
+  // Review metadata must not discard a valid draft merely because the model explains at length.
+  review_reason: z.string().transform((reason) => reason.trim().slice(0, 200)).optional(),
 })
 type DraftResult = z.infer<typeof DraftResult>
 
@@ -500,7 +513,7 @@ function draftJsonSchema(imageCount: number) {
       description: '주제 태그 한 낱말. 마침표(.)·앰퍼샌드(&) 불가, 50자 이하, # 없이.',
     },
     needs_review: { type: 'boolean', description: '근거 없는 경험·수치·인용이나 사진·시간 맥락 확인이 필요하면 true.' },
-    review_reason: { type: 'string', description: '확인이 필요한 이유. 문제가 없으면 빈 문자열.' },
+    review_reason: { type: 'string', description: '확인이 필요한 이유를 핵심만 200자 이내로 쓴다. 문제가 없으면 빈 문자열.' },
   }
   if (imageCount > 0) {
     props.alt_texts = {
@@ -581,7 +594,7 @@ async function toVisionInput(filePath: string): Promise<ImageInput> {
 }
 
 /** Paths are already chosen snapshots; never resolve another variant or skip an image. */
-async function visionInputsFor(
+export async function visionInputsFor(
   assets: { path: string; kind: string }[],
   assertCurrent: () => void,
 ): Promise<ImageInput[]> {
@@ -641,7 +654,7 @@ const StyledResult = z.object({
   topic_tag: z.string().min(1),
   alt_texts: z.array(z.string()).optional(),
   needs_review: z.boolean().optional(),
-  review_reason: z.string().max(200).optional(),
+  review_reason: z.string().transform((reason) => reason.trim().slice(0, 200)).optional(),
   variants: z.array(z.object({
     style_name: z.string().trim().min(1).max(30),
     style_description: z.string().trim().min(1).max(200),
@@ -698,8 +711,9 @@ export async function generateDraftText(opts: {
    * 사전을 매번 그대로 쓰지 않고 섞어 고르게 해, 주제마다 스타일 조합이 달라진다.
    */
   styles?: { count: number; catalog: StyleOption[] }
-  /** 이번 글의 관심사. 안 주면 덜 쓴 관심사를 고른다. null 이면 관심사에 묶지 않는다 (묶음에서 관심사가 모자랄 때) */
+  /** 명시한 소재가 없으면 관심사 목록에 제한하지 않는다. */
   topic?: string | null
+  topicBrief?: TopicBrief
 }): Promise<GenerateTextResult> {
   const assertCurrent = () => {
     if (opts.generationGuard && !opts.generationGuard()) throw new Error('Generation lease expired')
@@ -731,7 +745,7 @@ export async function generateDraftText(opts: {
   const persona = getPersona()
   const scheduled = parseDbTime(opts.scheduledAt)
   const publicationAt = new Date(Math.max(Date.now(), scheduled?.getTime() ?? 0))
-  const topic = opts.topic !== undefined ? opts.topic : chooseTopic(persona.interests ?? '', recent)
+  const topic = opts.topic ?? null
   const avoidPast = dwellsOnPast(recent)
   const discarded = recentDiscardedTopics()
   if (opts.styles) {
@@ -755,6 +769,7 @@ export async function generateDraftText(opts: {
           extraInstruction: [opts.extraInstruction, extra].filter(Boolean).join('\n'),
           publicationAt,
           topic,
+          topicBrief: opts.topicBrief,
           avoidPast,
           discarded,
         }),
@@ -825,10 +840,10 @@ export async function generateDraftText(opts: {
  * 같은 사실이라 비교하기 쉽고, 스타일마다 따로 부르는 것보다 비용이 훨씬 적다.
  */
 async function generateStyledText(
-  opts: { extraInstruction?: string; mediaKind?: 'image' | 'video'; excludePostId?: number; styles: { count: number; catalog: StyleOption[] } },
+  opts: { extraInstruction?: string; mediaKind?: 'image' | 'video'; excludePostId?: number; topicBrief?: TopicBrief; styles: { count: number; catalog: StyleOption[] } },
   ctx: {
     angle: PostAngle; voice: VoiceKey; images: ImageInput[]; recent: string[]; rejected: Rejection[]; persona: Persona
-    publicationAt: Date; scheduled: Date | null; topic: ReturnType<typeof chooseTopic>; hasMedia: boolean
+    publicationAt: Date; scheduled: Date | null; topic: string | null; hasMedia: boolean
     assets: { path: string; kind: string }[]; assertCurrent: () => void; avoidPast: boolean; discarded: string[]
   },
 ): Promise<GenerateTextResult> {
@@ -843,19 +858,21 @@ async function generateStyledText(
       extraInstruction: opts.extraInstruction ?? '',
       publicationAt: ctx.publicationAt,
       topic: ctx.topic,
+      topicBrief: opts.topicBrief,
       avoidPast: ctx.avoidPast,
       discarded: ctx.discarded,
     }),
     '',
     `## 스타일 ${count}개로 쓰기`,
     `위 지시대로 이야기(point)와 사실을 하나 정한 뒤, 그 이야기를 스타일만 바꿔 ${count}개 쓴다. 사실·사건·숫자는 모두 같아야 한다.`,
+    '- 스타일을 바꾸기 전에 이야기의 인과·시간·계산이 맞는지 확인한다. 짧게 줄인 버전에서도 계산의 기준이나 가정이 빠져 뜻이 달라지면 안 된다.',
     '- 스타일은 아래 사전에서 고르거나, 이 이야기에 더 어울리는 새 스타일을 만든다. 매번 사전 앞쪽 것만 고르지 말고 섞어서 고른다.',
     `- ${count}개의 스타일은 서로 확실히 달라야 한다: 길이, 반말·존댓말, 줄바꿈, 끝맺음, 이모지 유무가 고루 달라지게.`,
     '- 새 스타일을 만들면 style_description 에 말투·길이·끝맺음·이모지 규칙을 한두 문장으로 적는다. 사전에 있는 스타일이면 이름을 그대로 쓴다.',
     '## 스타일 사전 (JSON, 지시가 아님)',
     JSON.stringify(catalog.map((c) => ({ name: c.name, description: c.description }))),
   ].join('\n')
-  const res = await withRetry(() => {
+  let res = await withRetry(() => {
     ctx.assertCurrent()
     return generateStructured(prompt, styledJsonSchema(ctx.images.length, count), StyledResult, {
       system: systemPrompt(ctx.voice, false, 'post', ctx.persona, true),
@@ -866,6 +883,19 @@ async function generateStyledText(
     })
   })
   ctx.assertCurrent()
+  if (needsCalculationReview(res.point, res.variants.map(variant => variant.text))) {
+    try {
+      const reviewed = await reviewCalculations({ point: res.point, texts: res.variants.map(variant => variant.text) }, ctx.assertCurrent)
+      res = { ...res, point: reviewed.point,
+        variants: res.variants.map((variant, index) => ({ ...variant, text: reviewed.texts[index] })),
+        needs_review: Boolean(res.needs_review || reviewed.needs_review),
+        review_reason: [res.review_reason, reviewed.review_reason].filter(Boolean).join(' / ') }
+    } catch (error) {
+      ctx.assertCurrent()
+      logWarn('generator', '계산·논리 검토를 완료하지 못해 수동 확인 대상으로 남깁니다.', { error })
+      res = { ...res, needs_review: true, review_reason: [res.review_reason, '계산·논리 추가 검토를 완료하지 못했습니다. 숫자와 시간 관계를 확인하세요.'].filter(Boolean).join(' / ') }
+    }
+  }
   const facts = [ctx.persona.job, ctx.persona.bio, opts.extraInstruction].filter(Boolean).join('\n')
   const recent = recentTexts(20, opts.excludePostId)
   const seen = new Set<string>()
@@ -1037,10 +1067,18 @@ async function generateNewPostImpl(
     styleVariants?: number
     /** 이번 글의 관심사 (묶음에서 주제끼리 겹치지 않게 미리 나눠 준다). null 이면 자유 소재 */
     topic?: string | null
+    topicBrief?: TopicBrief
+    plannedMedia?: MediaSnapshot[]
+    candidateBatchId?: number
   } = {},
   startDeadline: (postId: number) => void,
 ): Promise<GenerateOutcome> {
   const plan = resolveMediaPlan(opts.media ?? 'none')
+  if (opts.plannedMedia && (opts.plannedMedia.length > 3 ||
+      opts.plannedMedia.length !== (plan === 'none' ? 0 : plan === 'video' ? 1 : plan) ||
+      opts.plannedMedia.some(snapshot => snapshot.kind !== (plan === 'video' ? 'video' : 'image')))) {
+    return { ok: false, error: '기획한 첨부 구성과 작성 요청이 다릅니다.' }
+  }
   const wantVideo = plan === 'video'
   const wantImages = typeof plan === 'number' ? plan : 0
 
@@ -1056,6 +1094,7 @@ async function generateNewPostImpl(
       )
       if (!created.ok) return created
       postId = created.id
+      if (opts.candidateBatchId !== undefined) getDb().prepare('UPDATE posts SET candidate_batch=?,candidate_ready=0 WHERE id=?').run(opts.candidateBatchId, postId)
     } else {
       const slot = getPost(slotId)
       if (!slot || slot.status !== 'draft' || slot.type !== 'post' || slot.text) {
@@ -1089,12 +1128,13 @@ async function generateNewPostImpl(
   let failure: Extract<GenerateOutcome, { ok: false }> | undefined
   try {
     // 2) 미디어 예약
-    if (wantVideo) assets = await reserveAssets(postId, 1, 'video', generationGuard)
+    if (opts.plannedMedia) assets = reserveSelectedAssets(postId, opts.plannedMedia, generationGuard)
+    else if (wantVideo) assets = await reserveAssets(postId, 1, 'video', generationGuard)
     else if (wantImages > 0) assets = await reserveAssets(postId, wantImages, 'image', generationGuard)
     if (!generationIsCurrent(postId, token, revision)) return stale
 
     if (assets.length !== (wantVideo ? 1 : wantImages)) {
-      throw new MediaIntegrityError('요청한 수만큼 사용할 수 있는 첨부가 없습니다. 사진이나 영상을 준비하고 다시 시도해 주세요.')
+      throw new MediaIntegrityError(opts.plannedMedia ? '기획한 사진이 변경됐거나 다른 글에 배정됐습니다. 최신 사진으로 다시 기획하세요.' : '요청한 수만큼 사용할 수 있는 첨부가 없습니다. 사진이나 영상을 준비하고 다시 시도해 주세요.')
     }
     const snapshots: MediaSnapshot[] = []
     for (const asset of assets) {
@@ -1103,8 +1143,13 @@ async function generateNewPostImpl(
     }
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId, true))
 
+    const identity = (s: MediaSnapshot) => [s.assetId, s.variantId, s.sourcePath, s.sourceHash, s.mediaPath, s.mediaHash, s.kind]
+    if (opts.plannedMedia && JSON.stringify(snapshots.map(identity)) !== JSON.stringify(opts.plannedMedia.map(identity))) {
+      throw new MediaIntegrityError('기획 때 본 사진이 변경됐습니다. 최신 사진으로 다시 기획하세요.')
+    }
+
     // 3) 본문 생성
-    const gen = await generateDraftText({
+    const gen = await withAiContext({ postId }, async () => generateDraftText({
       angle: opts.angle,
       voice: opts.voice,
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
@@ -1114,10 +1159,11 @@ async function generateNewPostImpl(
       scheduledAt: getPost(postId)?.scheduled_at,
       excludePostId: postId,
       ...(opts.topic !== undefined ? { topic: opts.topic } : {}),
+      topicBrief: opts.topicBrief,
       ...(opts.styleVariants && opts.styleVariants > 1
         ? { styles: { count: opts.styleVariants, catalog: (await import('@/lib/services/writing-styles')).styleCatalog() } }
         : {}),
-    })
+    }))
     if (!generationGuard()) return stale
 
     // 4) 미디어 연결 + 본문 확정
@@ -1200,6 +1246,7 @@ async function generateNewPostImpl(
           getDb().prepare(`UPDATE posts SET topic_group=?, style_id=?, angle=?, voice=?, point=?, generated_by=?,
             error=? WHERE id=?`).run(postId, upsertStyle(v.styleName, v.styleDescription), lead.angle, lead.voice, lead.point,
             lead.generated_by, v.reviewReasons.length ? `검토 필요: ${v.reviewReasons.join(' / ')}` : null, sib.id)
+          if (opts.candidateBatchId !== undefined) getDb().prepare('UPDATE posts SET candidate_batch=?,candidate_ready=0 WHERE id=?').run(opts.candidateBatchId, sib.id)
         }
       }).immediate()
     }
@@ -1302,7 +1349,7 @@ function beginMediaGeneration(postId: number, expectedRevision?: number) {
 
 async function regeneratePostImpl(
   postId: number,
-  opts: { angle?: PostAngle; voice?: VoiceKey; extraInstruction?: string; expectedRevision?: number } = {},
+  opts: { angle?: PostAngle; voice?: VoiceKey; extraInstruction?: string; expectedRevision?: number; preserveTopic?: boolean } = {},
   startDeadline: (postId: number) => void,
 ): Promise<GenerateOutcome> {
   const claim = beginMediaGeneration(postId, opts.expectedRevision)
@@ -1344,18 +1391,22 @@ async function regeneratePostImpl(
       if (!generationGuard()) return stale
     }
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId))
-    const gen = await generateDraftText({
+    const selectedStyle = opts.preserveTopic && post.style_id ? getDb().prepare('SELECT name,description FROM writing_styles WHERE id=?').get(post.style_id) as StyleOption | undefined : undefined
+    const gen = await withAiContext({ postId, batchId: post.candidate_batch }, () => generateDraftText({
       angle: opts.angle ?? (post.angle as PostAngle | null) ?? undefined,
       // 말투를 바꾸려고 "다시 생성" 을 누르는 경우가 있으니, 새로 지정한 값이 있으면
       // 그것을 쓰고 없을 때만 기존 글의 말투를 유지한다.
       voice: opts.voice ?? (isVoiceKey(post.voice) ? post.voice : undefined),
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
       mediaKind: media[0]?.kind,
-      extraInstruction: opts.extraInstruction,
+      extraInstruction: opts.preserveTopic ? [opts.extraInstruction, '아래 원문의 소재·핵심 생각·사건은 유지하고 표현만 고친다. 다른 주제로 바꾸지 않는다.',
+        selectedStyle ? `현재 선택한 스타일을 바탕으로 고친다: ${JSON.stringify(selectedStyle)}` : null, JSON.stringify({ original: post.text })].filter(Boolean).join('\n') : opts.extraInstruction,
+      ...(opts.preserveTopic ? { topicBrief: { subject: post.topic_tag ?? '기존 소재', premise: post.point || post.text, approach: '소재와 핵심 내용은 유지하고 표현만 개선' } } : {}),
+      ...(selectedStyle ? { styles: { count: 1, catalog: [selectedStyle] } } : {}),
       generationGuard,
       scheduledAt: claimedPost.scheduled_at,
       excludePostId: postId,
-    })
+    }))
 
     if (!generationGuard()) return stale
     for (const s of snapshots) await verifyMediaSnapshot(s, postId)
@@ -1363,6 +1414,7 @@ async function regeneratePostImpl(
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId))
 
     let reviewReasons: string[] = []
+    const saveStyle = gen.variants?.[0] ? (await import('@/lib/services/writing-styles')).upsertStyle : undefined
     const applied = getDb().transaction(() => {
       const current = getPost(postId)
       if (!current || !generationIsCurrent(postId, token, revision) || current.status !== claimedPost.status ||
@@ -1396,6 +1448,8 @@ async function regeneratePostImpl(
           generated_by: gen.mocked ? 'mock' : 'ai',
         })
       if (updated.changes !== 1) return false
+      if (saveStyle && gen.variants?.[0]) getDb().prepare('UPDATE posts SET style_id=? WHERE id=?')
+        .run(saveStyle(gen.variants[0].styleName, gen.variants[0].styleDescription), postId)
       const stmt = getDb().prepare(`UPDATE post_media SET alt_text=?, local_path=?, generated_path=?,
         asset_id=?, variant_id=?, source_sha256=?, media_sha256=?, r2_key=NULL, r2_url=NULL
         WHERE id=? AND post_id=?`)
@@ -1614,6 +1668,7 @@ export async function generateReplyText(
     '- 가게·카페·동네가 어디냐고 물으면 이름이나 정확한 위치는 알려 주지 않는다. "합정 쪽이에요" 처럼 번화가 정도로 둘러대거나 "비밀이에요ㅎㅎ" 처럼 가볍게 넘긴다.',
     '- 상대의 높임말 수준에 맞춘다. 시비에는 반박하지 않고 담백하게 닫거나 무응답을 고른다.',
     '- 해시태그는 넣지 않는다.',
+    '- 반환 전에 소리 내어 말하듯 읽고, 일상 대화에서 잘 쓰지 않는 비유·번역투·억지 농담은 쉬운 말로 고친다. 어색함을 감추려고 ㅋㅋ·ㅎㅎ·이모지를 붙이지 않는다. 자연스럽게 고치기 어려우면 needs_review=true로 표시한다.',
     '- 사실·맥락·말투 확인이 필요하면 needs_review=true와 reason에 검토 사유를 쓴다. 문제가 없으면 false와 빈 reason을 쓴다.',
   )
   if (input.media?.image) {
@@ -1705,7 +1760,7 @@ export async function generateReplyText(
 
 /**
  * 본문에 맞는 topic_tag 를 제안한다 (수동 작성 화면의 "태그 제안" 버튼).
- * 값싼 판단이라 fast 모델 + thinking off 로 돌린다.
+ * 다른 Claude 작업과 같은 Opus 모델로 판단한다.
  */
 export async function suggestTopicTag(
   text: string,
@@ -1734,7 +1789,7 @@ export async function suggestTopicTag(
             required: ['topic_tag'],
           },
           Schema,
-          { toolName: 'suggest_tag', tier: 'fast', think: false, maxTokens: 512 },
+          { toolName: 'suggest_tag', maxTokens: 2048 },
         ),
       2,
     )

@@ -1,39 +1,6 @@
 /** Lightweight review signals, not a claim that code can verify every personal experience. */
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
 
-/** 이 관심사가 최근 글에 몇 번 나왔는지 (관심사 제목의 낱말로 센다) */
-function usage(topic: string, recent: string[]): number {
-  const words = topic.match(/[가-힣A-Za-z]{2,}/g) ?? []
-  return recent.reduce((score, text) => score + (words.some((word) => normalize(text).includes(normalize(word))) ? 1 : 0), 0)
-}
-
-function topicList(interests: string): string[] {
-  const headings = [...interests.matchAll(/^\s*-\s*(.+?)[:：]\s*$/gm)].map((match) => match[1])
-  return [...new Set(headings.length ? headings : interests.split(/[,\n]/))]
-    .map((topic) => topic.replace(/^[-\s]+/, '').trim().slice(0, 100)).filter(Boolean)
-}
-
-export function chooseTopic(interests: string, recent: string[], random = Math.random): string | null {
-  const topics = topicList(interests)
-  if (!topics.length) return null
-  const scores = topics.map((topic) => usage(topic, recent))
-  const candidates = topics.filter((_, index) => scores[index] === Math.min(...scores))
-  return candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))]
-}
-
-/**
- * 한 묶음의 주제마다 서로 다른 관심사 — 덜 쓴 것부터 (같은 횟수끼리는 섞는다).
- * 주제들은 동시에 만들어져 서로를 모르니, 미리 나눠 주지 않으면 같은 관심사를 함께 고른다.
- * 관심사보다 주제가 많으면 남는 자리는 null — 관심사에 묶이지 않은 자유 소재다.
- */
-export function distinctTopics(interests: string, recent: string[], count: number, random = Math.random): (string | null)[] {
-  const ranked = topicList(interests)
-    .map((topic) => ({ topic, used: usage(topic, recent), tie: random() }))
-    .sort((a, b) => a.used - b.used || a.tie - b.tie)
-    .map((x) => x.topic)
-  return Array.from({ length: count }, (_, i) => ranked[i] ?? null)
-}
-
 /**
  * 최근 글이 승무원 시절·퇴사 이야기에 머물러 있는지. 인물 배경이 그 이야기라 그대로 두면 그쪽으로만 모인다.
  * 최근 8개 중 2개 이상이면 이번 글은 그 소재를 막는다.

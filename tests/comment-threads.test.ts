@@ -4,7 +4,7 @@ import { getPost } from '@/lib/services/queue'
 import { replyPublishBlockReason } from '@/lib/services/reply-safety'
 import { replyLevel } from '@/lib/services/reply-level'
 import { commentStats, listCommentGroups, markCaution, replyDraftTargets } from '../src/lib/services/comment-threads'
-import { applyCautionRules, cautionRule, draftPendingReplies, draftReplyFor, draftRequestedReply, getReply, saveManualReply, scoreSpam } from '../src/lib/services/reply-monitor'
+import { applyCautionRules, cautionRule, draftPendingReplies, draftReplyFor, draftRequestedReply, getReply, ignoreReply, resetReply, saveManualReply, scoreSpam } from '../src/lib/services/reply-monitor'
 import { db } from './setup'
 
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), claude: vi.fn(() => false), structured: vi.fn() }))
@@ -42,6 +42,36 @@ function ownPost(rootId: number, type: 'reply' | 'self_thread', media: string, r
   db.prepare(`INSERT INTO posts(type,text,status,threads_media_id,reply_to_threads_id,parent_post_id)
     VALUES (?,?,'published',?,?,?)`).run(type, text, media, replyTo, rootId)
 }
+
+it('moves reviewed follow-ups to ignored and restores their follow-up category without drafting', () => {
+  const rootId = root()
+  comment(rootId, 'parent', 'root')
+  const follow = comment(rootId, 'follow', 'parent')
+  const deep = comment(rootId, 'deep', 'follow')
+  expect(commentStats().buckets.follow_up).toBe(2)
+  expect(ignoreReply(follow).ok).toBe(true)
+  expect(ignoreReply(deep).ok).toBe(true)
+  expect(commentStats().buckets).toMatchObject({ ignored: 2, follow_up: 0, declined: 0 })
+  expect(listCommentGroups({ filter: 'ignored' })[0].comments[0].follow_ups.map((f) => f.id)).toContain(deep)
+  expect(resetReply(follow).ok).toBe(true)
+  expect(commentStats().buckets).toMatchObject({ ignored: 1, follow_up: 1 })
+  expect(replyDraftTargets()).not.toContain(follow)
+  expect(mocks.generate).not.toHaveBeenCalled()
+})
+
+it('groups spam and sensitive comments in caution, restores spam to waiting and lets people dismiss either', () => {
+  const rootId = root()
+  const spam = comment(rootId, 'spam-test', 'root')
+  const caution = comment(rootId, 'caution-test', 'root')
+  db.prepare("UPDATE incoming_replies SET is_spam=1,status='ignored',spam_score=1 WHERE id=?").run(spam)
+  db.prepare("UPDATE incoming_replies SET caution_reason='민감한 질문',status='ignored' WHERE id=?").run(caution)
+  expect(commentStats().buckets).toMatchObject({ caution: 2, spam: 0, ignored: 0 })
+  expect(resetReply(spam).ok).toBe(true)
+  expect(getReply(spam)).toMatchObject({ status: 'new', is_spam: 0, caution_reason: null })
+  expect(replyDraftTargets()).toContain(spam)
+  expect(ignoreReply(caution).ok).toBe(true)
+  expect(commentStats().buckets).toMatchObject({ caution: 0, ignored: 1, reply: 1 })
+})
 
 describe('caution classification', () => {
   it.each([

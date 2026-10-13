@@ -6,13 +6,9 @@ import {
   ArrowUpRight,
   Ban,
   CornerDownRight,
-  Eye,
-  EyeOff,
   OctagonAlert,
   RotateCcw,
   Send,
-  ShieldCheck,
-  ShieldX,
   UserPlus,
   Sparkles,
 } from 'lucide-react'
@@ -29,7 +25,7 @@ import { isSharari, threadsProfileUrl } from '@/lib/comment-tags'
 import { CommentMedia } from './comment-media'
 import { ThreadFlag } from './thread-flag'
 import { levelName, threadClass } from './thread-level'
-import { draftNow, ignore, reset, setCautionAction, setSpam, toggleHide, writeReplyAction, type ActionResult } from './actions'
+import { draftNow, ignore, reset, writeReplyAction, type ActionResult } from './actions'
 
 /**
  * 받은 답글 한 건.
@@ -46,6 +42,7 @@ import { draftNow, ignore, reset, setCautionAction, setSpam, toggleHide, writeRe
  */
 export type FollowUpProps = {
   id: number
+  status?: string
   author: string | null
   text: string | null
   /** 'me' 면 우리 답글에 단 말, 그 외는 상대 아이디 */
@@ -238,11 +235,16 @@ function FollowUp(props: FollowUpProps & { report: (fn: () => Promise<ActionResu
       <div className="mt-2 flex flex-wrap gap-1.5">
         {props.openHref ? <OpenLink href={props.openHref} /> : null}
         {isSharari(props.text) ? <ProfileLink author={props.author} /> : null}
-        <Button size="sm" variant="ghost" icon={OctagonAlert} disabled={props.busy}
-          title={props.cautionReason ? '주의 표시를 해제합니다' : '만남·연락처·신상 질문이나 사진·정체 의심이면 표시합니다'}
-          onClick={() => props.report(() => setCautionAction(props.id, !props.cautionReason))}>
-          {props.cautionReason ? '주의 해제' : '주의 표시'}
+        <Button size="sm" icon={props.status === 'ignored' && !props.cautionReason && !props.isSpam && !props.hidden ? RotateCcw : Ban} disabled={props.busy}
+          title={props.status === 'ignored' && !props.cautionReason ? '응답 안 함 표시를 취소하고 대댓글 분류로 되돌립니다. 답글은 자동 생성하지 않습니다.' : '확인만 하고 답하지 않도록 정리합니다. Threads의 댓글은 삭제하거나 숨기지 않습니다.'}
+          onClick={() => props.report(() => props.status === 'ignored' && !props.cautionReason && !props.isSpam && !props.hidden ? reset(props.id) : ignore(props.id))}>
+          {props.status === 'ignored' && !props.cautionReason && !props.isSpam && !props.hidden ? '생성 대기로' : '응답 안 함'}
         </Button>
+        {props.cautionReason || props.isSpam || props.hidden ? <Button size="sm" variant="ghost" icon={RotateCcw} disabled={props.busy}
+          title="주의·스팸 표시를 해제합니다. 실제로 숨겨진 댓글은 Threads 숨김도 해제합니다."
+          onClick={() => props.report(() => reset(props.id))}>
+          생성 대기로
+        </Button> : null}
       </div>
     </li>
   )
@@ -308,7 +310,7 @@ export function ReplyCard(props: ReplyCardProps) {
         </span>
         <AuthorCount count={props.authorComments} />
         <Badge tone={responded ? 'success' : status === 'ignored' ? 'neutral' : 'info'}>
-          {props.declined ? '응답 거절' : REPLY_STATUS_LABEL[status] ?? status}
+          {REPLY_STATUS_LABEL[status] ?? status}
         </Badge>
         {followUp ? <Badge>{replyToLabel(props.replyTo)}</Badge> : null}
         {caution ? <ThreadFlag kind="caution">주의 · {caution}</ThreadFlag> : null}
@@ -407,53 +409,21 @@ export function ReplyCard(props: ReplyCardProps) {
         {openHref ? <OpenLink href={openHref} /> : null}
         {sharari ? <ProfileLink author={props.author} /> : null}
 
-        {props.own ? null : (
+        {props.own || !(caution || isSpam || hidden) ? null : (
           <Button
             size="sm"
             variant="ghost"
             icon={OctagonAlert}
             loading={pending}
             disabled={busy || writing}
-            title={caution ? '주의 표시를 해제합니다. 응답 안 함이었다면 미확인으로 되돌립니다' : '만남·연락처·신상 질문이나 사진·정체 의심이면 표시합니다. 답글 대상에서 빠집니다'}
-            onClick={() => run(() => setCautionAction(id, !caution))}
+            title="주의·스팸 표시를 해제하고 생성 대기로 되돌립니다. 실제로 숨겨진 댓글은 Threads 숨김도 해제합니다."
+            onClick={() => run(() => reset(id))}
           >
-            {caution ? '주의 해제' : '주의 표시'}
+            생성 대기로
           </Button>
         )}
 
-        <Button
-          size="sm"
-          icon={isSpam ? ShieldCheck : ShieldX}
-          loading={pending}
-          disabled={busy || writing}
-          title={
-            isSpam
-              ? '스팸 표시를 해제합니다. 취소된 답글은 자동 재개하지 않습니다'
-              : '스팸으로 표시하고 아직 전송하지 않은 답글을 취소합니다'
-          }
-          onClick={() => run(() => setSpam(id, !isSpam))}
-        >
-          {isSpam ? '스팸 아님' : '스팸 표시'}
-        </Button>
-
-        <Button
-          size="sm"
-          icon={hidden ? Eye : EyeOff}
-          loading={pending}
-          disabled={!props.canCallApi || busy || writing}
-          title={
-            props.canCallApi
-              ? hidden
-                ? 'Threads 에서 숨김을 해제합니다'
-                : 'Threads 에서 이 답글을 숨깁니다 (중첩 답글도 함께 숨겨집니다)'
-              : '토큰을 먼저 등록하세요'
-          }
-          onClick={() => run(() => toggleHide(id, !hidden))}
-        >
-          {hidden ? '숨김 해제' : '숨기기'}
-        </Button>
-
-        {responded || followUp || caution || blank ? null : status === 'ignored' || status === 'drafted' ? (
+        {responded || props.own ? null : status === 'ignored' && !caution && !isSpam && !hidden ? (
           <Button
             size="sm"
             variant="ghost"
@@ -465,20 +435,27 @@ export function ReplyCard(props: ReplyCardProps) {
               : '기존 미게시 초안을 취소하고 다시 확인합니다. 숨김·스팸 상태는 별도로 해제해야 합니다.'}
             onClick={() => run(() => reset(id))}
           >
-            {props.declined ? '거절 취소' : props.draftText ? '초안 취소·다시 확인' : '미확인으로 표시'}
+            생성 대기로
           </Button>
         ) : (
           <Button
             size="sm"
-            variant="ghost"
             icon={Ban}
             loading={pending}
             disabled={busy || writing}
+            title="이 댓글에는 답하지 않습니다. 미게시 답글 초안·예약을 취소하고 응답 안 함으로 옮깁니다. Threads의 댓글은 삭제하거나 숨기지 않습니다."
             onClick={() => run(() => ignore(id))}
           >
-            무시
+            응답 안 함
           </Button>
         )}
+        {!responded && !caution && !blank && !props.own && !followUp && status === 'drafted' ? (
+          <Button size="sm" variant="ghost" icon={RotateCcw} loading={pending} disabled={busy || writing}
+            title="기존 미게시 초안을 취소하고 생성 대기로 되돌립니다."
+            onClick={() => run(() => reset(id))}>
+            초안 취소·다시 확인
+          </Button>
+        ) : null}
       </div>
       {writing ? (
         <form action={action} className="mt-3 flex flex-col gap-2">

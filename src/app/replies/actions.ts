@@ -13,6 +13,7 @@ import { revalidatePath } from 'next/cache'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
 import { hasToken } from '@/lib/settings'
+import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
 
 export type ActionResult = { ok: boolean; message: string; postId?: number }
 
@@ -34,7 +35,7 @@ function revalidateAll() {
  * 자동 확인이 한 주기 밀리면 오히려 답글 대응이 늦어진다.
  */
 /**
- * 글 하나의 댓글만 가져온다 — 게시한 지 7일이 지나 '지금 확인' 이 보지 않는 글용. 초안은 만들지 않는다.
+ * 글 하나의 댓글만 가져온다 — 기본 수집 기간이 지난 글용. 초안은 만들지 않는다.
  */
 export async function checkPostAction(postId: number): Promise<ActionResult> {
   if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
@@ -73,7 +74,7 @@ export async function checkNow(): Promise<ActionResult> {
   if (r.postsChecked === 0 && r.remainingRoots === 0 && r.errors.length === 0) {
     return {
       ok: true,
-      message: '최근 7일 안에 게시된 글이 없어 확인할 대상이 없습니다.',
+      message: `최근 ${REPLY_LOOKBACK_DAYS}일 안에 게시된 글이 없어 확인할 대상이 없습니다.`,
     }
   }
   const failed = r.errors.length ? ` (${r.errors.length}건 조회 실패: ${r.errors[0]})` : ''
@@ -188,7 +189,13 @@ export async function ignore(replyId: number): Promise<ActionResult> {
 }
 
 export async function reset(replyId: number): Promise<ActionResult> {
-  const { resetReply } = await import('@/lib/services/reply-monitor')
+  const { resetReply, getReply, hideReply } = await import('@/lib/services/reply-monitor')
+  const reply = getReply(replyId)
+  if (reply && (reply.hidden_at || (reply.hide_status && !['NOT_HUSHED','UNHUSHED'].includes(reply.hide_status)))) {
+    if (!hasToken() && !isMockMode()) return { ok: false, message: '실제 Threads 숨김을 해제하려면 토큰을 등록하세요.' }
+    const unhidden = await hideReply(replyId, false)
+    if (!unhidden.ok) return unhidden
+  }
   const r = resetReply(replyId)
   revalidateAll()
   return r

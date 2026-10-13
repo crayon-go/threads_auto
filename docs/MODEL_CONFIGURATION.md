@@ -2,7 +2,7 @@
 
 ## Bedrock Profiles
 
-The app sends `CLAUDE_MODEL` (main text/vision) and `CLAUDE_FAST_MODEL` (fast classification) unchanged as the Anthropic Bedrock SDK's `model`. An application inference profile ARN does not require switching to another request API. Set `BEDROCK_REGION` for the profile's invocation region.
+All Claude features now use `CLAUDE_MODEL` (currently Opus 5.5), passed unchanged as the Anthropic Bedrock SDK's `model`. The former fast-model setting is ignored. An application inference profile ARN does not require switching to another request API. Set `BEDROCK_REGION` for the profile's invocation region. See [Opus unification and nine real checks](OPUS_UNIFICATION.md).
 
 Claude Code's shell variables are not this app's configuration interface. The app does not source `~/.zshrc`. On 2026-09-22 the private local configuration was aligned with:
 
@@ -11,7 +11,7 @@ Claude Code's shell variables are not this app's configuration interface. The ap
 | `CLAUDE_MODEL` | `ANTHROPIC_DEFAULT_OPUS_MODEL` |
 | `CLAUDE_FAST_MODEL` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` |
 
-Both now use application inference profile ARNs in `ap-northeast-2`, instead of the previous `global.anthropic...` identifiers. Those previous values were AWS-managed cross-region profile IDs, not the new account-specific application profiles. Sonnet and Fable profiles were also found, but are not selected automatically; the app has two roles, not four rotating models. Credentials and account-specific ARNs are not included in this document.
+At that historical checkpoint both roles used application inference profile ARNs in `ap-northeast-2`. The app now has a single Claude model role; the old main/fast split described below is retained as execution history. Credentials and account-specific ARNs are not included in this document.
 
 ### Opus 5.5 Update on 2026-09-25
 
@@ -32,6 +32,22 @@ Both now use application inference profile ARNs in `ap-northeast-2`, instead of 
 - Haiku 5.5 still accepts the fast-tier request shape — `thinking: {type: 'disabled'}` with a forced `tool_choice` — unlike Opus 5.5. No client change was needed.
 - One live check with a synthetic spam-judgement prompt in that exact shape: valid tool result (525 in / 35 out tokens, zero thinking tokens). No Threads/R2/Azure request or post/reply change was made.
 - The fast tier is used for spam/caution judgement of comments and for merging deletion reasons that mean the same thing.
+
+### Topic Planning Update on 2026-10-13
+
+Live Sonnet 5.5 / Opus 5.5 comparisons led to using the main model (`CLAUDE_MODEL`, currently Opus 5.5)
+for topic planning and a separate semantic editing pass. The full persona remains in the writer, while
+career/interests are omitted from planning to reduce topic anchoring. Explicit calculation wording in
+styled drafts triggers a main-model logic review. At that checkpoint fast comment classification still used Haiku; the later unification below supersedes it.
+See [comparison and verification](TOPIC_MODEL_COMPARISON_2026-10-13.md).
+
+### All-Claude Opus Unification on 2026-10-13
+
+Removed fast-tier selection and thinking switches from the shared client and all callers.
+Comment classification, photo categorization, tag suggestion and deletion-rule matching now
+use the same configured Opus as writing. Nine actual provider responses all identified
+`claude-opus-5-5`, including with the obsolete fast setting still present. Full details are
+in [Opus unification](OPUS_UNIFICATION.md).
 
 ## Azure Image Deployment
 

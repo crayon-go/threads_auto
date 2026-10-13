@@ -17,6 +17,7 @@
  *    API 호출 1회라 전체를 매번 돌면 호출 쿼터를 지표 수집에 다 쓴다.
  */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { trackMenuWork } from './menu-work'
 import {
   ThreadsApiError,
   USER_TOTAL_METRICS,
@@ -28,7 +29,7 @@ import {
 import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
 import { getSettings } from '@/lib/settings'
-import { SQL_NOW, sqlTime } from '@/lib/time'
+import { SQL_NOW, parseDbTime, sqlTime } from '@/lib/time'
 import { apiPause } from '@/lib/api-block'
 
 /** 게시물 지표를 갱신할 기간. 이보다 오래된 글의 수치는 사실상 움직이지 않는다. */
@@ -97,13 +98,15 @@ export type CollectResult = {
 /** 최근 스냅샷 (오래된 것 → 최신 순). 차트가 시간 순서를 그대로 쓸 수 있게 정렬해서 준다. */
 export function listSnapshots(limit = 120): SnapshotRow[] {
   const rows = getDb()
-    .prepare('SELECT * FROM metrics_snapshots ORDER BY taken_at DESC LIMIT ?')
+    .prepare(`SELECT * FROM metrics_snapshots WHERE ${sqlTime('taken_at')} IS NOT NULL
+      ORDER BY ${sqlTime('taken_at')} DESC, id DESC LIMIT ?`)
     .all(limit) as SnapshotRow[]
   return rows.reverse()
 }
 
 export function latestSnapshot(): SnapshotRow | undefined {
-  return getDb().prepare('SELECT * FROM metrics_snapshots ORDER BY taken_at DESC LIMIT 1').get() as
+  return getDb().prepare(`SELECT * FROM metrics_snapshots WHERE ${sqlTime('taken_at')} IS NOT NULL
+    ORDER BY ${sqlTime('taken_at')} DESC, id DESC LIMIT 1`).get() as
     | SnapshotRow
     | undefined
 }
@@ -114,9 +117,12 @@ export function latestSnapshot(): SnapshotRow | undefined {
  * 그 이전의 가장 가까운 값을 기준으로 삼아 증감을 보여 준다.
  */
 export function snapshotBefore(iso: string): SnapshotRow | undefined {
+  const at = parseDbTime(iso)
+  if (!at) return undefined
   return getDb()
-    .prepare('SELECT * FROM metrics_snapshots WHERE taken_at <= ? ORDER BY taken_at DESC LIMIT 1')
-    .get(iso) as SnapshotRow | undefined
+    .prepare(`SELECT * FROM metrics_snapshots WHERE ${sqlTime('taken_at')} <= julianday(?)
+      ORDER BY ${sqlTime('taken_at')} DESC, id DESC LIMIT 1`)
+    .get(at.toISOString()) as SnapshotRow | undefined
 }
 
 /** 게시물별 최신 지표. post_id → 지표. */
@@ -205,19 +211,35 @@ async function collectAccountSnapshot(errors: string[], credential: InsightsCred
   return { snapshot: true, halted }
 }
 
-type TargetPost = { id: number; threads_media_id: string }
+type TargetPost = { id: number; threads_media_id: string; published_time: number }
+const POST_CURSOR_KEY = 'metrics_post_cursor'
+
+function postCursor(credential: InsightsCredential): { time: number | null; id: number } {
+  const row = getDb().prepare('SELECT value FROM work_state WHERE key=?').get(POST_CURSOR_KEY) as { value: string } | undefined
+  try {
+    const cursor = JSON.parse(row?.value ?? 'null')
+    if (cursor && cursor.userId === credential.userId && cursor.revision === credential.revision &&
+        typeof cursor.time === 'number' && Number.isFinite(cursor.time) && Number.isSafeInteger(cursor.id) && cursor.id > 0) {
+      return cursor
+    }
+  } catch { /* An obsolete/malformed cursor starts a new round. */ }
+  return { time: null, id: 0 }
+}
 
 /** 지표를 갱신할 게시물. 이어쓰기·답글도 포함한다 — 어느 형태가 잘 먹혔는지 비교해야 한다. */
-function recentPublishedPosts(): TargetPost[] {
+function recentPublishedPosts(credential: InsightsCredential): TargetPost[] {
+  const cursor = postCursor(credential)
   return getDb()
     .prepare(
-      `SELECT id, threads_media_id FROM posts
-        WHERE status='published' AND publication_uncertain=0 AND threads_media_id IS NOT NULL
-          AND ${sqlTime('published_at')} >= julianday('now', ?)
-        ORDER BY ${sqlTime('published_at')} DESC,id DESC
-        LIMIT ?`,
+      `SELECT id, threads_media_id, ${sqlTime('published_at')} AS published_time FROM posts
+        WHERE status='published' AND publication_uncertain=0 AND COALESCE(threads_media_id,'')<>''
+          AND ${sqlTime('published_at')} >= julianday('now', @since)
+        ORDER BY CASE WHEN @time IS NULL OR ${sqlTime('published_at')} < @time
+          OR (${sqlTime('published_at')} = @time AND id < @id) THEN 0 ELSE 1 END,
+          published_time DESC,id DESC
+        LIMIT @limit`,
     )
-    .all(`-${POST_LOOKBACK_DAYS} days`, POST_LIMIT) as TargetPost[]
+    .all({ since: `-${POST_LOOKBACK_DAYS} days`, time: cursor.time, id: cursor.id, limit: POST_LIMIT }) as TargetPost[]
 }
 
 /**
@@ -226,7 +248,17 @@ function recentPublishedPosts(): TargetPost[] {
  * 토큰이 없으면 조용히 끝낸다 (목업 모드는 예외). 첫 셋업 전에는 6시간마다 에러 로그가
  * 쌓이는 것이 정상 동작보다 더 방해가 된다.
  */
-export async function collectMetrics(): Promise<CollectResult> {
+declare global {
+  var __threadsAutoMetricsCollection: Promise<CollectResult> | undefined
+}
+
+export function collectMetrics(): Promise<CollectResult> {
+  // Manual collection and cron can overlap, including across Next route bundles.
+  return globalThis.__threadsAutoMetricsCollection ??= trackMenuWork('metrics', collectMetricsImpl)
+    .finally(() => { globalThis.__threadsAutoMetricsCollection = undefined })
+}
+
+async function collectMetricsImpl(): Promise<CollectResult> {
   const result: CollectResult = {
     snapshot: false,
     postsUpdated: 0,
@@ -270,7 +302,7 @@ export async function collectMetrics(): Promise<CollectResult> {
     return result
   }
 
-  const posts = recentPublishedPosts()
+  const posts = recentPublishedPosts(credential)
   const insert = getDb().prepare(
     `INSERT INTO post_metrics (post_id, taken_at, views, likes, replies, reposts, quotes, shares)
      VALUES (@post_id, ${SQL_NOW}, @views, @likes, @replies, @reposts, @quotes, @shares)`,
@@ -282,6 +314,10 @@ export async function collectMetrics(): Promise<CollectResult> {
       assertCurrent()
       const pause = apiPause('insights')
       if (pause) { result.errors.push(pause.message); result.blocked = pause.reason === 'access'; break }
+      // Persist attempts, not just successes: empty/error-only posts must not keep
+      // older posts outside the first 40 forever. Resume chronologically, then wrap.
+      getDb().prepare('INSERT INTO work_state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run(POST_CURSOR_KEY, JSON.stringify({ time: post.published_time, id: post.id, userId: credential.userId, revision: credential.revision }))
       const insights = await getMediaInsights(post.threads_media_id, { expectedCredential: credential })
       fetched = true
       assertCurrent()

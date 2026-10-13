@@ -15,7 +15,7 @@ export function useDashboardStatus() {
   const url = useContext(StatusUrl)
   const refresh = useDashboardRefresh()
   const [, startTransition] = useTransition()
-  return useCallback(async <T,>(scope: 'background' | 'variation' | 'bulk' | 'scan' | 'studio', signal?: AbortSignal, ids?: number[]): Promise<T> => {
+  return useCallback(async <T,>(scope: 'background' | 'variation' | 'bulk' | 'scan' | 'studio' | 'menu', signal?: AbortSignal, ids?: number[]): Promise<T> => {
     if (!url) throw new Error('Dashboard status URL is missing')
     const target = `${url}&scope=${scope}${ids ? `&ids=${encodeURIComponent(ids.join(','))}` : ''}`
     if (!signal) {

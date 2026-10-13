@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 import { MessageSquareReply } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui'
 import { replyQueueContext, type ReplyQueueContext } from '@/lib/services/comment-threads'
-import { getPost, listPosts } from '@/lib/services/queue'
+import { getPost, listQueuePosts } from '@/lib/services/queue'
 import { formatSeoul } from '@/lib/time'
 import { backgroundStatus, publishEtas } from '@/lib/services/background-work'
 import { hasToken } from '@/lib/settings'
@@ -49,7 +49,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
   if (selected && queueKindOf(selected.type) === 'post') redirect(queueHref(selected))
   const posts = query.post !== undefined
     ? selected && inQueue(selected) ? [selected] : []
-    : listPosts({ status: ['pending', 'draft', 'approved', 'publishing'], limit: 100, queue: 'reply' }).filter(inQueue)
+    : listQueuePosts('reply')
   const context = replyQueueContext(posts)
   const canPublish = hasToken() || isMockMode()
   const work = backgroundStatus()
@@ -97,6 +97,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
                   canPublish={canPublish}
                   scheduledLabel={p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'}
                   context={<CommentContext c={context.get(p.id)} />}
+                  threadsHref={context.get(p.id)?.permalink ?? null}
                   publishEta={etas.get(p.id) ?? null}
                 />
               </li>

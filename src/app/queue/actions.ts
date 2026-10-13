@@ -25,6 +25,8 @@ import { getDb } from '@/lib/db'
 import { getPost } from '@/lib/services/queue'
 import { getPersona } from '@/lib/services/persona'
 import { reviewDraft } from '@/lib/services/content-quality'
+import { isUploadKey } from '../../lib/media/upload-rules'
+import { savePostFeedback, type FeedbackKind } from '@/lib/services/post-feedback'
 
 export type ActionResult = { ok: boolean; message: string; postId?: number }
 
@@ -51,6 +53,47 @@ const generateSchema = z.object({
 })
 
 export type GenerateDefaults = { angle: string; voice: string; media: string }
+
+export async function feedbackAction(postId: number, revision: number, kind: FeedbackKind, note = ''): Promise<ActionResult> {
+  if (!Number.isSafeInteger(postId) || postId <= 0 || !Number.isInteger(revision)) return { ok: false, message: '글 번호와 버전을 확인하세요.' }
+  const result = savePostFeedback(postId, revision, kind, note)
+  revalidatePath('/queue')
+  return result
+}
+
+export async function rewriteExpressionAction(postId: number, revision: number, kind: FeedbackKind, note = ''): Promise<ActionResult> {
+  if (kind === 'topic_like') return { ok: false, message: '고칠 표현을 선택하세요.' }
+  const saved = await feedbackAction(postId, revision, kind, note)
+  if (!saved.ok) return saved
+  const { prepareTopicRewrite } = await import('@/lib/services/post-candidates')
+  const prepared = prepareTopicRewrite(postId, revision)
+  if (!prepared.ok) return { ok: false, message: prepared.error }
+  const { requestRegenerate } = await import('@/lib/services/background-work')
+  const result = await requestRegenerate(postId, { expectedRevision: prepared.revision, preserveTopic: true,
+    extraInstruction: `표현 개선 요청: ${kind === 'expression_cliche' ? '뻔한 표현을 줄이기' : kind === 'expression_forced' ? '억지 의미·반전을 줄이기' : '어색한 표현을 자연스럽게 고치기'}. ${note}` })
+  revalidateAll()
+  return result.ok ? { ok: true, message: '소재와 첨부를 유지하고 이 스타일의 표현을 다시 쓰고 있습니다.' } : { ok: false, message: result.error }
+}
+
+export async function cancelCandidateBatchAction(batchId: number): Promise<ActionResult> {
+  if (!Number.isSafeInteger(batchId) || batchId <= 0) return { ok: false, message: '유효한 묶음 번호가 필요합니다.' }
+  const { cancelCandidateBatch } = await import('@/lib/services/candidate-progress')
+  const result = cancelCandidateBatch(batchId)
+  revalidateAll()
+  return result
+}
+
+/** Acknowledge a completed batch's exact error without deleting any generated drafts. */
+export async function dismissBatchErrorAction(batchId: number, expectedError: string): Promise<ActionResult> {
+  if (!Number.isSafeInteger(batchId) || batchId <= 0 || typeof expectedError !== 'string' || !expectedError) {
+    return { ok: false, message: '닫을 알림을 확인할 수 없습니다.' }
+  }
+  const result = getDb().prepare(`UPDATE candidate_batches SET last_error=NULL
+    WHERE id=? AND finished_at IS NOT NULL AND last_error=?`).run(batchId, expectedError)
+  revalidatePath('/queue')
+  return result.changes ? { ok: true, message: '실패 알림을 닫았습니다. 생성된 글은 유지됩니다.' }
+    : { ok: false, message: '알림이 변경됐습니다. 화면을 새로고침해 확인하세요.' }
+}
 
 /**
  * 생성 패널의 선택값을 고르는 즉시 저장한다. 제출 때만 저장하면 "첨부를 자동으로 바꾸고
@@ -81,6 +124,8 @@ export async function generatePostAction(
   _prev: ActionResult | null,
   formData: FormData,
 ): Promise<ActionResult> {
+  const requestKey = formData.get('request_id')
+  if (!isUploadKey(requestKey)) return { ok: false, message: '생성 요청 번호가 없습니다. 화면을 새로고침하고 다시 시도하세요.' }
   const parsed = generateSchema.safeParse({
     angle: emptyToNull(formData.get('angle')),
     voice: emptyToNull(formData.get('voice')),
@@ -96,9 +141,10 @@ export async function generatePostAction(
 
   // 주제마다 스타일이 다른 글 5개 — 서버가 뒤에서 둘씩 만들고, 다 되면 주제마다 하나를 고른다
   const { requestCandidates, STYLES_PER_TOPIC } = await import('@/lib/services/post-candidates')
-  const r = requestCandidates({ topics, angle: angle ?? undefined, media: toMediaPlan(media), extra: extra ?? undefined })
-  revalidateAll()
+  const r = requestCandidates({ topics, angle: angle ?? undefined, media: toMediaPlan(media), extra: extra ?? undefined, requestKey })
+  try { revalidateAll() } catch { /* The durable request receipt already records acceptance. */ }
   if (!r.ok) return { ok: false, message: r.error }
+  if (r.reused) return { ok: true, message: `이미 접수된 주제 묶음 #${r.batchId}입니다. 추가 생성 없이 기존 결과를 확인했습니다.` }
   return { ok: true, message: `주제 ${topics}개를 만들고 있습니다 (주제마다 스타일 ${STYLES_PER_TOPIC}개). 다 되면 주제마다 마음에 드는 스타일을 승인하세요. 그동안 다른 버튼은 그대로 쓸 수 있습니다.` }
 }
 

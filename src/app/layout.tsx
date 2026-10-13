@@ -4,7 +4,7 @@ import './globals.css'
 import { AppShell } from '@/components/app-shell'
 import { HeaderStatus } from '@/components/header-status'
 import { ActionNoticeBanner, ActionNoticeProvider } from '@/components/action-notice'
-import { getPendingCount } from '@/lib/services/queue'
+import { getQueueCount } from '@/lib/services/queue'
 import { mediaNavCounts, type MediaNavCounts } from '@/lib/services/media-counts'
 import { backgroundActive, backgroundStatus, resumeBackgroundWork } from '@/lib/services/background-work'
 import { LiveRefresh } from '@/components/live-refresh'
@@ -12,6 +12,8 @@ import { DashboardStatusProvider } from '@/components/dashboard-status'
 import { DashboardRefreshProvider } from '@/components/dashboard-refresh'
 import { dashboardRevision } from '@/lib/services/dashboard-status'
 import { signMediaPath } from '@/lib/clients/media-host'
+import { menuWorkStatus } from '@/lib/services/menu-work-status'
+import { MenuWorkProvider } from '@/components/menu-work'
 
 const firaSans = Fira_Sans({
   variable: '--font-fira-sans',
@@ -36,7 +38,7 @@ export const metadata: Metadata = {
 const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem('threads-auto-theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark')}}catch(e){}})()`
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const pendingCount = { posts: getPendingCount('post'), replies: getPendingCount('reply') }
+  const pendingCount = { posts: getQueueCount('post'), replies: getQueueCount('reply') }
   // 게시·초안 처리 중에는 변경을 감지해 화면을 갱신한다. 꺼졌다 켜져 멈춘 요청도 여기서 이어 간다
   let working = false
   let mediaCounts: MediaNavCounts | null = null
@@ -60,11 +62,13 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <ActionNoticeProvider>
           <DashboardRefreshProvider>
             <DashboardStatusProvider url={statusUrl}>
-              <AppShell pendingCount={pendingCount} mediaCounts={mediaCounts} headerStatus={<HeaderStatus />}>
-                <LiveRefresh active={working} revision={revision} />
-                <ActionNoticeBanner />
-                {children}
-              </AppShell>
+              <MenuWorkProvider initial={menuWorkStatus()}>
+                <AppShell pendingCount={pendingCount} mediaCounts={mediaCounts} headerStatus={<HeaderStatus />}>
+                  <LiveRefresh active={working} revision={revision} />
+                  <ActionNoticeBanner />
+                  {children}
+                </AppShell>
+              </MenuWorkProvider>
             </DashboardStatusProvider>
           </DashboardRefreshProvider>
         </ActionNoticeProvider>

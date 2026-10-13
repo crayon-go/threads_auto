@@ -1,0 +1,33 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { prepareCandidateMedia } from '../src/lib/services/candidate-media'
+const mock = vi.hoisted(() => ({ assets: vi.fn(), capture: vi.fn(), verify: vi.fn(), vision: vi.fn(), resolve: vi.fn() }))
+vi.mock('@/lib/services/media-manager', () => ({ listUsableAssets: mock.assets }))
+vi.mock('../src/lib/services/media-integrity', () => ({ captureAssetSnapshot: mock.capture, verifyMediaSnapshot: mock.verify }))
+vi.mock('../src/lib/services/content-generator', () => ({ resolveMediaPlan: mock.resolve, visionInputsFor: mock.vision }))
+beforeEach(() => {
+  mock.assets.mockReset().mockReturnValue([1,2,3].map(id => ({ id, kind: 'image', active_variant_id: id, category: 'cafe' })))
+  mock.capture.mockReset().mockImplementation(async id => ({ assetId: id, variantId: id, sourcePath: `source-${id}`, sourceHash: 'a', mediaPath: `final-${id}`, mediaHash: 'b', kind: 'image' }))
+  mock.verify.mockReset().mockResolvedValue(undefined)
+  mock.vision.mockReset().mockImplementation(async assets => assets.filter((a: { kind: string }) => a.kind === 'image').map((a: { path: string }) => ({ base64: a.path, mediaType: 'image/png' })))
+  mock.resolve.mockReset().mockImplementation(plan => plan === 'auto' ? 1 : plan)
+})
+
+it('shows final images in an unambiguous slot order and never reuses a photo within a batch', async () => {
+  const result = await prepareCandidateMedia(3, 1, () => {})
+  expect(new Set(result.materials.flatMap(m => m.snapshots.map(s => s.assetId))).size).toBe(3)
+  expect(result.contexts.map(c => c.images)).toEqual([[1],[2],[3]])
+  expect(result.images.map(image => image.base64)).toEqual(result.materials.map(m => m.snapshots[0].mediaPath))
+  expect(mock.verify).toHaveBeenCalledTimes(3)
+})
+
+it('uses text for unfilled automatic slots but reports insufficient explicit photo requests', async () => {
+  mock.assets.mockReturnValue([{ id: 1, kind: 'image', active_variant_id: 1, category: null }])
+  const result = await prepareCandidateMedia(3, 'auto', () => {})
+  expect(result.materials.map(m => m.media)).toEqual([1, 'none', 'none'])
+  await expect(prepareCandidateMedia(2, 1, () => {})).rejects.toThrow('첨부가 부족')
+})
+
+it('does not provide a plan with images changed during preview preparation', async () => {
+  mock.verify.mockRejectedValueOnce(new Error('Synthetic file change'))
+  await expect(prepareCandidateMedia(1, 1, () => {})).rejects.toThrow('Synthetic file change')
+})

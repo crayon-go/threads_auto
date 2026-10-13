@@ -5,7 +5,7 @@ import { getPost } from '@/lib/services/queue'
 import { publishPost } from '@/lib/services/publisher'
 import { setSetting } from '@/lib/settings'
 import { captureReplyCredential, getReplySync, MAX_REPLY_SYNC_PAGES, resetReplySync } from '@/lib/services/reply-sync'
-import { draftReplyFor, fetchNewReplies, getReply } from '../src/lib/services/reply-monitor'
+import { draftReplyFor, fetchNewReplies, fetchRepliesFor, getReply } from '../src/lib/services/reply-monitor'
 import { api, db } from './setup'
 
 const mocks = vi.hoisted(() => ({ conversation: vi.fn(), generate: vi.fn(), classify: vi.fn() }))
@@ -37,6 +37,38 @@ function fourPages() {
 function incoming(id = '1') {
   return db.prepare('SELECT * FROM incoming_replies WHERE threads_reply_id=?').get(id) as { id: number; text: string; spam_score: number | null }
 }
+
+it('queues an all-post collection after a single-post collection instead of returning its limited result', async () => {
+  const first = root('100')
+  root('200')
+  let release!: (value: { replies: never[]; nextCursor: null }) => void
+  mocks.conversation.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+  const single = fetchRepliesFor(first)
+  const all = fetchNewReplies()
+  expect(fetchRepliesFor(first)).toBe(single)
+  expect(fetchNewReplies()).toBe(all)
+  expect(all).not.toBe(single)
+  expect(mocks.conversation).toHaveBeenCalledTimes(1)
+  release({ replies: [], nextCursor: null })
+  expect(await single).toMatchObject({ postsChecked: 1 })
+  expect(await all).toMatchObject({ postsChecked: 2 })
+  expect(mocks.conversation).toHaveBeenCalledTimes(3)
+  expect(getReplySync(first)?.status).toBe('complete')
+})
+
+it('serializes different single-post requests and coalesces requests already waiting in the queue', async () => {
+  const first = root('100')
+  const second = root('200')
+  let release!: (value: { replies: never[]; nextCursor: null }) => void
+  mocks.conversation.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+  const a = fetchRepliesFor(first)
+  const b = fetchRepliesFor(second)
+  expect(fetchRepliesFor(second)).toBe(b)
+  expect(mocks.conversation).toHaveBeenCalledTimes(1)
+  release({ replies: [], nextCursor: null })
+  await Promise.all([a, b])
+  expect(mocks.conversation.mock.calls.map(([media]) => media)).toEqual(['100', '200'])
+})
 
 it('checkpoints three of four pages, blocks drafting/classification, and completes on the next invocation', async () => {
   const id = root()

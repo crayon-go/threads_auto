@@ -421,6 +421,34 @@ describe('variant discard and ownership', () => {
 })
 
 describe('source identity and screening CAS', () => {
+  it('reserves all planned images atomically and never substitutes after an ownership change', async () => {
+    const first = addAsset('planned-a.png')
+    const second = addAsset('planned-b.png')
+    addVariant(first); addVariant(second)
+    const owner = addPost()
+    const other = addPost()
+    const snapshots = await Promise.all([mock.snapshot(first), mock.snapshot(second)])
+    db.prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(other, second)
+    expect(manager.reserveSelectedAssets(owner, snapshots)).toEqual([])
+    expect(asset(first).status).toBe('inbox')
+    expect(asset(second).used_by_post_id).toBe(other)
+    db.prepare("UPDATE media_assets SET status='inbox',used_by_post_id=NULL WHERE id=?").run(second)
+    expect(manager.reserveSelectedAssets(owner, snapshots).map(row => row.id)).toEqual([first, second])
+  })
+  it('reports unreadable inbox folders while continuing to scan the other folder', async () => {
+    mock.readdir.mockRejectedValueOnce(new Error('Synthetic directory access failure'))
+    mock.files.set('/synthetic/media/inbox_person/ready.png', Buffer.from('synthetic ready image'))
+    expect(await manager.scanInbox()).toMatchObject({ added: 1, errors: [expect.stringContaining('폴더를 읽지 못했습니다')] })
+    expect(manager.listAssets()).toMatchObject([{ filename: 'ready.png' }])
+  })
+
+  it('reports unreadable new files instead of silently treating the folder as unchanged', async () => {
+    mock.files.set('/synthetic/media/inbox/unreadable.png', Buffer.from('synthetic image'))
+    mock.digest.mockRejectedValueOnce(new Error('Synthetic read failure'))
+    expect(await manager.scanInbox()).toMatchObject({ added: 0, errors: [expect.stringContaining('unreadable.png')] })
+    expect(manager.listAssets()).toEqual([])
+  })
+
   it('defers a busy inbox image without registering a rejected row and allows a later scan', async () => {
     const busyPath = '/synthetic/media/inbox/busy.png'
     mock.files.set(busyPath, Buffer.from('synthetic busy image'))

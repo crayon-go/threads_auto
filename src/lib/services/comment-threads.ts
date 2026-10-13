@@ -47,7 +47,7 @@ export type CommentGroup = {
   /** 이 글의 댓글을 가져온 상태 — 'never' 면 앱이 한 번도 확인하지 않았다 (댓글이 있어도 모른다) */
   syncStatus: 'never' | 'pending' | 'complete' | 'blocked'
   lastCheckedAt: string | null
-  /** '지금 확인' 이 보는 기간(게시 후 7일) 안인가. 아니면 글별 '이 글 댓글 확인' 으로만 가져온다 */
+  /** 기본 수집 기간 안인가. 아니면 글별 '이 글 댓글 확인' 으로 가져온다 */
   inWindow: boolean
 }
 
@@ -66,15 +66,18 @@ const hiddenOf = (r: Pick<Row, 'hidden_at' | 'hide_status'>) =>
 const blankOf = (c: Pick<Row, 'text' | 'media_type'>) => isBlankComment(c)
 
 export function bucketOf(c: CommentItem): CommentBucket {
+  // A person's explicit dismissal wins over retained remote hide metadata.
+  if (c.status === 'ignored' && c.caution_cleared_at && !c.caution_reason && !c.is_spam) return 'ignored'
   if (c.caution_reason) return 'caution'
-  if (c.is_spam || hiddenOf(c)) return 'spam'
+  if (c.is_spam || hiddenOf(c)) return 'caution'
   if (c.status === 'responded') return 'responded'
+  if (c.status === 'ignored') return 'ignored'
   if (blankOf(c)) return 'blank'
   if (c.level === 'follow_up') return 'follow_up'
   if (c.status === 'drafted') return 'drafted'
   if (c.status === 'new') return 'reply'
   // 답글 승인 큐에서 거절한 댓글 — 사람이 응답하지 않기로 한 것 중 따로 본다
-  if (c.declined_at) return 'declined'
+  if (c.declined_at) return 'ignored'
   return 'ignored'
 }
 
@@ -179,9 +182,9 @@ function buildGroups(rootLimit: number): CommentGroup[] {
       total: all.length,
       replyWaiting: all.filter(c => bucketOf(c) === 'reply').length,
       drafted: all.filter(c => bucketOf(c) === 'drafted').length,
-      caution: all.filter(c => c.caution_reason).length,
+      caution: all.filter(c => bucketOf(c) === 'caution').length,
       blank: all.filter(c => bucketOf(c) === 'blank').length,
-      declined: all.filter(c => bucketOf(c) === 'declined').length,
+       declined: all.filter(c => bucketOf(c) === 'ignored').length,
     }
     // 오래된 댓글부터 — 먼저 단 사람이 먼저 답을 받는다
     // 이미 초안 대기열에 있는 것은 빼 다시 요청하지 않게 한다
@@ -194,7 +197,7 @@ function buildGroups(rootLimit: number): CommentGroup[] {
 }
 
 export function listCommentGroups(opts: { filter?: CommentFilter; replyId?: number; rootLimit?: number } = {}): CommentGroup[] {
-  const filter = opts.filter ?? 'all'
+  const filter = opts.filter === 'spam' ? 'caution' : opts.filter === 'declined' ? 'ignored' : opts.filter ?? 'all'
   const groups = buildGroups(opts.rootLimit ?? 20)
   const keep = (c: CommentItem) => opts.replyId !== undefined
     ? c.id === opts.replyId || c.follow_ups.some(f => f.id === opts.replyId)

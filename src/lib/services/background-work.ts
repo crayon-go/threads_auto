@@ -16,6 +16,7 @@ import { after } from 'next/server'
 import { getDb } from '@/lib/db'
 import { logWarn } from '@/lib/activity-log'
 import { SQL_NOW } from '@/lib/time'
+import { recoverStuckGeneration } from './generation-recovery'
 import type { PostAngle } from '@/lib/services/content-generator'
 import type { VoiceKey } from '@/lib/services/voice'
 
@@ -27,20 +28,28 @@ export const REPLY_GAP_MS: readonly [number, number] = [3 * 60_000, 5 * 60_000]
 const PUBLISH_ESTIMATE_MS = 40_000
 const GAP_KEY = 'reply_gap_until'
 
-let publishing: Promise<void> | null = null
-let publishTimer: ReturnType<typeof setTimeout> | null = null
-let drafting: Promise<void> | null = null
+type BackgroundRuntime = { publishing: Promise<void> | null; publishTimer: ReturnType<typeof setTimeout> | null; drafting: Promise<void> | null }
+declare global { var __threadsAutoBackgroundRuntime: BackgroundRuntime | undefined }
+const runtime = globalThis.__threadsAutoBackgroundRuntime ??= { publishing: null, publishTimer: null, drafting: null }
 
 /** 응답을 보낸 뒤 돌린다. 요청 밖(테스트·스크립트)에서는 바로 띄운다. */
 export function inBackground(fn: () => Promise<void>) {
+  const run = async () => {
+    try { await fn() } catch (error) { reportBackgroundError(error) }
+  }
   try {
-    after(fn)
+    after(run)
   } catch {
-    void fn()
+    void run()
   }
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+function reportBackgroundError(error: unknown) {
+  try { logWarn('background', '백그라운드 작업이 중단됐습니다. 작업 상태를 확인하세요.', { error: message(error) }) }
+  catch { console.error('[background] 작업 및 오류 기록에 실패했습니다.') }
+}
 
 /* ── 게시 ─────────────────────────────────────────────── */
 
@@ -94,16 +103,16 @@ function claimPublish(): QueuedPost | { waitMs: number } | null {
 
 /** 쉬는 시간이 끝나면 다시 돈다. 이미 걸어 둔 타이머가 있으면 그대로 둔다. */
 function wakeAfter(ms: number) {
-  if (publishTimer) return
-  publishTimer = setTimeout(() => {
-    publishTimer = null
-    void drainPublishes()
+  if (runtime.publishTimer) return
+  runtime.publishTimer = setTimeout(() => {
+    runtime.publishTimer = null
+    void drainPublishes().catch(reportBackgroundError)
   }, Math.max(ms, 0) + 200)
 }
 
 /** 대기열을 순서대로 하나씩 올린다. 이미 돌고 있으면 그 작업을 돌려준다. */
 export function drainPublishes(): Promise<void> {
-  publishing ??= (async () => {
+  runtime.publishing ??= (async () => {
     try {
       const { publishPost } = await import('@/lib/services/publisher')
       const db = getDb()
@@ -133,10 +142,10 @@ export function drainPublishes(): Promise<void> {
         }).immediate()
       }
     } finally {
-      publishing = null
+      runtime.publishing = null
     }
   })()
-  return publishing
+  return runtime.publishing
 }
 
 /**
@@ -145,7 +154,7 @@ export function drainPublishes(): Promise<void> {
  */
 export function cancelPublish(postId: number): { ok: boolean; message: string } {
   const db = getDb()
-  return db.transaction(() => {
+  const result = db.transaction(() => {
     const post = db.prepare('SELECT status, publish_requested_at, publish_started_at FROM posts WHERE id=?').get(postId) as
       { status: string; publish_requested_at: string | null; publish_started_at: string | null } | undefined
     if (!post?.publish_requested_at) return { ok: false, message: '게시 대기 중인 글이 아닙니다. 화면을 새로고침하세요.' }
@@ -157,6 +166,9 @@ export function cancelPublish(postId: number): { ok: boolean; message: string } 
       WHERE id=? AND publish_started_at IS NULL`).run(postId)
     return { ok: true, message: '게시를 취소했습니다. 승인 대기로 돌아갔습니다.' }
   }).immediate()
+  // Cancelling the waiting reply may expose a feed post that needs no reply gap.
+  if (result.ok) inBackground(drainPublishes)
+  return result
 }
 
 /**
@@ -178,7 +190,7 @@ export function publishEtas(now = Date.now()): Map<number, PublishEta> {
     if (r.publish_started_at) {
       out.set(r.id, { at: null, exact: false, started: true, ahead: ahead++ })
       cursor = now + PUBLISH_ESTIMATE_MS
-      gapUntil = cursor + avgGap
+      if (r.type === 'reply') gapUntil = cursor + avgGap
       first = false
       continue
     }
@@ -233,7 +245,7 @@ function claimDraft(): number | null {
 
 /** 대기열의 초안을 둘씩 만든다. 이미 돌고 있으면 그 작업을 돌려준다. */
 export function drainReplyDrafts(): Promise<void> {
-  drafting ??= (async () => {
+  runtime.drafting ??= (async () => {
     try {
       const { draftRequestedReply } = await import('@/lib/services/reply-monitor')
       const db = getDb()
@@ -255,17 +267,21 @@ export function drainReplyDrafts(): Promise<void> {
           finish.run(outcome, error, id)
         }
       }
-      await Promise.all(Array.from({ length: DRAFT_WORKERS }, worker))
+      // A storage error in one worker must not release the lock while its sibling
+      // is still generating (otherwise the next request starts extra paid workers).
+      const results = await Promise.allSettled(Array.from({ length: DRAFT_WORKERS }, worker))
+      const failed = results.find((result) => result.status === 'rejected')
+      if (failed?.status === 'rejected') throw failed.reason
     } finally {
-      drafting = null
+      runtime.drafting = null
     }
   })()
-  return drafting
+  return runtime.drafting
 }
 
 /* ── 글 다시 생성 ──────────────────────────────────────── */
 
-export type RegenerateOptions = { angle?: PostAngle; voice?: VoiceKey; extraInstruction?: string; expectedRevision: number }
+export type RegenerateOptions = { angle?: PostAngle; voice?: VoiceKey; extraInstruction?: string; expectedRevision: number; preserveTopic?: boolean }
 
 /**
  * 글 본문을 뒤에서 다시 쓴다. 생성 표시(generation_token)는 돌아가기 전에 잡는다 — 그래야 화면이 바로 '생성 중' 을 그린다.
@@ -277,7 +293,7 @@ export async function requestRegenerate(postId: number, opts: RegenerateOptions)
   const state = () => db.prepare('SELECT generation_token, content_revision FROM posts WHERE id=?').get(postId) as
     { generation_token: string | null; content_revision: number } | undefined
   if (state()?.generation_token) return { ok: false, error: '이미 본문을 만드는 중입니다. 끝나면 카드가 바뀝니다.' }
-  const run = regeneratePost(postId, opts)
+  const run = regeneratePost(postId, opts).catch((error: unknown) => ({ ok: false as const, error: message(error) }))
   const claimed = state()
   if (!claimed?.generation_token) {
     const r = await run
@@ -349,20 +365,30 @@ export const backgroundActive = (s: BackgroundStatus) =>
 /** 서버가 꺼졌다 켜져 멈춘 요청을 이어서 처리한다. 화면을 그릴 때 부른다. */
 export function resumeBackgroundWork(): void {
   const db = getDb()
+  recoverStuckGeneration()
   // 게시 하나·초안 하나는 몇 분 안에 끝난다. 그보다 오래 '하는 중' 이면 지난 프로세스가 남긴 것이다
   const stale = `julianday('now','-${STALE_MINUTES} minutes')`
-  db.prepare(`UPDATE incoming_replies SET draft_started_at=NULL WHERE julianday(draft_started_at) < ${stale}`).run()
-  db.prepare(`UPDATE posts SET publish_started_at=NULL WHERE julianday(publish_started_at) < ${stale}`).run()
-  if (!drafting && db.prepare('SELECT 1 FROM incoming_replies WHERE draft_requested_at IS NOT NULL AND draft_started_at IS NULL LIMIT 1').get()) {
+  if (!runtime.drafting) db.prepare(`UPDATE incoming_replies SET draft_started_at=NULL,draft_requested_at=NULL,draft_finished_at=${SQL_NOW},
+    draft_outcome=CASE WHEN EXISTS(SELECT 1 FROM posts p WHERE p.id=incoming_replies.replied_post_id AND trim(p.text)<>'' AND p.status<>'rejected') THEN 'made' ELSE 'failed' END,
+    draft_error=CASE WHEN EXISTS(SELECT 1 FROM posts p WHERE p.id=incoming_replies.replied_post_id AND trim(p.text)<>'' AND p.status<>'rejected') THEN NULL
+      ELSE '초안 생성이 중단되어 결과를 확인할 수 없습니다. 중복 호출을 피하려고 자동 재시도하지 않았습니다. 기존 결과를 확인한 뒤 직접 다시 요청하세요.' END
+    WHERE julianday(draft_started_at) < ${stale}`).run()
+  if (!runtime.publishing) {
+    db.prepare(`UPDATE posts SET status='failed',publication_uncertain=1,
+      error='게시 작업이 중단되어 실제 게시 여부 확인이 필요합니다. 자동 재게시하지 않습니다.',updated_at=${SQL_NOW}
+      WHERE status='publishing' AND julianday(publish_started_at)<${stale}`).run()
+    db.prepare(`UPDATE posts SET publish_started_at=NULL WHERE julianday(publish_started_at) < ${stale}`).run()
+  }
+  if (!runtime.drafting && db.prepare('SELECT 1 FROM incoming_replies WHERE draft_requested_at IS NOT NULL AND draft_started_at IS NULL LIMIT 1').get()) {
     inBackground(drainReplyDrafts)
   }
-  if (!publishing && !publishTimer && db.prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL AND publish_started_at IS NULL LIMIT 1').get()) {
+  if (!runtime.publishing && !runtime.publishTimer && db.prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL AND publish_started_at IS NULL LIMIT 1').get()) {
     inBackground(drainPublishes)
   }
 }
 
 /** 테스트용 — 돌고 있는 작업이 끝날 때까지 기다린다. 쉬는 시간 타이머는 기다리지 않고 지운다. */
 export async function settleBackgroundWork(): Promise<void> {
-  while (publishing || drafting) await Promise.all([publishing, drafting])
-  if (publishTimer) { clearTimeout(publishTimer); publishTimer = null }
+  while (runtime.publishing || runtime.drafting) await Promise.all([runtime.publishing, runtime.drafting])
+  if (runtime.publishTimer) { clearTimeout(runtime.publishTimer); runtime.publishTimer = null }
 }

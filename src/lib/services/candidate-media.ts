@@ -1,0 +1,50 @@
+import { listUsableAssets } from '@/lib/services/media-manager'
+import { captureAssetSnapshot, verifyMediaSnapshot, type MediaSnapshot } from './media-integrity'
+import { resolveMediaPlan, visionInputsFor, type MediaPlan } from './content-generator'
+import type { ImageInput } from '@/lib/clients/claude'
+
+export type TopicMediaContext = { slot: number; kind: 'image' | 'video' | 'none'; images: number[]; categories: (string | null)[] }
+export type PreparedTopicMedia = { media: Exclude<MediaPlan, 'auto'>; snapshots: MediaSnapshot[] }
+
+/** Choose once, show the exact final images to the planner, and pin their identity for writing. */
+export async function prepareCandidateMedia(count: number, requested: MediaPlan, assertActive: () => void) {
+  const materials: PreparedTopicMedia[] = []
+  const contexts: TopicMediaContext[] = []
+  const images: ImageInput[] = []
+  if (requested === 'none') return { materials: Array.from({ length: count }, () => ({ media: 'none' as const, snapshots: [] })), contexts, images }
+  const pool = listUsableAssets().filter(asset => asset.kind === 'video' || asset.active_variant_id !== null)
+    .map(asset => ({ asset, order: Math.random() })).sort((a, b) => a.order - b.order).map(item => item.asset)
+  const selected = new Set<number>()
+  for (let index = 0; index < count; index++) {
+    assertActive()
+    let plan = resolveMediaPlan(requested)
+    const available = pool.filter(asset => !selected.has(asset.id) && asset.kind === (plan === 'video' ? 'video' : 'image'))
+    let need = plan === 'none' ? 0 : plan === 'video' ? 1 : plan
+    if (available.length < need) {
+      if (requested !== 'auto') throw new Error(`주제 ${index + 1}에 쓸 게시용 첨부가 부족합니다. 검사·최종 사진 준비 상태를 확인하세요.`)
+      need = Math.min(need, available.length)
+      plan = need === 0 ? 'none' : plan === 'video' ? 'video' : need as 1 | 2 | 3
+    }
+    // Prefer related images within a carousel instead of unrelated subjects.
+    const category = available[0]?.category
+    const ordered = category ? [...available.filter(a => a.category === category), ...available.filter(a => a.category !== category)] : available
+    const chosen = ordered.slice(0, need)
+    const snapshots: MediaSnapshot[] = []
+    for (const asset of chosen) {
+      assertActive()
+      snapshots.push(await captureAssetSnapshot(asset.id))
+      selected.add(asset.id)
+    }
+    const visual = await visionInputsFor(snapshots.map(s => ({ path: s.mediaPath, kind: s.kind })), assertActive)
+    const positions = visual.map((_, i) => images.length + i + 1)
+    images.push(...visual)
+    materials.push({ media: plan, snapshots })
+    contexts.push({ slot: index + 1, kind: need === 0 ? 'none' : plan === 'video' ? 'video' : 'image', images: positions, categories: chosen.map(a => a.category) })
+  }
+  for (const material of materials) for (const snapshot of material.snapshots) {
+    assertActive()
+    await verifyMediaSnapshot(snapshot, undefined, true)
+  }
+  assertActive()
+  return { materials, contexts: contexts.some(context => context.kind !== 'none') ? contexts : [], images }
+}

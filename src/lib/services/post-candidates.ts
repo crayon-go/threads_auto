@@ -10,19 +10,28 @@
  *
  * 생성은 서버가 뒤에서 둘씩 한다 (주제 하나 30~90초). 그동안 다른 버튼을 그대로 쓴다.
  */
+import { createHash } from 'node:crypto'
 import { getDb } from '@/lib/db'
+import { isUploadKey } from '../media/upload-rules'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { ANGLES, generateNewPost, resolveMediaPlan, type MediaPlan, type PostAngle } from '@/lib/services/content-generator'
 import { deleteDraft } from '@/lib/services/composer'
 import { mergeDeletionRule } from '@/lib/deletion-rule-merge'
 import { listUsableAssets } from '@/lib/services/media-manager'
-import { getPost, getPostMedia } from '@/lib/services/queue'
+import { getPost, getPostMedia, IN_QUEUE_SQL } from '@/lib/services/queue'
 import { recordStyleChoice } from '@/lib/services/writing-styles'
 import { noteDiscardedTopic } from '@/lib/services/discarded-topics'
 import { inBackground } from '@/lib/services/background-work'
 import { SQL_NOW } from '@/lib/time'
-import { distinctTopics } from '@/lib/services/content-quality'
-import { getPersona } from '@/lib/services/persona'
+import { planTopicBriefs } from './topic-planner'
+import { assertCandidateActive, CandidateCancelledError, setCandidateStage, type CandidateStage } from './candidate-progress'
+import { preserveTopicAfterStyleDeletion } from './post-feedback'
+import { prepareCandidateMedia } from './candidate-media'
+import { batchUsage, withAiContext, type BatchUsage } from './ai-usage'
+import { mutationBlocked } from './post-safety'
+import { rememberBatchPosts } from './batch-membership'
+import { topicReady } from './topic-readiness'
+import { recoverStuckGeneration } from './generation-recovery'
 
 export const MAX_TOPICS = 10
 export const STYLES_PER_TOPIC = 5
@@ -30,19 +39,14 @@ const WORKERS = 2
 /** 이보다 오래 끝나지 않은 묶음은 서버가 꺼져 멈춘 것이다 */
 const STALE_MINUTES = 30
 
-const running = new Set<number>()
+declare global { var __threadsAutoCandidateBatches: Set<number> | undefined }
+const running = globalThis.__threadsAutoCandidateBatches ??= new Set<number>()
 
-/** 관심사를 덜 쓴 순서로 나눌 때 보는 최근 글 (생성기가 반복 대조에 쓰는 것과 같은 범위) */
-const recentPostTexts = () => (getDb().prepare(`SELECT text FROM posts WHERE type='post' AND text <> '' AND status <> 'rejected'
-  AND generated_by IS NOT 'mock' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 20`).all() as { text: string }[]).map((r) => r.text)
+export type CandidateRequest = { topics: number; angle?: PostAngle; media: MediaPlan; extra?: string; requestKey?: string }
 
-export type CandidateRequest = { topics: number; angle?: PostAngle; media: MediaPlan; extra?: string }
-
-/** 주제마다 쓸 글의 결 — 정해 두지 않았으면 겹치지 않게 돌린다 (결이 달라야 이야기도 달라진다). */
-export function topicAngles(count: number, angle?: PostAngle, random = Math.random): (PostAngle | undefined)[] {
-  if (angle) return Array.from({ length: count }, () => angle)
-  const keys = (Object.keys(ANGLES) as PostAngle[]).map((k) => [random(), k] as const).sort((a, b) => a[0] - b[0]).map(([, k]) => k)
-  return Array.from({ length: count }, (_, i) => keys[i % keys.length])
+/** An explicit choice is respected; automatic batches are not forced into five story templates. */
+export function topicAngles(count: number, angle?: PostAngle): PostAngle[] {
+  return Array.from({ length: count }, () => angle ?? 'free')
 }
 
 /** 사진·영상 재고가 주제 수만큼 있는지. 같은 주제의 스타일들은 사진을 함께 쓰므로 주제 수로 센다. */
@@ -50,65 +54,122 @@ function stockError(req: CandidateRequest): string | null {
   if (req.media === 'auto' || req.media === 'none') return null
   const plan = resolveMediaPlan(req.media)
   const need = plan === 'video' ? req.topics : (plan as number) * req.topics
-  const have = listUsableAssets(plan === 'video' ? 'video' : 'image').length
+  const have = listUsableAssets(plan === 'video' ? 'video' : 'image').filter(asset => plan === 'video' || asset.active_variant_id !== null).length
   return have < need ? `주제 ${req.topics}개에 ${plan === 'video' ? '영상' : '사진'} ${need}개가 필요한데 쓸 수 있는 것이 ${have}개뿐입니다. 주제 수를 줄이거나 첨부를 바꾸세요.` : null
 }
 
-export function requestCandidates(req: CandidateRequest): { ok: true; batchId: number } | { ok: false; error: string } {
+export function requestCandidates(req: CandidateRequest): { ok: true; batchId: number; reused?: boolean } | { ok: false; error: string } {
   if (!Number.isInteger(req.topics) || req.topics < 1 || req.topics > MAX_TOPICS) return { ok: false, error: `주제는 1~${MAX_TOPICS}개까지 고를 수 있습니다.` }
-  const stock = stockError(req)
-  if (stock) return { ok: false, error: stock }
-  const batchId = Number(getDb().prepare('INSERT INTO candidate_batches(requested) VALUES (?)').run(req.topics).lastInsertRowid)
-  running.add(batchId)
-  inBackground(() => runBatch(batchId, req))
-  return { ok: true, batchId }
+  if (req.requestKey !== undefined && !isUploadKey(req.requestKey)) return { ok: false, error: '생성 요청 번호가 올바르지 않습니다. 화면을 새로고침하세요.' }
+  const db = getDb()
+  const key = req.requestKey ? `candidate_request:${req.requestKey}` : null
+  const fingerprint = createHash('sha256').update(JSON.stringify([req.topics, req.angle ?? null, req.media, req.extra?.trim() || null])).digest('hex')
+  const result = db.transaction(() => {
+    const saved = key ? db.prepare('SELECT value FROM work_state WHERE key=?').get(key) as { value: string } | undefined : undefined
+    if (saved) {
+      const receipt = JSON.parse(saved.value) as { fingerprint: string; batchId: number }
+      if (receipt.fingerprint !== fingerprint) return { ok: false as const, error: '접수 여부를 확인 중인 요청의 내용이 변경됐습니다. 원래 입력으로 다시 확인하세요.' }
+      if (!Number.isSafeInteger(receipt.batchId) || !db.prepare('SELECT 1 FROM candidate_batches WHERE id=?').get(receipt.batchId)) {
+        return { ok: false as const, error: '이미 처리된 생성 요청의 묶음을 찾을 수 없습니다. 새 요청으로 생성하세요.' }
+      }
+      return { ok: true as const, batchId: receipt.batchId, reused: true }
+    }
+    const stock = stockError(req)
+    if (stock) return { ok: false as const, error: stock }
+    const batchId = Number(db.prepare('INSERT INTO candidate_batches(requested) VALUES (?)').run(req.topics).lastInsertRowid)
+    if (key) db.prepare('INSERT INTO work_state(key,value) VALUES (?,?)').run(key, JSON.stringify({ fingerprint, batchId }))
+    return { ok: true as const, batchId, reused: false }
+  }).immediate()
+  if (result.ok && !result.reused) {
+    running.add(result.batchId)
+    inBackground(() => withAiContext({ batchId: result.batchId }, () => runBatch(result.batchId, req)))
+  }
+  return result
 }
 
 async function runBatch(batchId: number, req: CandidateRequest): Promise<void> {
-  const db = getDb()
-  const angles = topicAngles(req.topics, req.angle)
-  // 주제끼리 동시에 만들어져 서로를 모른다 — 관심사를 미리 나눠 줘야 같은 이야기를 함께 고르지 않는다
-  const interests = distinctTopics(getPersona().interests ?? '', recentPostTexts(), req.topics)
-  let next = 0
-  const worker = async () => {
-    while (next < angles.length) {
-      const i = next++
-      const angle = angles[i]
-      try {
-        const r = await generateNewPost({ ...(angle ? { angle } : {}), media: req.media, extraInstruction: req.extra, forceStatus: 'pending', styleVariants: STYLES_PER_TOPIC, topic: interests[i] })
-        if (r.postId) {
-          // 첫 글과 형제 글 모두 이 묶음에 넣는다 (형제가 없으면 첫 글만)
-          db.prepare('UPDATE posts SET candidate_batch=? WHERE id=? OR topic_group=?').run(batchId, r.postId, r.postId)
+  try {
+    const db = getDb()
+    const angles = topicAngles(req.topics, req.angle)
+    setCandidateStage(batchId, 'media')
+    const material = await prepareCandidateMedia(req.topics, req.media, () => assertCandidateActive(batchId))
+    setCandidateStage(batchId, 'planning')
+    // Plan the whole batch together so parallel writers know their distinct idea.
+    const briefs = await planTopicBriefs({ count: req.topics, extra: req.extra, media: req.media,
+      angle: req.angle ? ANGLES[req.angle].prompt : undefined,
+      mediaContexts: material.contexts, images: material.images,
+      onStage: stage => setCandidateStage(batchId, stage), assertActive: () => assertCandidateActive(batchId) })
+    setCandidateStage(batchId, 'writing')
+    let next = 0
+    const worker = async () => {
+      while (next < angles.length) {
+        const claimed = db.prepare('UPDATE candidate_batches SET started_count=started_count+1 WHERE id=? AND cancel_requested_at IS NULL AND finished_at IS NULL').run(batchId)
+        if (!claimed.changes) break
+        const i = next++
+        const angle = angles[i]
+        try {
+          const r = await generateNewPost({ angle, media: material.materials[i].media, plannedMedia: material.materials[i].snapshots,
+            extraInstruction: req.extra, forceStatus: 'pending',
+            styleVariants: STYLES_PER_TOPIC, topic: null, topicBrief: briefs[i] ?? undefined, candidateBatchId: batchId })
+          if (r.postId) {
+            // 첫 글과 형제 글 모두 이 묶음에 넣는다 (형제가 없으면 첫 글만)
+            db.transaction(() => {
+              db.prepare('UPDATE posts SET candidate_batch=?,candidate_ready=1 WHERE id=? OR topic_group=?').run(batchId, r.postId, r.postId)
+              rememberBatchPosts(batchId)
+            })()
+          }
+          if (r.ok) db.prepare('UPDATE candidate_batches SET made=made+1 WHERE id=?').run(batchId)
+          else db.prepare('UPDATE candidate_batches SET failed=failed+1, last_error=? WHERE id=?').run(r.error, batchId)
+        } catch (e) {
+          const error = e instanceof Error ? e.message : String(e)
+          db.prepare('UPDATE candidate_batches SET failed=failed+1, last_error=? WHERE id=?').run(error, batchId)
+          logWarn('generator', `주제 생성 실패 (묶음 ${batchId})`, { error })
         }
-        if (r.ok) db.prepare('UPDATE candidate_batches SET made=made+1 WHERE id=?').run(batchId)
-        else db.prepare('UPDATE candidate_batches SET failed=failed+1, last_error=? WHERE id=?').run(r.error, batchId)
-      } catch (e) {
-        const error = e instanceof Error ? e.message : String(e)
-        db.prepare('UPDATE candidate_batches SET failed=failed+1, last_error=? WHERE id=?').run(error, batchId)
-        logWarn('generator', `주제 생성 실패 (묶음 ${batchId})`, { error })
       }
     }
-  }
-  try {
-    await Promise.all(Array.from({ length: Math.min(WORKERS, angles.length) }, worker))
+    const results = await Promise.allSettled(Array.from({ length: Math.min(WORKERS, angles.length) }, worker))
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
+  } catch (e) {
+    if (!(e instanceof CandidateCancelledError)) {
+      const error = e instanceof Error ? e.message : String(e)
+      getDb().prepare('UPDATE candidate_batches SET failed=MAX(failed,requested-made), last_error=? WHERE id=?').run(error, batchId)
+      logWarn('generator', `주제 묶음 ${batchId} 중단`, { error })
+    }
   } finally {
-    db.prepare(`UPDATE candidate_batches SET finished_at=${SQL_NOW} WHERE id=?`).run(batchId)
-    running.delete(batchId)
+    try { getDb().prepare(`UPDATE candidate_batches SET finished_at=${SQL_NOW},
+      cancelled_count=CASE WHEN cancel_requested_at IS NOT NULL THEN MAX(0,requested-made-failed) ELSE cancelled_count END,
+      stage=CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' WHEN made=0 AND failed>0 THEN 'failed' ELSE 'completed' END WHERE id=?`).run(batchId) }
+    finally { running.delete(batchId) }
     logInfo('generator', `주제 묶음 ${batchId} 생성 끝`, { topics: req.topics })
   }
 }
 
-export type CandidateBatchView = { id: number; requested: number; made: number; failed: number; lastError: string | null; finished: boolean }
+export type CandidateBatchView = { id: number; requested: number; made: number; failed: number; lastError: string | null; finished: boolean;
+  stage?: CandidateStage; started?: number; cancelled?: number; cancelRequested?: boolean; createdAt?: string; finishedAt?: string | null; usage?: BatchUsage }
 
 /** 화면용 — 아직 처리할 글이 남은 묶음. 서버가 꺼져 멈춘 묶음은 끝난 것으로 본다 (만든 것까지는 볼 수 있다). */
 export function candidateBatches(): CandidateBatchView[] {
+  recoverStuckGeneration()
   const db = getDb()
-  db.prepare(`UPDATE candidate_batches SET finished_at=${SQL_NOW}, last_error=COALESCE(last_error, '서버가 꺼져 일부만 만들었습니다.')
-    WHERE finished_at IS NULL AND julianday(created_at) < julianday('now','-${STALE_MINUTES} minutes')`).run()
+  const stale = db.prepare(`SELECT id FROM candidate_batches WHERE finished_at IS NULL
+    AND julianday(created_at) < julianday('now','-${STALE_MINUTES} minutes')`).all() as { id: number }[]
+  const close = db.prepare(`UPDATE candidate_batches SET finished_at=${SQL_NOW}, stage=CASE WHEN cancel_requested_at IS NULL THEN 'failed' ELSE 'cancelled' END,
+    failed=CASE WHEN cancel_requested_at IS NULL THEN MAX(failed,requested-made) ELSE failed END,
+    cancelled_count=CASE WHEN cancel_requested_at IS NOT NULL THEN MAX(0,requested-made-failed) ELSE cancelled_count END,
+    last_error=COALESCE(last_error, '서버가 꺼져 일부만 만들었습니다.') WHERE id=? AND finished_at IS NULL`)
+  for (const { id } of stale) if (!running.has(id)) {
+    if (close.run(id).changes) db.prepare('UPDATE posts SET candidate_ready=1 WHERE candidate_batch=? AND generation_token IS NULL').run(id)
+  }
   const rows = db.prepare(`SELECT b.* FROM candidate_batches b WHERE b.finished_at IS NULL
-      OR EXISTS (SELECT 1 FROM posts p WHERE p.candidate_batch=b.id) ORDER BY b.id DESC`).all() as
-    { id: number; requested: number; made: number; failed: number; last_error: string | null; finished_at: string | null }[]
-  return rows.map((r) => ({ id: r.id, requested: r.requested, made: r.made, failed: r.failed, lastError: r.last_error, finished: r.finished_at !== null && !running.has(r.id) }))
+      OR b.last_error IS NOT NULL
+      OR (b.cancelled_count>0 AND b.dismissed_at IS NULL)
+      OR EXISTS (SELECT 1 FROM posts p WHERE p.candidate_batch=b.id AND p.type<>'reply' AND ${IN_QUEUE_SQL}) ORDER BY b.id DESC`).all() as
+    { id: number; requested: number; made: number; failed: number; last_error: string | null; finished_at: string | null;
+      stage: CandidateStage; started_count: number; cancelled_count: number; cancel_requested_at: string | null; created_at: string }[]
+  return rows.map((r) => ({ id: r.id, requested: r.requested, made: r.made, failed: r.failed, lastError: r.last_error, finished: r.finished_at !== null && !running.has(r.id),
+    stage: r.stage, started: r.started_count, cancelled: r.cancelled_count, cancelRequested: r.cancel_requested_at !== null,
+    createdAt: r.created_at, finishedAt: r.finished_at, usage: batchUsage(r.id) }))
 }
 
 /* ── 주제 안에서 고르기 ───────────────────────────────── */
@@ -136,6 +197,21 @@ function moveMedia(from: number, to: number) {
   db.prepare(`UPDATE posts SET content_revision=content_revision+1, updated_at=${SQL_NOW} WHERE id IN (?, ?)`).run(from, to)
 }
 
+/** Move the group's attachment to the style being rewritten, keeping every sibling. */
+export function prepareTopicRewrite(postId: number, expectedRevision: number): { ok: true; revision: number } | { ok: false; error: string } {
+  return getDb().transaction(() => {
+    const post = getPost(postId)
+    if (!post || post.type !== 'post' || mutationBlocked(post) || post.publish_requested_at || post.content_revision !== expectedRevision) return { ok: false as const, error: '글이 변경됐거나 처리 중입니다. 최신 상태를 확인하세요.' }
+    if (post.candidate_batch && !topicReady(topicMembers(postId).map(id => getPost(id)!))) return { ok: false as const, error: '이 주제의 작성이 끝난 뒤 표현을 다시 써 주세요.' }
+    if (!post.topic_group) return { ok: true as const, revision: post.content_revision }
+    const members = topicMembers(postId)
+    if (members.some(id => !editable(id))) return { ok: false as const, error: '같은 주제의 다른 글이 처리 중입니다.' }
+    const holder = mediaHolder(members)
+    if (holder !== undefined && holder !== postId) moveMedia(holder, postId)
+    return { ok: true as const, revision: getPost(postId)!.content_revision }
+  }).immediate()
+}
+
 /**
  * 이 스타일로 정한다 — 사진이 다른 글에 있으면 이 글로 옮기고, 같은 주제의 나머지는 지운다.
  * 고른 것은 chosen, 나머지는 not_chosen 으로 기록한다. 이어서 승인·게시할 수 있게 새 판 번호를 돌려준다.
@@ -146,7 +222,9 @@ export function chooseVariant(postId: number): { ok: true; revision: number; rem
     const post = editable(postId)
     if (!post) return { ok: false, error: '고를 수 없는 상태입니다. 화면을 새로고침하세요.' }
     const members = topicMembers(postId)
+    if (!topicReady(members.map(id => getPost(id)!))) return { ok: false, error: '이 주제의 작성이 아직 끝나지 않았습니다.' }
     if (members.some((id) => id !== postId && !editable(id) && getPost(id))) return { ok: false, error: '같은 주제의 다른 글이 처리 중입니다. 잠시 후 다시 시도하세요.' }
+    if (post.candidate_batch) rememberBatchPosts(post.candidate_batch)
     const holder = mediaHolder(members)
     if (holder !== undefined && holder !== postId) moveMedia(holder, postId)
     recordStyleChoice(postId, 'chosen')
@@ -175,7 +253,7 @@ export function deleteVariant(postId: number, reason: string | null): { ok: bool
     if (getPostMedia(postId).length && rest.length) moveMedia(postId, rest[0])
     recordStyleChoice(postId, 'deleted')
     // 주제의 마지막 글까지 지웠으면 그 소재는 마음에 안 든 것이다
-    if (!rest.length) noteDiscardedTopic(post)
+    if (!rest.length && !preserveTopicAfterStyleDeletion(postId, post.point)) noteDiscardedTopic(post)
     const current = getPost(postId)!
     const deleted = deleteDraft(postId, current.content_revision)
     if (!deleted.ok) return { ok: false, message: deleted.error }
@@ -202,7 +280,7 @@ export function discardTopic(topicGroup: number, reason: string | null): { ok: b
     for (const { id } of rows) {
       const p = editable(id)
       if (p && deleteDraft(id, p.content_revision).ok) {
-        if (deleted === 0) noteDiscardedTopic(p)
+        if (deleted === 0 && !preserveTopicAfterStyleDeletion(p.id, p.point)) noteDiscardedTopic(p)
         deleted++
       }
     }
@@ -218,6 +296,9 @@ export function discardTopic(topicGroup: number, reason: string | null): { ok: b
 export function discardBatch(batchId: number, reason: string | null): { ok: boolean; message: string; ruleId?: number; merged?: boolean } {
   const db = getDb()
   return db.transaction(() => {
+    const batch = db.prepare('SELECT finished_at FROM candidate_batches WHERE id=?').get(batchId) as { finished_at: string | null } | undefined
+    if (!batch) return { ok: false, message: '묶음을 찾을 수 없습니다. 화면을 새로고침하세요.' }
+    if (!batch.finished_at || running.has(batchId)) return { ok: false, message: '아직 만드는 중입니다. 다 만든 뒤에 삭제하세요.' }
     const first = db.prepare("SELECT text FROM posts WHERE candidate_batch=? AND text<>'' ORDER BY id LIMIT 1").get(batchId) as { text: string } | undefined
     const ids = (db.prepare('SELECT id FROM posts WHERE candidate_batch=?').all(batchId) as { id: number }[]).map((r) => r.id)
     let deleted = 0
@@ -228,13 +309,17 @@ export function discardBatch(batchId: number, reason: string | null): { ok: bool
         deleted++
         // 주제마다 한 번만 남긴다 (스타일 5개가 같은 소재다)
         const topic = p.topic_group ?? p.id
-        if (!noted.has(topic)) { noted.add(topic); noteDiscardedTopic(p) }
+        if (!noted.has(topic)) {
+          noted.add(topic)
+          if (!preserveTopicAfterStyleDeletion(p.id, p.point)) noteDiscardedTopic(p)
+        }
       }
     }
     const kept = ids.length - deleted
+    if (!kept) db.prepare(`UPDATE candidate_batches SET last_error=NULL,dismissed_at=${SQL_NOW} WHERE id=?`).run(batchId)
     const note = reason?.trim().slice(0, 300) || null
     const rule = note ? mergeDeletionRule(db, note, first?.text) : null
-    return { ok: true, message: `${deleted}개를 지웠습니다.${kept ? ` ${kept}개는 처리 중이라 남겼습니다.` : ''}${rule ? (rule.merged ? " 같은 사유가 '쓰지 말 것'에 있어 합쳤습니다." : " 사유를 '쓰지 말 것'에 넣었습니다.") : ''}`,
+    return { ok: kept === 0, message: `${deleted}개를 지웠습니다.${kept ? ` ${kept}개는 처리 중이라 남겼습니다.` : ''}${rule ? (rule.merged ? " 같은 사유가 '쓰지 말 것'에 있어 합쳤습니다." : " 사유를 '쓰지 말 것'에 넣었습니다.") : ''}`,
       ...(rule ? { ruleId: rule.id, merged: rule.merged } : {}) }
   }).immediate()
 }

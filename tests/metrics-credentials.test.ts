@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { collectMetrics } from '../src/lib/services/metrics-collector'
+import { collectMetrics, latestSnapshot, listSnapshots, snapshotBefore } from '../src/lib/services/metrics-collector'
 import { collectNow } from '../src/app/analytics/actions'
 import { getSettings, setSetting, setSettings } from '../src/lib/settings'
 import { apiPause } from '../src/lib/api-block'
@@ -135,4 +135,82 @@ it('stops additional media requests after persistence fails', async () => {
   expect(await collectMetrics()).toMatchObject({ snapshot: true, postsUpdated: 0 })
   expect(db.prepare('SELECT * FROM post_metrics').all()).toEqual([])
   expect(fetchLocal).toHaveBeenCalledTimes(3)
+})
+
+it('joins simultaneous manual and scheduled collections without duplicate requests or snapshots', async () => {
+  published()
+  let release!: (value: Response) => void
+  fetchLocal.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+  const first = collectMetrics()
+  const joined = collectMetrics()
+  expect(joined).toBe(first)
+  expect(fetchLocal).toHaveBeenCalledTimes(1)
+  release(response('views', 11))
+  const [a, b] = await Promise.all([first, joined])
+  expect(a).toBe(b)
+  expect(a).toMatchObject({ snapshot: true, postsUpdated: 1, errors: [] })
+  expect(fetchLocal).toHaveBeenCalledTimes(3)
+  expect(db.prepare('SELECT COUNT(*) AS n FROM metrics_snapshots').get()).toEqual({ n: 1 })
+  await collectMetrics()
+  expect(fetchLocal).toHaveBeenCalledTimes(6)
+})
+
+it('releases the shared collection after an unexpected settings failure', async () => {
+  const prepare = db.prepare.bind(db)
+  const spy = vi.spyOn(db, 'prepare').mockImplementationOnce(() => { throw new Error('Synthetic settings failure') })
+  try { await expect(collectMetrics()).rejects.toThrow('Synthetic settings failure') }
+  finally { spy.mockRestore() }
+  expect(globalThis.__threadsAutoMetricsCollection).toBeUndefined()
+  expect(await collectMetrics()).toMatchObject({ snapshot: true, errors: [] })
+  expect(prepare('SELECT COUNT(*) AS n FROM metrics_snapshots').get()).toEqual({ n: 1 })
+})
+
+it('orders snapshots chronologically across legacy, ISO and offset timestamps, breaking ties by ID', () => {
+  const insert = db.prepare('INSERT INTO metrics_snapshots(taken_at,views) VALUES (?,?)')
+  insert.run('2026-01-15T12:00:00Z', 1)
+  insert.run('2026-01-15 13:00:00', 2)
+  insert.run('2026-01-15T23:00:00+0900', 3)
+  insert.run('2026-01-15T14:00:00Z', 4)
+  insert.run('invalid', 5)
+  expect(listSnapshots().map((s) => s.views)).toEqual([1, 2, 3, 4])
+  expect(listSnapshots(2).map((s) => s.views)).toEqual([3, 4])
+  expect(latestSnapshot()?.views).toBe(4)
+  expect(snapshotBefore('2026-01-15T12:30:00Z')?.views).toBe(1)
+  expect(snapshotBefore('2026-01-15T22:30:00+0900')?.views).toBe(2)
+  expect(snapshotBefore('2026-01-15T14:00:00Z')?.views).toBe(4)
+  expect(snapshotBefore('2026-01-15T11:59:59Z')).toBeUndefined()
+  expect(snapshotBefore('invalid')).toBeUndefined()
+})
+
+it('rotates the bounded post collection across cycles even when the first 40 have no metrics', async () => {
+  for (let i = 0; i < 45; i++) published(String(1000 + i))
+  const ordinary = fetchLocal.getMockImplementation()!
+  fetchLocal.mockImplementation(async (...args) => {
+    const url = new URL(String(args[0]))
+    if (url.pathname.endsWith('/insights')) return new Response(JSON.stringify({ data: [] }))
+    return ordinary(...args)
+  })
+  expect(await collectMetrics()).toMatchObject({ postsUpdated: 0, postsSkipped: 40 })
+  expect(hooks.afterMedia.mock.calls.map(([id]) => id)).toEqual(Array.from({ length: 40 }, (_, i) => String(1044 - i)))
+  hooks.afterMedia.mockClear()
+  expect(await collectMetrics()).toMatchObject({ postsUpdated: 0, postsSkipped: 40 })
+  expect(hooks.afterMedia.mock.calls.slice(0, 5).map(([id]) => id)).toEqual(['1004', '1003', '1002', '1001', '1000'])
+  expect(new Set(hooks.afterMedia.mock.calls.map(([id]) => id)).size).toBe(40)
+  // Empty provider responses still do not become zero-valued snapshots.
+  expect(db.prepare('SELECT * FROM post_metrics').all()).toEqual([])
+})
+
+it('starts a fresh post rotation for changed credentials and malformed cursors', async () => {
+  published('1001')
+  const latest = published('1002')
+  await collectMetrics()
+  db.prepare("UPDATE work_state SET value=json_set(value,'$.id',?) WHERE key='metrics_post_cursor'").run(latest)
+  switchAccount()
+  hooks.afterMedia.mockClear()
+  await collectMetrics()
+  expect(hooks.afterMedia.mock.calls.map(([id]) => id)).toEqual(['1002', '1001'])
+  db.prepare("UPDATE work_state SET value='invalid' WHERE key='metrics_post_cursor'").run()
+  hooks.afterMedia.mockClear()
+  await collectMetrics()
+  expect(hooks.afterMedia.mock.calls.map(([id]) => id)).toEqual(['1002', '1001'])
 })

@@ -43,6 +43,7 @@ export type PostRow = {
   publish_started_at: string | null
   /** 후보 묶음 — 여러 개 만들어 하나를 고르는 중이다 */
   candidate_batch: number | null
+  candidate_ready?: number
   /** 같은 주제를 스타일만 바꿔 쓴 글 묶음 (첫 글의 id) */
   topic_group: number | null
   style_id: number | null
@@ -72,6 +73,19 @@ export type PostMediaRow = {
 }
 
 const QUEUE_SQL: Record<QueueKind, string> = { post: "type<>'reply'", reply: "type='reply'" }
+/** Same membership as inQueue; filter before reading, never truncate a topic's styles. */
+export const IN_QUEUE_SQL = "(status IN ('pending','draft') OR publish_requested_at IS NOT NULL OR status='publishing')"
+
+export function listQueuePosts(kind: QueueKind): PostRow[] {
+  return getDb().prepare(`SELECT * FROM posts WHERE ${QUEUE_SQL[kind]} AND ${IN_QUEUE_SQL}
+    ORDER BY COALESCE(scheduled_at, created_at) DESC, id DESC`).all() as PostRow[]
+}
+
+/** Sidebar counts selectable topics (styles are alternatives), plus standalone queue entries. */
+export function getQueueCount(kind: QueueKind): number {
+  return (getDb().prepare(`SELECT COUNT(DISTINCT COALESCE(topic_group,id)) AS n FROM posts
+    WHERE ${QUEUE_SQL[kind]} AND ${IN_QUEUE_SQL}`).get() as { n: number }).n
+}
 
 export function getPendingCount(kind?: QueueKind): number {
   try {
@@ -106,8 +120,8 @@ export function countByStatus(): Record<PostStatus, number> {
  * `order: 'activity'` — 기록 화면(메시지·내 답글)용. 게시된 글은 실제로 올라간 시각, 아직 안 올라간 글은 예약·작성 시각으로
  * 최신순. 기본은 예약·작성 시각 순이다 (승인 큐는 언제 올릴 글인지가 기준이다).
  */
-export function listPosts(opts: { status?: PostStatus[]; limit?: number; queue?: QueueKind; order?: 'schedule' | 'activity' } = {}): PostRow[] {
-  const { status, limit = 100, queue, order = 'schedule' } = opts
+export function listPosts(opts: { status?: PostStatus[]; limit?: number; offset?: number; queue?: QueueKind; order?: 'schedule' | 'activity' } = {}): PostRow[] {
+  const { status, limit = 100, offset = 0, queue, order = 'schedule' } = opts
   const where = [
     status?.length ? `status IN (${status.map(() => '?').join(',')})` : '',
     queue ? QUEUE_SQL[queue] : '',
@@ -117,8 +131,8 @@ export function listPosts(opts: { status?: PostStatus[]; limit?: number; queue?:
       order === 'activity'
         ? `COALESCE(${sqlTime('published_at')}, ${sqlTime('scheduled_at')}, ${sqlTime('created_at')}) DESC, id DESC`
         : 'COALESCE(scheduled_at, created_at) DESC'
-    } LIMIT ?`)
-    .all(...(status ?? []), limit) as PostRow[]
+    } LIMIT ? OFFSET ?`)
+    .all(...(status ?? []), limit, offset) as PostRow[]
 }
 
 export function getPost(id: number): PostRow | undefined {

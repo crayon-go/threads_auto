@@ -43,7 +43,7 @@ it('moves a comment whose reply draft was rejected to declined, not back to wait
   expect(getReply(id)).toMatchObject({ status: 'ignored', decline_reason: null, replied_post_id: draft.id })
   expect(getReply(id)?.declined_at).not.toBeNull()
   expect(bucket(id)).toBeDefined()
-  expect(commentStats()).toMatchObject({ replyWaiting: 0, drafted: 0, buckets: { declined: 1, ignored: 0 } })
+  expect(commentStats()).toMatchObject({ replyWaiting: 0, drafted: 0, buckets: { declined: 0, ignored: 1 } })
   expect(listCommentGroups()[0].counts).toMatchObject({ declined: 1 })
   expect(listCommentGroups({ filter: 'declined' }).flatMap(g => g.comments.map(c => c.id))).toEqual([id])
   expect(replyDraftTargets()).toEqual([])

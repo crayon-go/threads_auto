@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS posts (
   topic_group          INTEGER,           -- 같은 주제를 스타일만 바꿔 쓴 글 묶음 (첫 글의 id). 하나를 승인하면 나머지는 지운다
   style_id             INTEGER,           -- writing_styles.id — 이 글의 스타일
   candidate_batch      INTEGER,           -- 후보 묶음 (candidate_batches.id). 고른 글은 비우고 남은 후보는 삭제한다
+  candidate_ready      INTEGER NOT NULL DEFAULT 1,
   container_fingerprint TEXT,
   publication_uncertain INTEGER NOT NULL DEFAULT 0,
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
@@ -120,12 +121,61 @@ CREATE TABLE IF NOT EXISTS candidate_batches (
   made        INTEGER NOT NULL DEFAULT 0,
   failed      INTEGER NOT NULL DEFAULT 0,
   last_error  TEXT,
+  stage       TEXT NOT NULL DEFAULT 'queued',
+  stage_started_at TEXT,
+  cancel_requested_at TEXT,
+  started_count INTEGER NOT NULL DEFAULT 0,
+  cancelled_count INTEGER NOT NULL DEFAULT 0,
+  dismissed_at TEXT,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   finished_at TEXT                         -- 다 만들었거나(실패 포함) 멈췄다. 이때부터 고를 수 있다
 );
 
 -- 서버 뒤에서 도는 작업의 상태 (예: reply_gap_until — 다음 답글을 올려도 되는 시각)
 CREATE TABLE IF NOT EXISTS work_state (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS post_feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  content_revision INTEGER NOT NULL,
+  scope TEXT NOT NULL CHECK(scope IN ('topic','expression')),
+  kind TEXT NOT NULL,
+  note TEXT,
+  original_text TEXT NOT NULL,
+  original_point TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  UNIQUE(post_id,content_revision,scope)
+);
+CREATE INDEX IF NOT EXISTS idx_post_feedback_post ON post_feedback(post_id,id);
+
+CREATE TABLE IF NOT EXISTS ai_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER,
+  post_id INTEGER,
+  task TEXT NOT NULL,
+  model TEXT NOT NULL,
+  response_model TEXT,
+  status TEXT NOT NULL DEFAULT 'running',
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  duration_ms INTEGER,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_calls_batch ON ai_calls(batch_id,id);
+
+CREATE TABLE IF NOT EXISTS candidate_batch_posts (
+  batch_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  topic_id INTEGER NOT NULL,
+  PRIMARY KEY(batch_id,post_id)
+);
+CREATE INDEX IF NOT EXISTS idx_candidate_batch_posts_post ON candidate_batch_posts(post_id);
 
 -- '쓰지 말 것' 목록 — 승인 큐에서 사유를 적고 지운 글의 사유를 하나로 모은다. 같은 사유는 한 줄로 합치고 횟수만 올린다
 -- (사유마다 쌓으면 같은 말 1,000개를 저장하고 불러온다). 페르소나 화면에서 고치거나 지울 수 있다.

@@ -43,16 +43,24 @@ const VIEWS: Record<QueueKind, { path: string; title: string; description: strin
   },
 }
 
-export async function PostHistory({ kind, query }: { kind: QueueKind; query: { post?: string | string[]; status?: string | string[] } }) {
+export async function PostHistory({ kind, query }: { kind: QueueKind; query: { post?: string | string[]; status?: string | string[]; page?: string | string[] } }) {
   const view = VIEWS[kind]
   const postId = typeof query.post === 'string' && /^\d+$/.test(query.post) && Number.isSafeInteger(Number(query.post)) && Number(query.post) > 0 ? Number(query.post) : undefined
   const status = typeof query.status === 'string' && Object.hasOwn(STATUS_META, query.status) ? query.status as PostStatus : undefined
   const selected = postId ? getPost(postId) : undefined
   // 다른 메뉴의 글이면 그 메뉴로 보낸다 — 예전 링크(/posts?post=답글)도 맞는 곳으로 간다
   if (selected && queueKindOf(selected.type) !== kind) redirect(recordHref(selected))
-  const posts = query.status !== undefined && !status ? [] : query.post !== undefined
+  const page = typeof query.page === 'string' && /^\d{1,6}$/.test(query.page) ? Math.max(1, Number(query.page)) : 1
+  const rows = query.status !== undefined && !status ? [] : query.post !== undefined
     ? selected && (!status || selected.status === status) ? [selected] : []
-    : listPosts({ limit: 200, status: status ? [status] : undefined, queue: kind, order: 'activity' })
+    : listPosts({ limit: 51, offset: (page - 1) * 50, status: status ? [status] : undefined, queue: kind, order: 'activity' })
+  const posts = rows.slice(0, 50)
+  const pageHref = (n: number) => {
+    const params = new URLSearchParams()
+    if (status) params.set('status', status)
+    if (n > 1) params.set('page', String(n))
+    return `${view.path}${params.size ? `?${params}` : ''}`
+  }
   const media = postMediaViews(posts.map((p) => p.id))
   const canPublish = hasToken() || isMockMode()
   const claudeReady = isClaudeConfigured()
@@ -77,6 +85,13 @@ export async function PostHistory({ kind, query }: { kind: QueueKind; query: { p
             : <><Link href="/reply-queue" className="text-primary underline">답글 승인 큐</Link><Link href="/replies" className="text-primary underline">댓글 관리</Link></>}
         </nav>
         {query.post !== undefined ? <p className="text-xs text-muted-foreground">{postId ? `#${postId} 조회` : '올바른 ID가 아닙니다.'}</p> : null}
+        {query.post === undefined && (posts.length > 0 || page > 1) ? (
+          <nav aria-label="기록 페이지" className="flex items-center gap-3 text-sm">
+            <span className="text-muted-foreground">{page}쪽 · 한 쪽에 최대 50개</span>
+            {page > 1 ? <Link href={pageHref(page - 1)} className="text-primary underline">이전</Link> : null}
+            {rows.length > 50 ? <Link href={pageHref(page + 1)} className="text-primary underline">다음</Link> : null}
+          </nav>
+        ) : null}
 
         {posts.length === 0 ? (
           <Card>

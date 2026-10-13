@@ -103,6 +103,7 @@ export default async function SettingsPage({
               hint="R2_* — 이미지·비디오 공개 URL 발급"
             />
           </ul>
+          {ready.anthropic ? <p className="mt-2 text-xs text-muted-foreground">글·답글 작성, 소재 기획·편집, 사진 검사·분류, 스팸 판단, 태그 제안, 삭제 사유 통합에 위 Claude 모델을 공통으로 사용합니다.</p> : null}
           <dl className="mt-3 grid gap-1.5 border-t border-border pt-3 text-xs md:grid-cols-3">
             <InfoRow
               label="스케줄러"

@@ -10,7 +10,7 @@ import { INBOX_DIR, INBOX_PERSON_DIR, UPLOAD_DIR, ensureMediaDirs, relativeToPro
 import { detectKind, validateSize, type MediaKind } from '@/lib/media/spec'
 import { isUploadKey, validateBrowserUploads } from '../media/upload-rules'
 import { assetMutationBlocked, invalidateMediaPost, releasePostAssets } from '@/lib/services/media-bindings'
-import { captureAssetSnapshot } from '@/lib/services/media-integrity'
+import { captureAssetSnapshot, type MediaSnapshot } from '@/lib/services/media-integrity'
 import { USABLE_SCREEN_SQL, type ScreenState } from '@/lib/services/media-screener'
 import { variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
 import { SQL_NOW } from '@/lib/time'
@@ -116,6 +116,7 @@ export type ScanResult = {
   missing: number
   skipped: string[]
   rejected: { filename: string; reason: string }[]
+  errors?: string[]
 }
 
 /** 스캔 진행 — 새 파일 등록(new) 다음에 등록된 파일 확인(check). 파일마다 한 번 부른다 */
@@ -133,6 +134,8 @@ export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<Scan
       entries = await fs.readdir(dir)
     } catch (error) {
       logError('media', `${relativeToProject(dir)} 를 읽을 수 없습니다`, { error })
+      result.errors ??= []
+      result.errors.push(`${relativeToProject(dir)} 폴더를 읽지 못했습니다.`)
       continue
     }
     for (const name of entries) {
@@ -153,7 +156,11 @@ export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<Scan
     const stat = await fs.stat(abs).catch(() => null)
     if (!stat?.isFile()) continue
     const hash = await fileDigest(abs).catch(() => null)
-    if (!hash) continue
+    if (!hash) {
+      result.errors ??= []
+      result.errors.push(`${name}: 파일을 읽지 못했습니다. 다음 스캔에서 다시 확인합니다.`)
+      continue
+    }
     let reason: string | null
     try {
       reason = validateSize(kind, stat.size) ?? (kind === 'image' ? await imageRejectReason(abs) : null)
@@ -576,6 +583,20 @@ export async function reserveAssets(postId: number, count: number, kind: MediaKi
     }
     return claimed
   })()
+}
+
+/** Claim only the images shown during planning; never silently substitute other assets. */
+export function reserveSelectedAssets(postId: number, snapshots: MediaSnapshot[], generationGuard?: () => boolean): MediaAssetRow[] {
+  return getDb().transaction(() => {
+    if ((generationGuard && !generationGuard()) || new Set(snapshots.map(s => s.assetId)).size !== snapshots.length) return []
+    const rows = snapshots.map(snapshot => getDb().prepare(`SELECT * FROM media_assets WHERE id=? AND path=? AND kind=?
+      AND source_sha256=? AND active_variant_id IS ? AND status='inbox' AND used_by_post_id IS NULL
+      AND deleted_at IS NULL AND variation_token IS NULL AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL}`)
+      .get(snapshot.assetId, snapshot.sourcePath, snapshot.kind, snapshot.sourceHash, snapshot.variantId) as MediaAssetRow | undefined)
+    if (rows.some(row => !row)) return []
+    for (const row of rows) getDb().prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(postId, row!.id)
+    return rows.map(row => ({ ...row!, status: 'reserved' as const, used_by_post_id: postId }))
+  }).immediate()
 }
 
 export function releaseAssets(postId: number): void {

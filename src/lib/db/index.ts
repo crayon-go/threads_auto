@@ -11,6 +11,11 @@ import { addReviewSafety } from '@/lib/db/review-safety-migration'
 import { mergeDeletionRule } from '@/lib/deletion-rule-merge'
 import { addHostedObjects } from '@/lib/db/hosted-objects-migration'
 import { addReplySync } from '@/lib/db/reply-sync-migration'
+import { addCandidateWorkflow } from '@/lib/db/candidate-workflow-migration'
+import { addPostFeedback } from '@/lib/db/post-feedback-migration'
+import { addAiCalls } from '@/lib/db/ai-calls-migration'
+import { addHistoryManagement } from '@/lib/db/history-management-migration'
+import { addTopicReadiness } from '@/lib/db/topic-readiness-migration'
 
 const DB_PATH = path.join(process.cwd(), 'data', 'app.db')
 const SCHEMA_PATH = path.join(process.cwd(), 'src', 'lib', 'db', 'schema.sql')
@@ -338,6 +343,16 @@ const migrations: Migration[] = [
       id INTEGER PRIMARY KEY AUTOINCREMENT, point TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))`)
   },
+  // 35) 후보 생성 단계와 미시작 주제 취소를 저장한다.
+  addCandidateWorkflow,
+  // 36) 소재 선호와 표현 피드백을 별도로 보관한다. 원글을 삭제해도 의견은 남긴다.
+  addPostFeedback,
+  // 37) 응답 검증 실패를 포함한 AI 호출 사용량과 묶음 연결.
+  addAiCalls,
+  // 38) 정리 후에도 생성 이력 연결을 보존하고 피드백 편집 충돌을 구분한다.
+  addHistoryManagement,
+  // 39) 전체 묶음과 별도로 주제의 모든 스타일 저장 완료를 표시한다.
+  addTopicReadiness,
 ]
 
 function applySchema(db: Database.Database) {

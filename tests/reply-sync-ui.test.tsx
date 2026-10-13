@@ -85,7 +85,7 @@ describe('collection action feedback', () => {
 
   it('only reports no eligible posts when nothing was checked and nothing remains', async () => {
     mocks.fetch.mockResolvedValue({ ...fetched, postsChecked: 0, pagesFetched: 0, completedRoots: 0, remainingRoots: 0 })
-    expect(await checkNow()).toEqual({ ok: true, message: '최근 7일 안에 게시된 글이 없어 확인할 대상이 없습니다.' })
+    expect(await checkNow()).toEqual({ ok: true, message: '최근 14일 안에 게시된 글이 없어 확인할 대상이 없습니다.' })
   })
 
   it('reports completed counts and scopes zero new replies to this check', async () => {

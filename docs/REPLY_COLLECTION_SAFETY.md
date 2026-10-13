@@ -8,11 +8,11 @@ This follow-up addresses conversations beyond the former three-page cap. It does
 - The caller snapshots the access token, credential generation and account ID. Both the client and write transaction recheck that context. Intent-only token revisions do not invalidate it.
 - Migration **19** adds `reply_sync_state`. It stores the next opaque cursor, visited-cursor hashes, progress, status and revision, together with a credential fingerprint, not the bearer token or next URL.
 - Each successful page commits its comments, ownership/cancellation reconciliation and cursor advancement in one short IMMEDIATE transaction. A later-page error does not discard earlier committed pages. Stale/reset/competing workers cannot overwrite newer progress.
-- Completed scans restart from page one on a later check to discover new replies and refresh old edited/hidden comments. Pending scans resume where they stopped, including scans that cross the seven-day initial lookback boundary.
+- Completed scans restart from page one on a later check to discover new replies and refresh old edited/hidden comments. Pending scans resume where they stopped, including scans that cross the fourteen-day initial lookback boundary.
 
 ## Limits and Recovery
 
-- Initial targets are recent seven-day published root posts plus already pending/blocked scans. Up to 30 roots are considered, ordered by oldest check so newly excluded roots get a later turn.
+- Initial targets are recent fourteen-day published root posts plus already pending/blocked scans. Up to 30 roots are considered, ordered by oldest check so newly excluded roots get a later turn.
 - One invocation admits at most 30 page attempts and three pages per root, with a 120-second page-request admission budget. An already in-flight bounded request may finish afterward; subsequent classification has its own existing limits. These are not a 120-second deadline for the whole action.
 - Each page is at most 50 replies. Repeated cursors, malformed checkpoints/pages, terminal 400/404/410 errors and the 1,000-page scan safety cap block that root rather than falsely reporting completion. Very large conversations reaching that cap require further investigation; reset is not a way to read beyond the cap.
 - Transient failures keep the last cursor for a later check. Stable blocked roots are not automatically queried again. Changed credentials/media bindings start a fresh scoped scan; this is cursor protection, not a migration of historical comments between accounts or roots.

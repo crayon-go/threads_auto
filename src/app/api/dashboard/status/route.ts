@@ -12,6 +12,10 @@ export async function GET(req: Request) {
   const headers = { 'Cache-Control': 'private, no-store' }
   if (reason) return NextResponse.json({ error: reason }, { status: 403, headers })
   switch (url.searchParams.get('scope')) {
+    case 'menu': {
+      const { menuWorkStatus } = await import('@/lib/services/menu-work-status')
+      return NextResponse.json(menuWorkStatus(), { headers })
+    }
     case 'background': return NextResponse.json(dashboardStatus(), { headers })
     case 'variation': {
       const { variationProgress } = await import('@/lib/services/variation-queue')

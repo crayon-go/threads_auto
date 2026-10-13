@@ -23,6 +23,19 @@ function seed() {
 const html = async (Page: typeof MyRepliesPage, query: Record<string, string> = {}) =>
   renderToStaticMarkup(<ActionNoticeProvider>{await Page({ searchParams: Promise.resolve(query) })}</ActionNoticeProvider>)
 
+it('loads history in bounded pages while preserving access to older replies', async () => {
+  const insert = db.prepare("INSERT INTO posts(type,status,text,created_at) VALUES ('reply','published',?,'2026-01-15T12:00:00Z')")
+  for (let i = 1; i <= 61; i++) insert.run(`history-reply-${i}-end`)
+  const first = await html(MyRepliesPage)
+  expect(first).toContain('history-reply-61-end')
+  expect(first).not.toContain('history-reply-1-end')
+  expect(first).toContain('href="/my-replies?page=2"')
+  const second = await html(MyRepliesPage, { page: '2' })
+  expect(second).toContain('history-reply-1-end')
+  expect(second).not.toContain('history-reply-61-end')
+  expect(second).not.toContain('>다음</a>')
+})
+
 it('shows only my posts and self-threads under 메시지', async () => {
   seed()
   const page = await html(PostsPage)

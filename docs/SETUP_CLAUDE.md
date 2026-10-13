@@ -1,6 +1,6 @@
 # Claude 텍스트 생성 셋업
 
-글·답글 생성과 스팸 판별에 Claude 를 쓴다. 경로는 두 가지이고 **하나만 채우면 된다.**
+글·답글·소재 기획·사진 검사/분류·스팸 판단에 공통 Opus 모델을 쓴다. 경로는 두 가지이고 **하나만 채우면 된다.**
 
 | | 경로 | 필요한 값 |
 |---|---|---|
@@ -18,16 +18,14 @@
 AWS_BEARER_TOKEN_BEDROCK=<Bedrock API 키>
 BEDROCK_REGION=ap-northeast-2
 CLAUDE_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<OPUS_5_5_PROFILE_ID>
-CLAUDE_FAST_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<HAIKU_PROFILE_ID>
 ```
 
 프로파일 ARN은 `messages.create`의 `model`에 변환 없이 전달한다. 별도 Converse API로 바꿀 필요는 없다. `global.anthropic...` 같은 AWS 관리형 교차 리전 프로파일 ID와 계정별 application inference profile ARN은 서로 다르다.
 `BEDROCK_REGION`은 호출에 사용할 리전과 맞춘다. 경로를 B로 바꾸면 `CLAUDE_MODEL`도 Anthropic 모델 ID로 바꿔야 한다.
 
-Claude Code의 `~/.zshrc`에 있는 `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`은 이 앱의 설정 이름이 아니다. 앱은 셸 파일을 source하지 않으며 기본/빠른 판단의 두 역할만 사용한다. 기본은 Opus ARN을 `CLAUDE_MODEL`, 빠른 판단은 Haiku ARN을 `CLAUDE_FAST_MODEL`에 넣는다. Sonnet/Fable을 쓰려면 해당 역할의 값을 명시적으로 바꾼다.
+Claude Code의 `~/.zshrc`에 있는 모델 변수들은 이 앱의 설정 이름이 아니다. 앱은 셸 파일을 source하지 않는다. Opus 프로파일을 `CLAUDE_MODEL`에 넣으면 모든 Claude 기능이 그 모델을 사용한다.
 
-`CLAUDE_FAST_MODEL` 은 스팸 판별·점수 매기기처럼 값싼 판단에 쓴다 (Haiku). 비워 두면
-`CLAUDE_MODEL` 을 그대로 쓴다.
+이전 `CLAUDE_FAST_MODEL` 설정은 더 이상 사용하지 않는다. [Opus 통일과 실제 검증](OPUS_UNIFICATION.md)을 참고한다.
 
 앱은 `process.env`를 읽고 Next.js가 `.env.local` 등 환경 파일을 로드한다. 이미 설정된 프로세스 환경값이 파일보다 우선할 수 있다. launchd는 셸 프로필을 로드하지 않으므로 터미널과 같은 값이라고 가정하지 않는다.
 토큰 변경은 별도 승인 후 실제 사용하는 설정 원본에 반영하고 재시작한다. [로컬 운영 절차](LOCAL_OPERATIONS.md)를 참고한다.
@@ -47,10 +45,8 @@ Claude Code의 `~/.zshrc`에 있는 `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_D
 | 스트리밍 | ✅ |
 | 토큰 카운팅 · Batch API · 프롬프트 캐싱 | ❌ (SDK 타입에서도 제외돼 있다) |
 
-**그래서 구조화 출력을 강제 tool_use 로 구현했다.** 스키마를 툴 입력으로 넘기고
-`tool_choice` 로 그 툴을 강제한 뒤, 돌아온 값을 **zod 로 우리가 검증한다**
-(`generateStructured()`). `strict` 를 못 쓰니 모델이 스키마를 어길 수 있는데, 그 경우는
-zod 에서 잡아 `ClaudeError` 로 던진다 — 셀프테스트에 이 케이스가 들어 있다.
+당시에는 강제 tool_use를 사용했다. 현재 Opus는 `tool_choice: auto`와 호출 지시로 구조화 응답을 받고,
+돌아온 값을 zod로 검증한다. 툴 호출이 없거나 스키마가 다르면 `ClaudeError`로 구분한다.
 
 ## 패키지 버전 주의
 
@@ -68,10 +64,9 @@ npm ls @anthropic-ai/sdk    # 'deduped' 로 나와야 정상
 AWS_BEARER_TOKEN_BEDROCK=        # 비운다 (있으면 이쪽이 우선한다)
 ANTHROPIC_API_KEY=sk-ant-...
 CLAUDE_MODEL=claude-opus-5-5     # global. 접두사 없음
-CLAUDE_FAST_MODEL=claude-haiku-5-5
 ```
 
-코드는 두 경로 모두에서 tool_use 로 구조화 응답을 받는다. 강제 `tool_choice` 와 thinking 끄기는 전용 fast 모델(Haiku)에만 보낸다 — Opus 5.5 는 둘 다 400 으로 거부한다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
+두 경로 모두 adaptive thinking과 `tool_choice: auto`를 사용한다. Opus 5.5가 거부하는 강제 tool 선택과 thinking disabled는 보내지 않는다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
 
 ## 확인
 

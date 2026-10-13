@@ -6,6 +6,7 @@
  * 10분마다 도는 스캔 잡도 같은 실행을 쓴다 — 두 스캔이 같은 파일을 동시에 등록하지 않게.
  */
 import { inBackground } from '@/lib/services/background-work'
+import { trackMenuWork } from './menu-work'
 import type { ScanResult, ScanStep } from '@/lib/services/media-manager'
 
 export type ScanProgress = {
@@ -21,17 +22,18 @@ const state: ScanProgress = { running: false, step: null, startedAt: null, last:
 
 export function scanMessage(r: ScanResult): { ok: boolean; message: string } {
   const rejected = r.rejected.length ? ` 게시 불가 ${r.rejected.length}개 — ${r.rejected[0].reason}` : ''
-  if (r.added === 0 && r.missing === 0) {
+  const errors = r.errors?.length ? ` 확인 실패 ${r.errors.length}건 — ${r.errors[0]}` : ''
+  if (r.added === 0 && r.missing === 0 && r.rejected.length === 0 && !errors) {
     const skipped = r.skipped.length ? ` (지원하지 않는 파일 ${r.skipped.length}개는 건너뜀)` : ''
     return { ok: true, message: `새로 추가된 파일이 없습니다.${skipped}` }
   }
   const parts = [r.added ? `신규 ${r.added}개` : '', r.missing ? `사라짐 ${r.missing}개` : '']
-  return { ok: r.rejected.length === 0, message: `스캔 완료 — ${parts.filter(Boolean).join(', ')}.${rejected}` }
+  return { ok: r.rejected.length === 0 && !errors, message: `스캔 완료${parts.some(Boolean) ? ` — ${parts.filter(Boolean).join(', ')}.` : '.'}${rejected}${errors}` }
 }
 
 /** 스캔을 돌린다. 이미 돌고 있으면 그 실행을 돌려준다. */
 export function runScan(): Promise<ScanResult> {
-  current ??= (async () => {
+  current ??= trackMenuWork('scan', async () => {
     state.running = true
     state.step = null
     state.startedAt = new Date().toISOString()
@@ -47,7 +49,7 @@ export function runScan(): Promise<ScanResult> {
       state.running = false
       current = null
     }
-  })()
+  })
   return current
 }
 

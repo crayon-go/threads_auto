@@ -217,7 +217,6 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
         images: [image],
         // 기본 모델은 thinking 을 끌 수 없어 생각 토큰이 한도를 같이 쓴다. 1024 에서 사유가 잘렸다.
         maxTokens: 2048,
-        think: false,
         toolName: 'screen_photo',
         toolDescription: '사진을 게시해도 되는지 판정한다.',
       }),
@@ -484,9 +483,7 @@ async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
         Classify,
         {
           images: [image],
-          maxTokens: 256,
-          think: false,
-          tier: 'fast',
+          maxTokens: 2048,
           toolName: 'classify_photo',
           toolDescription: '사진의 주제 카테고리를 고른다.',
         },

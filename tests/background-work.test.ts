@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDraft } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
-import { REPLY_GAP_MS, backgroundStatus, cancelPublish, cancelQueuedDrafts, drainPublishes, publishEtas, replyGapUntil, requestDrafts, requestPublish, requestRegenerate, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
+import { REPLY_GAP_MS, backgroundStatus, cancelPublish, cancelQueuedDrafts, drainPublishes, drainReplyDrafts, inBackground, publishEtas, replyGapUntil, requestDrafts, requestPublish, requestRegenerate, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
+import { logWarn } from '@/lib/activity-log'
 import { getReply } from '../src/lib/services/reply-monitor'
 import { beginGeneration, endGeneration } from '../src/lib/services/post-safety'
 import { db } from './setup'
@@ -109,7 +110,7 @@ it('cancels requests that have not started and leaves running ones alone', async
   expect(backgroundStatus().batch).toMatchObject({ total: 2, done: 2 })
 })
 
-it('picks up requests left behind by a stopped server', async () => {
+it('resumes unconfirmed local publication requests but does not reissue an interrupted paid draft', async () => {
   const id = comment('1')
   db.prepare(`UPDATE incoming_replies SET draft_requested_at='2026-01-01T00:00:00Z', draft_started_at='2026-01-01T00:00:00Z' WHERE id=?`).run(id)
   const a = approved('a')
@@ -120,9 +121,74 @@ it('picks up requests left behind by a stopped server', async () => {
   resumeBackgroundWork()
   await tick()
   await settleBackgroundWork()
-  expect(mocks.draft).toHaveBeenCalledExactlyOnceWith(id)
+  expect(mocks.draft).not.toHaveBeenCalled()
   expect(mocks.publish).toHaveBeenCalledExactlyOnceWith(a.id, a.content_revision, { manual: true })
-  expect(getReply(id)?.draft_outcome).toBe('made')
+  expect(getReply(id)).toMatchObject({ draft_outcome: 'failed', draft_requested_at: null, draft_error: expect.stringContaining('자동 재시도하지 않았습니다') })
+})
+
+it('contains detached task failures and records the interruption', async () => {
+  inBackground(async () => { throw new Error('Synthetic detached failure') })
+  await tick()
+  expect(logWarn).toHaveBeenCalledWith('background', expect.any(String), { error: 'Synthetic detached failure' })
+})
+
+it('recovers a saved reply result without calling its generator again', async () => {
+  const id = comment('saved')
+  const p = approved('saved answer')
+  db.prepare("UPDATE incoming_replies SET status='drafted',replied_post_id=?,draft_requested_at='2020-01-01T00:00:00Z',draft_started_at='2020-01-01T00:00:00Z' WHERE id=?").run(p.id,id)
+  resumeBackgroundWork()
+  await settleBackgroundWork()
+  expect(mocks.draft).not.toHaveBeenCalled()
+  expect(getReply(id)).toMatchObject({ draft_outcome: 'made', draft_error: null, draft_requested_at: null })
+  expect(getPost(p.id)?.text).toBe('saved answer')
+})
+
+it('holds an interrupted publication for confirmation instead of dispatching it again', async () => {
+  const p = approved('interrupted')
+  db.prepare("UPDATE posts SET status='publishing',publish_requested_at='2020-01-01T00:00:00Z',publish_started_at='2020-01-01T00:00:00Z',publish_request_revision=content_revision WHERE id=?").run(p.id)
+  resumeBackgroundWork()
+  await settleBackgroundWork()
+  expect(mocks.publish).not.toHaveBeenCalled()
+  expect(getPost(p.id)).toMatchObject({ status: 'failed', publication_uncertain: 1, publish_requested_at: null })
+})
+
+it('shares the running worker lock across module reloads', async () => {
+  const ids = ['reload-a','reload-b','reload-c'].map(comment)
+  requestDrafts(ids.slice(0,2))
+  await tick()
+  vi.resetModules()
+  const reloaded = await import('../src/lib/services/background-work')
+  reloaded.requestDrafts([ids[2]])
+  await tick()
+  expect(mocks.draft).toHaveBeenCalledTimes(2)
+  while (held.length) { held.shift()!.done(undefined); await tick(); await tick() }
+  await reloaded.settleBackgroundWork()
+  expect(mocks.draft).toHaveBeenCalledTimes(3)
+})
+
+it('retains the worker lock until all running drafts settle after a storage failure', async () => {
+  const ids = ['1', '2', '3'].map(comment)
+  db.exec(`CREATE TEMP TRIGGER fail_first_draft BEFORE UPDATE OF draft_finished_at ON incoming_replies
+    WHEN OLD.id=${ids[0]} AND NEW.draft_finished_at IS NOT NULL
+    BEGIN SELECT RAISE(ABORT,'Synthetic draft storage failure'); END`)
+  requestDrafts(ids.slice(0, 2))
+  const done = drainReplyDrafts().catch((error: Error) => error.message)
+  await tick()
+  held.shift()!.done(undefined)
+  await tick()
+  // The remaining worker is still running; resuming must not reclaim its old marker.
+  db.prepare("UPDATE incoming_replies SET draft_started_at='2020-01-01T00:00:00Z' WHERE id=?").run(ids[1])
+  requestDrafts([ids[2]])
+  resumeBackgroundWork()
+  await tick()
+  expect(getReply(ids[1])?.draft_started_at).not.toBeNull()
+  expect(mocks.draft).toHaveBeenCalledTimes(2)
+  held.shift()!.done(undefined)
+  await tick()
+  expect(mocks.draft).toHaveBeenCalledTimes(3)
+  held.shift()!.done(undefined)
+  expect(await done).toBe('Synthetic draft storage failure')
+  await settleBackgroundWork()
 })
 
 describe('pacing replies like a person', () => {
@@ -161,6 +227,29 @@ describe('pacing replies like a person', () => {
     requestPublish(b.id, b.content_revision)
     await settleBackgroundWork()
     expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id, b.id])
+  })
+
+  it('immediately wakes a feed post when the reply waiting ahead of it is cancelled', async () => {
+    const reply = approved('waiting')
+    const feed = approved('feed')
+    db.prepare("UPDATE posts SET type='post' WHERE id=?").run(feed.id)
+    db.prepare("INSERT INTO work_state(key,value) VALUES ('reply_gap_until',?)").run(new Date(Date.now() + 300_000).toISOString())
+    requestPublish(reply.id, reply.content_revision)
+    requestPublish(feed.id, feed.content_revision)
+    await tick()
+    expect(mocks.publish).not.toHaveBeenCalled()
+    expect(cancelPublish(reply.id)).toMatchObject({ ok: true })
+    await settleBackgroundWork()
+    expect(mocks.publish).toHaveBeenCalledExactlyOnceWith(feed.id, feed.content_revision, { manual: true })
+  })
+
+  it('does not invent a reply gap after an in-progress feed post in its estimates', () => {
+    const feed = approved('feed')
+    const reply = approved('reply')
+    db.prepare("UPDATE posts SET type='post',publish_started_at='2026-01-01T00:00:00Z' WHERE id=?").run(feed.id)
+    db.prepare("UPDATE posts SET publish_requested_at='2026-01-01T00:00:00Z'").run()
+    const now = Date.now()
+    expect(Date.parse(publishEtas(now).get(reply.id)!.at!) - now).toBe(40_000)
   })
 
   it('lets a person cancel the waiting, the middle or the last reply, but not one being sent', async () => {

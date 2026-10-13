@@ -416,7 +416,7 @@ export const JOBS: JobDef[] = [
     // 10분마다 깨어나되 실제 실행 여부는 reply_check_interval_min 설정을 보고 잡이 정한다
     cron: '*/10 * * * *',
     every: '설정 주기마다 (기본 60분)',
-    description: '댓글을 확인하고 필요한 답글 초안을 만든다. 불필요한 응답은 생략한다',
+    description: '댓글을 수집한다. 답글 초안은 댓글 관리 화면에서 직접 요청한다',
     run: checkReplies,
   },
   {

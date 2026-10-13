@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   // better-sqlite3 / sharp는 네이티브 바이너리라 번들링하면 안 된다.
   // (better-sqlite3는 Next 기본 external 목록에도 있지만 의도를 명시해 둔다)
   serverExternalPackages: ['better-sqlite3', 'sharp'],
+  // Keep visited dashboard routes warm during local use rather than disposing after one minute.
+  onDemandEntries: { maxInactiveAge: 30 * 60 * 1000, pagesBufferLength: 12 },
 
   experimental: {
     serverActions: { bodySizeLimit: SERVER_ACTION_BODY_SIZE },

@@ -103,7 +103,7 @@ it('lists every published post, saying whether its comments were checked, and fe
 
   mocks.conversation.mockResolvedValue([reply('c1', '반가워요')])
   await fetchNewReplies()
-  // '지금 확인' 은 7일이 지난 글을 보지 않는다
+  // '지금 확인' 은 기본 14일 수집 기간이 지난 글을 보지 않는다
   expect(mocks.conversation).toHaveBeenCalledTimes(1)
   expect(groups()).toEqual(expect.arrayContaining([[recent, 1, 'complete', true], [old, 0, 'never', false]]))
 
@@ -111,4 +111,15 @@ it('lists every published post, saying whether its comments were checked, and fe
   expect(await fetchRepliesFor(old)).toMatchObject({ postsChecked: 1, added: 2, completedRoots: 1 })
   expect(groups()).toEqual(expect.arrayContaining([[old, 2, 'complete', false]]))
   expect(await fetchRepliesFor(999_999)).toMatchObject({ postsChecked: 0 })
+})
+
+it('includes a ten-day-old root in the expanded window but excludes a fifteen-day-old completed root', async () => {
+  const within = root()
+  const outside = root()
+  db.prepare("UPDATE posts SET published_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 days') WHERE id=?").run(within)
+  db.prepare("UPDATE posts SET published_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-15 days') WHERE id=?").run(outside)
+  mocks.conversation.mockResolvedValue([])
+  expect(await fetchNewReplies()).toMatchObject({ postsChecked: 1 })
+  expect(listCommentGroups().find((g) => g.rootPostId === within)).toMatchObject({ inWindow: true, syncStatus: 'complete' })
+  expect(listCommentGroups().find((g) => g.rootPostId === outside)).toMatchObject({ inWindow: false, syncStatus: 'never' })
 })

@@ -1,14 +1,21 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createDraft } from '@/lib/services/composer'
 import { getPost, getPostMedia } from '@/lib/services/queue'
-import { candidateBatches, chooseVariant, deleteVariant, discardBatch, discardTopic, requestCandidates, topicAngles } from '../src/lib/services/post-candidates'
+import { candidateBatches, chooseVariant, deleteVariant, discardBatch, discardTopic, prepareTopicRewrite, requestCandidates, topicAngles } from '../src/lib/services/post-candidates'
+import { savePostFeedback } from '../src/lib/services/post-feedback'
 import { stylePreferences, styleCatalog, upsertStyle } from '../src/lib/services/writing-styles'
 import { listDeletionRules } from '../src/lib/services/deletion-rules'
+import { cancelCandidateBatch } from '../src/lib/services/candidate-progress'
+import { generationHistoryDetail } from '../src/lib/services/generation-history'
 import { db } from './setup'
 
-const mocks = vi.hoisted(() => ({ generate: vi.fn(), usable: vi.fn(() => [] as unknown[]) }))
+const mocks = vi.hoisted(() => ({ generate: vi.fn(), plan: vi.fn(), usable: vi.fn(() => [] as unknown[]) }))
+vi.mock('../src/lib/services/topic-planner', () => ({ planTopicBriefs: mocks.plan }))
+vi.mock('../src/lib/services/candidate-media', () => ({ prepareCandidateMedia: async (count: number, media: unknown) => ({
+  materials: Array.from({ length: count }, () => ({ media, snapshots: undefined })), contexts: [], images: [],
+}) }))
 vi.mock('@/lib/services/content-generator', () => ({
-  ANGLES: { question: {}, daily: {}, struggle: {}, tip: {}, progress: {} },
+  ANGLES: { free: {}, question: {}, daily: {}, struggle: {}, tip: { prompt: '방법을 공유한다' }, progress: {} },
   generateNewPost: mocks.generate,
   resolveMediaPlan: (p: unknown) => p,
 }))
@@ -43,14 +50,17 @@ beforeEach(() => {
   topic = 0
   mocks.usable.mockReset().mockReturnValue([])
   mocks.generate.mockReset().mockImplementation(async (opts: { angle?: string; media?: unknown }) => fakeTopic(opts))
+  mocks.plan.mockReset().mockImplementation(async ({ count }: { count: number }) => Array.from({ length: count }, (_, i) => ({
+    subject: `새 소재 ${i}`, premise: `새로운 생각 ${i}`, approach: `자유롭게 ${i}`,
+  })))
 })
 
 const waitFinished = () => vi.waitFor(() => expect(candidateBatches().every((b) => b.finished)).toBe(true))
 const group = (lead: number) => (db.prepare('SELECT id FROM posts WHERE topic_group=? ORDER BY id').all(lead) as { id: number }[]).map((r) => r.id)
 const leads = (batch: number) => (db.prepare('SELECT id FROM posts WHERE candidate_batch=? AND topic_group=id ORDER BY id').all(batch) as { id: number }[]).map((r) => r.id)
 
-it('gives each topic a different angle unless the person fixed one', () => {
-  expect(new Set(topicAngles(5)).size).toBe(5)
+it('leaves automatic topic expression open while respecting an explicit angle', () => {
+  expect(topicAngles(5)).toEqual(Array(5).fill('free'))
   expect(topicAngles(3, 'tip')).toEqual(['tip', 'tip', 'tip'])
   expect(topicAngles(7)).toHaveLength(7)
 })
@@ -61,7 +71,9 @@ it('makes the topics in the background, five styles each, and asks for five styl
   await waitFinished()
   expect(mocks.generate).toHaveBeenCalledTimes(3)
   expect(mocks.generate.mock.calls.every((c) => c[0].styleVariants === 5 && c[0].forceStatus === 'pending')).toBe(true)
-  expect(new Set(mocks.generate.mock.calls.map((c) => c[0].angle)).size).toBe(3)
+  expect(mocks.plan).toHaveBeenCalledOnce()
+  expect(mocks.generate.mock.calls.every((c) => c[0].angle === 'free')).toBe(true)
+  expect(new Set(mocks.generate.mock.calls.map((c) => c[0].topicBrief.subject)).size).toBe(3)
   expect(leads(r.batchId)).toHaveLength(3)
   expect((db.prepare('SELECT COUNT(*) AS n FROM posts WHERE candidate_batch=?').get(r.batchId) as { n: number }).n).toBe(15)
 })
@@ -82,6 +94,10 @@ it('approving another style moves the photo to it, removes the rest of the topic
   expect(db.prepare('SELECT used_by_post_id AS o, status FROM media_assets WHERE filename=?').get('t1.jpg')).toEqual({ o: pick, status: 'reserved' })
   expect(members.filter((id) => id !== pick).map((id) => getPost(id))).toEqual([undefined, undefined, undefined, undefined])
   expect(getPost(pick)).toMatchObject({ topic_group: null, candidate_batch: null, content_revision: chosen.revision })
+  const history = generationHistoryDetail(r.batchId)!
+  expect(history.links).toHaveLength(10)
+  expect(history.links.find(row => row.id === pick)).toMatchObject({ status: 'pending' })
+  expect(history.links.filter(row => members.includes(row.id) && row.id !== pick).every(row => row.status === null)).toBe(true)
   // 다른 주제는 그대로다
   expect(group(other)).toHaveLength(5)
   const prefs = Object.fromEntries(stylePreferences().map((p) => [p.name, [p.chosen, p.notChosen]]))
@@ -126,6 +142,59 @@ it('checks photo stock per topic, not per style, and counts failed topics', asyn
   expect(candidateBatches()).toEqual([expect.objectContaining({ made: 1, failed: 1, lastError: 'Synthetic overload' })])
 })
 
+it('keeps an entirely failed batch visible until its error is acknowledged', async () => {
+  mocks.generate.mockResolvedValue({ ok: false, error: 'Synthetic overload' })
+  const r = requestCandidates({ topics: 2, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  expect(candidateBatches()).toEqual([expect.objectContaining({ id: r.batchId, made: 0, failed: 2, lastError: 'Synthetic overload', finished: true })])
+  const { dismissBatchErrorAction } = await import('../src/app/queue/actions')
+  expect(await dismissBatchErrorAction(r.batchId, 'Synthetic overload')).toMatchObject({ ok: true })
+  expect(candidateBatches()).toEqual([])
+})
+
+it('finalizes a batch even when preparation fails before workers start', async () => {
+  mocks.plan.mockRejectedValueOnce(new Error('Synthetic planning failure'))
+  const r = requestCandidates({ topics: 3, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  expect(candidateBatches()).toEqual([expect.objectContaining({ requested: 3, made: 0, failed: 3, lastError: 'Synthetic planning failure', finished: true })])
+  expect(mocks.generate).not.toHaveBeenCalled()
+})
+
+it('does not expire or discard a live batch when its creation time is old', async () => {
+  let release!: () => void
+  mocks.generate.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(fakeTopic({})) }))
+  const r = requestCandidates({ topics: 1, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  db.prepare("UPDATE candidate_batches SET created_at='2020-01-01T00:00:00Z' WHERE id=?").run(r.batchId)
+  expect(candidateBatches()).toEqual([expect.objectContaining({ finished: false, failed: 0, lastError: null })])
+  expect(discardBatch(r.batchId, null)).toMatchObject({ ok: false, message: expect.stringContaining('만드는 중') })
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+  release()
+  await waitFinished()
+  expect(candidateBatches()).toEqual([expect.objectContaining({ finished: true, made: 1, failed: 0 })])
+})
+
+it('counts interrupted topics and retains their recovery message even with no generated posts', () => {
+  db.prepare("INSERT INTO candidate_batches(requested,made,created_at) VALUES (3,1,'2020-01-01T00:00:00Z')").run()
+  const [batch] = candidateBatches()
+  expect(batch).toMatchObject({ requested: 3, made: 1, failed: 2, finished: true, lastError: expect.stringContaining('일부만') })
+  expect(discardBatch(batch.id, null)).toMatchObject({ ok: true })
+  expect(candidateBatches()).toEqual([])
+})
+
+it('reports partial batch deletion so the UI keeps the remaining posts visible', async () => {
+  const r = requestCandidates({ topics: 1, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  const [lead] = leads(r.batchId)
+  db.prepare("UPDATE posts SET status='approved', publish_requested_at='2026-01-01T00:00:00Z' WHERE id=?").run(lead)
+  expect(discardBatch(r.batchId, null)).toMatchObject({ ok: false, message: expect.stringContaining('1개는 처리 중') })
+  expect(getPost(lead)).toBeDefined()
+  expect(candidateBatches()).toHaveLength(1)
+})
+
 it('mixes the style catalog each time and keeps liked styles in it', () => {
   for (let i = 0; i < 20; i++) upsertStyle(`Style ${i}`, 'd')
   const liked = upsertStyle('Liked style', 'd')
@@ -156,16 +225,158 @@ it('deletes one whole topic at once, releasing its photo and leaving other topic
 
 const discarded = () => (db.prepare('SELECT point FROM discarded_topics ORDER BY id').all() as { point: string }[]).map((r) => r.point)
 
-it('gives every topic in a batch its own interest so topics made side by side do not pick the same one', async () => {
-  db.prepare('DELETE FROM personas').run()
-  db.prepare("INSERT INTO personas(name, interests) VALUES ('Synthetic', '- 아침 루틴:\nx\n- 러닝:\nx\n- 카페:\nx')").run()
-  const r = requestCandidates({ topics: 4, media: 'none' })
+it('prepares a sibling style rewrite with the same photo and keeps the other styles', async () => {
+  mocks.usable.mockReturnValue([{}])
+  const r = requestCandidates({ topics: 1, media: 1 })
   if (!r.ok) throw new Error(r.error)
   await waitFinished()
-  const topics = mocks.generate.mock.calls.map((c) => c[0].topic)
-  expect(topics.filter(Boolean).sort()).toEqual(['러닝', '아침 루틴', '카페'])
-  // 관심사보다 주제가 많으면 남는 것은 자유 소재다
-  expect(topics.filter((t) => t === null)).toHaveLength(1)
+  const [lead] = leads(r.batchId)
+  const [, sibling] = group(lead)
+  const revision = getPost(sibling)!.content_revision
+  expect(prepareTopicRewrite(sibling, revision)).toMatchObject({ ok: true, revision: revision + 1 })
+  expect(group(lead)).toHaveLength(5)
+  expect(getPostMedia(sibling)).toHaveLength(1)
+  expect(getPostMedia(lead)).toHaveLength(0)
+  expect(prepareTopicRewrite(sibling, revision)).toMatchObject({ ok: false })
+})
+
+it('allows reviewing a completed topic while another topic in its batch is still running', async () => {
+  let finish!: () => void
+  mocks.generate.mockImplementationOnce(async opts => fakeTopic(opts))
+    .mockImplementationOnce(opts => new Promise(resolve => { finish = () => resolve(fakeTopic(opts)) }))
+  const r = requestCandidates({ topics: 2, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await vi.waitFor(() => expect(leads(r.batchId)).toHaveLength(1))
+  const [lead] = leads(r.batchId)
+  expect(candidateBatches()[0].finished).toBe(false)
+  expect(prepareTopicRewrite(lead, getPost(lead)!.content_revision)).toMatchObject({ ok: true })
+  expect(chooseVariant(lead)).toMatchObject({ ok: true })
+  expect(getPost(lead)?.candidate_batch).toBeNull()
+  finish()
+  await waitFinished()
+  expect(candidateBatches()[0]).toMatchObject({ made: 2, failed: 0 })
+})
+
+it('allows an approved standalone post to enter the existing reapproval-on-rewrite flow', () => {
+  const created = createDraft({ text: '기존 소재' }, { forceStatus: 'approved' })
+  if (!created.ok) throw new Error(created.error)
+  expect(prepareTopicRewrite(created.id, getPost(created.id)!.content_revision)).toMatchObject({ ok: true })
+})
+
+it.each(['styles', 'topic', 'batch'])('does not infer dislike of a topic after expression feedback when deleting %s', async (mode) => {
+  const r = requestCandidates({ topics: 1, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  db.prepare("UPDATE posts SET generated_by='ai'").run()
+  const [lead] = leads(r.batchId)
+  const members = group(lead)
+  savePostFeedback(lead, getPost(lead)!.content_revision, 'expression_forced')
+  if (mode === 'topic') discardTopic(lead, null)
+  else if (mode === 'batch') discardBatch(r.batchId, null)
+  else for (const id of members) deleteVariant(id, null)
+  expect(discarded()).toEqual([])
+})
+
+const requestKey = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+it('replays the same candidate request after response loss without generating another batch', async () => {
+  const req = { topics: 2, media: 'none' as const, requestKey }
+  const first = requestCandidates(req)
+  if (!first.ok) throw new Error(first.error)
+  expect(requestCandidates(req)).toEqual({ ok: true, batchId: first.batchId, reused: true })
+  await waitFinished()
+  expect(requestCandidates(req)).toEqual({ ok: true, batchId: first.batchId, reused: true })
+  expect(mocks.generate).toHaveBeenCalledTimes(2)
+  expect(mocks.plan).toHaveBeenCalledOnce()
+  expect(db.prepare('SELECT COUNT(*) AS n FROM candidate_batches').get()).toEqual({ n: 1 })
+  expect(requestCandidates({ ...req, topics: 3 })).toMatchObject({ ok: false, error: expect.stringContaining('내용이 변경') })
+})
+
+it('replays before checking depleted media stock and retains the receipt after batch contents are discarded', async () => {
+  mocks.usable.mockReturnValue([{}])
+  const req = { topics: 1, media: 1 as const, requestKey }
+  const first = requestCandidates(req)
+  if (!first.ok) throw new Error(first.error)
+  await waitFinished()
+  mocks.usable.mockReturnValue([])
+  expect(requestCandidates(req)).toMatchObject({ ok: true, batchId: first.batchId, reused: true })
+  discardBatch(first.batchId, null)
+  expect(requestCandidates(req)).toMatchObject({ ok: true, batchId: first.batchId, reused: true })
+  expect(mocks.generate).toHaveBeenCalledOnce()
+})
+
+it('rolls back candidate acceptance if its request receipt cannot be saved', () => {
+  db.exec("CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON work_state BEGIN SELECT RAISE(ABORT,'Synthetic receipt failure'); END")
+  expect(() => requestCandidates({ topics: 1, media: 'none', requestKey })).toThrow('Synthetic receipt failure')
+  expect(db.prepare('SELECT * FROM candidate_batches').all()).toEqual([])
+  expect(mocks.generate).not.toHaveBeenCalled()
+})
+
+it('reuses the persisted candidate receipt after module restart', async () => {
+  const req = { topics: 1, media: 'none' as const, requestKey }
+  const first = requestCandidates(req)
+  if (!first.ok) throw new Error(first.error)
+  await waitFinished()
+  vi.resetModules()
+  const reloaded = await import('../src/lib/services/post-candidates')
+  expect(reloaded.requestCandidates(req)).toMatchObject({ ok: true, batchId: first.batchId, reused: true })
+  expect(mocks.generate).toHaveBeenCalledOnce()
+})
+
+it('requires a valid request key at the server action boundary and reuses accepted requests', async () => {
+  const { generatePostAction } = await import('../src/app/queue/actions')
+  const form = new FormData()
+  form.set('topics', '1')
+  form.set('media', 'none')
+  expect(await generatePostAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining('요청 번호') })
+  expect(mocks.generate).not.toHaveBeenCalled()
+  form.set('request_id', requestKey)
+  expect(await generatePostAction(null, form)).toMatchObject({ ok: true })
+  await waitFinished()
+  expect(await generatePostAction(null, form)).toMatchObject({ ok: true, message: expect.stringContaining('이미 접수') })
+  expect(mocks.generate).toHaveBeenCalledOnce()
+})
+
+it('passes open-ended briefs to writers instead of assigning one persona interest to each', async () => {
+  db.prepare('DELETE FROM personas').run()
+  db.prepare("INSERT INTO personas(name, interests) VALUES ('Synthetic', '- 아침 루틴:\nx\n- 러닝:\nx\n- 카페:\nx')").run()
+  const r = requestCandidates({ topics: 4, media: 'none', angle: 'tip', extra: 'AI 도구에 관한 생각' })
+  if (!r.ok) throw new Error(r.error)
+  await waitFinished()
+  expect(mocks.plan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count: 4, media: 'none', angle: '방법을 공유한다', extra: 'AI 도구에 관한 생각' }))
+  expect(mocks.generate.mock.calls.map((c) => c[0].topic)).toEqual([null, null, null, null])
+  expect(mocks.generate.mock.calls.map((c) => c[0].topicBrief.subject)).toEqual(['새 소재 0', '새 소재 1', '새 소재 2', '새 소재 3'])
+  expect(mocks.generate.mock.calls.every((c) => c[0].angle === 'tip')).toBe(true)
+})
+
+it('cancels during planning without starting writers and keeps a dismissible outcome', async () => {
+  let finish!: (value: unknown) => void
+  mocks.plan.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const r = requestCandidates({ topics: 3, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await vi.waitFor(() => expect(candidateBatches()[0]).toMatchObject({ stage: 'planning', started: 0 }))
+  expect(cancelCandidateBatch(r.batchId)).toMatchObject({ ok: true })
+  finish([null, null, null])
+  await waitFinished()
+  expect(mocks.generate).not.toHaveBeenCalled()
+  expect(candidateBatches()[0]).toMatchObject({ stage: 'cancelled', cancelled: 3, made: 0, failed: 0, finished: true })
+  expect(discardBatch(r.batchId, null)).toMatchObject({ ok: true })
+  expect(candidateBatches()).toEqual([])
+})
+
+it('finishes active topics but never starts queued topics after cancellation', async () => {
+  const finish: (() => void)[] = []
+  mocks.generate.mockImplementation(opts => new Promise(resolve => { finish.push(() => resolve(fakeTopic(opts))) }))
+  const r = requestCandidates({ topics: 5, media: 'none' })
+  if (!r.ok) throw new Error(r.error)
+  await vi.waitFor(() => expect(finish).toHaveLength(2))
+  expect(candidateBatches()[0]).toMatchObject({ stage: 'writing', started: 2 })
+  cancelCandidateBatch(r.batchId)
+  finish.forEach(resolve => resolve())
+  await waitFinished()
+  expect(mocks.generate).toHaveBeenCalledTimes(2)
+  expect(candidateBatches()[0]).toMatchObject({ made: 2, failed: 0, cancelled: 3, stage: 'cancelled' })
+  expect(leads(r.batchId)).toHaveLength(2)
 })
 
 it('remembers what a deleted topic was about, once per topic, so the next batch does not write it again', async () => {

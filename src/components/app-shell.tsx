@@ -23,6 +23,7 @@ import {
 import { IconButton } from '@/components/button'
 import { ThemeToggle } from '@/components/theme-toggle'
 import type { MediaNavCounts } from '@/lib/services/media-counts'
+import { useMenuWork } from './menu-work'
 
 type NavItem = {
   href: string
@@ -35,7 +36,7 @@ type NavItem = {
    * `?view=` 로 구분하는 이유: 미디어의 하위 화면들은 같은 페이지의 필터라서 통계·업로드·
    * 검사 패널을 공유한다. 라우트를 쪼개면 그 공통 부분이 화면마다 갈라진다.
    */
-  children?: { view: string; label: string; count?: keyof MediaNavCounts }[]
+  children?: { view?: string; href?: string; label: string; count?: keyof MediaNavCounts }[]
   /** 승인 대기 수를 옆에 띄운다 — 게시물과 답글은 큐가 따로라 수도 따로 센다 */
   badge?: keyof PendingCounts
   /** 사진 개수를 옆에 흐리게 띄운다 (할 일이 아니라 재고라 승인 대기 배지와 모양을 달리한다) */
@@ -47,7 +48,9 @@ export type PendingCounts = { posts: number; replies: number }
 const NAV: NavItem[] = [
   { href: '/', label: '홈', icon: LayoutDashboard },
   { href: '/posts', label: '메시지', icon: FileText, children: [{ view: 'images', label: '사용한 이미지' }] },
-  { href: '/queue', label: '메시지 승인 큐', icon: Inbox, badge: 'posts' },
+  { href: '/queue', label: '메시지 승인 큐', icon: Inbox, badge: 'posts', children: [
+    { href: '/queue/history', label: '생성 이력' }, { href: '/queue/feedback', label: '피드백 관리' },
+  ] },
   // 내가 단 답글의 게시 현황. '메시지' 는 내가 올리는 글만 본다
   { href: '/my-replies', label: '내 답글', icon: MessageSquareText },
   { href: '/replies', label: '댓글 관리', icon: MessageCircle },
@@ -194,6 +197,7 @@ function NavList({
 }) {
   const stock = (key?: keyof MediaNavCounts) =>
     key && mediaCounts ? <span className="tnum font-mono text-[13px] text-muted-foreground">{mediaCounts[key]}</span> : null
+  const work = useMenuWork()
   return (
     <nav aria-label="주요 메뉴" className="flex flex-col gap-0.5 p-2">
       {NAV.map(({ href, label, icon: Icon, children, badge, count: countKey }) => {
@@ -211,7 +215,16 @@ function NavList({
               }`}
             >
               <Icon size={18} aria-hidden />
-              <span className="flex-1">{label}</span>
+               <span className="min-w-0 flex-1">
+                 <span>{label}</span>
+                 {work[href] ? (
+                   <span title={work[href]} aria-label={`작업 중: ${work[href]}`}
+                     className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-primary">
+                     <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                     작업 중
+                   </span>
+                 ) : null}
+               </span>
               {count > 0 ? (
                 <span
                   className="tnum inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[13px] font-semibold"
@@ -227,11 +240,11 @@ function NavList({
 
             {active && children
               ? children.map((sub) => {
-                  const on = view === sub.view
+                  const on = sub.href ? pathname === sub.href : pathname === href && view === sub.view
                   return (
                     <Link
-                      key={sub.view}
-                      href={`${href}?view=${sub.view}`}
+                      key={sub.href ?? sub.view}
+                      href={sub.href ?? `${href}?view=${sub.view}`}
                       aria-current={on ? 'page' : undefined}
                       className={`ml-[30px] flex min-h-[36px] cursor-pointer items-center rounded-[var(--radius-md)] px-2.5 text-[15px] transition-colors duration-[180ms] md:min-h-[30px] md:text-sm ${
                         on

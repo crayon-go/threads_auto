@@ -17,6 +17,7 @@ import { ThreadFlag } from './thread-flag'
 import { ThreadBulkToggle, ThreadGroup } from './thread-group'
 import { levelName, threadClass } from './thread-level'
 import { SyncProgress } from './sync-progress'
+import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,11 +30,9 @@ const BUCKETS: { key: CommentBucket; label: string; hint: string }[] = [
   { key: 'drafted', label: '초안 생성', hint: 'AI 답글 초안을 만든 댓글. 아직 게시 전이며 카드의 \'승인하고 게시\'를 눌러야 나갑니다' },
   { key: 'responded', label: '답변 완료', hint: '답글을 단 댓글' },
   { key: 'follow_up', label: '대댓글', hint: '댓글이나 내 답글 밑에 달린 말. 답글은 달지 않습니다' },
-  { key: 'caution', label: '주의', hint: '만남·연락처·신상 질문, 사진·정체 의심. 표시만 합니다' },
+  { key: 'caution', label: '주의', hint: '민감한 질문·정체 의심·스팸·숨김 댓글을 모아 확인합니다' },
   { key: 'blank', label: '본문 없음', hint: 'Threads API 가 글도 사진도 주지 않은 댓글. 스티커만 있거나 봇일 수 있어 답글을 달지 않습니다' },
-  { key: 'spam', label: '스팸·숨김', hint: '스팸으로 판정했거나 숨긴 댓글' },
-  { key: 'declined', label: '응답 거절', hint: '답글 승인 큐에서 초안을 거절한 댓글' },
-  { key: 'ignored', label: '응답 안 함', hint: '무시했거나 AI가 답할 필요 없다고 본 댓글' },
+  { key: 'ignored', label: '응답 안 함', hint: '확인 후 응답 안 함으로 표시했거나 AI가 답할 필요 없다고 본 댓글·대댓글' },
 ]
 
 const BUCKET_TONE: Partial<Record<CommentBucket, string>> = {
@@ -58,7 +57,7 @@ function GroupSummary({ c, g }: { c: CommentGroup['counts']; g: CommentGroup }) 
     `댓글 ${c.total}개`,
     c.replyWaiting ? `생성 대기 ${c.replyWaiting}` : '',
     c.drafted ? `초안 생성 ${c.drafted}` : '',
-    c.declined ? `응답 거절 ${c.declined}` : '',
+    c.declined ? `응답 안 함 ${c.declined}` : '',
   ].filter(Boolean).join(' · ')
   return (
     <>
@@ -105,7 +104,8 @@ function FilterLink({ href, active, label, count, title, tone }: { href: string;
 export default async function RepliesPage({ searchParams }: { searchParams: Promise<{ reply?: string | string[]; filter?: string | string[] }> }) {
   const query = await searchParams
   const replyId = typeof query.reply === 'string' && /^\d+$/.test(query.reply) && Number.isSafeInteger(Number(query.reply)) && Number(query.reply) > 0 ? Number(query.reply) : undefined
-  const filter: CommentFilter = BUCKETS.find(b => b.key === query.filter)?.key ?? 'all'
+  const legacyFilter = query.filter === 'spam' ? 'caution' : query.filter === 'declined' ? 'ignored' : query.filter
+  const filter: CommentFilter = BUCKETS.find(b => b.key === legacyFilter)?.key ?? 'all'
   const groups = query.reply !== undefined && !replyId ? [] : listCommentGroups({ filter, replyId })
   const stats = commentStats()
   const syncProgress = listReplySyncForView()
@@ -200,7 +200,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                 query.reply !== undefined ? '댓글 ID를 확인하거나 전체 댓글 목록으로 돌아가세요.'
                   : filter !== 'all' ? '다른 필터를 선택하거나 "지금 확인"으로 새 댓글을 가져오세요.'
                     : canCallApi
-                      ? '최근 7일 안에 게시한 글에 댓글이 달리면 여기에 쌓입니다. 스케줄러가 꺼져 있으면 "지금 확인"을 눌러 가져오세요.'
+                      ? `최근 ${REPLY_LOOKBACK_DAYS}일 안에 게시한 글에 댓글이 달리면 여기에 쌓입니다. 스케줄러가 꺼져 있으면 "지금 확인"을 눌러 가져오세요.`
                       : '토큰을 등록하면 댓글 확인 잡이 설정한 주기마다 내 게시물의 댓글을 가져옵니다.'
               }
             />
@@ -239,7 +239,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
               {g.comments.length === 0 ? (
                 <p className="mt-2 text-xs text-muted-foreground md:ml-4">
                   {g.syncStatus === 'never'
-                    ? (g.inWindow ? "아직 이 글의 댓글을 가져오지 않았습니다. 위의 '지금 확인'을 누르세요." : "게시한 지 7일이 지나 '지금 확인'이 보지 않는 글입니다. '이 글 댓글 확인'을 누르면 이 글의 댓글만 가져옵니다.")
+                    ? (g.inWindow ? "아직 이 글의 댓글을 가져오지 않았습니다. 위의 '지금 확인'을 누르세요." : `게시한 지 ${REPLY_LOOKBACK_DAYS}일이 지나 '지금 확인'이 보지 않는 글입니다. '이 글 댓글 확인'을 누르면 이 글의 댓글만 가져옵니다.`)
                     : '확인한 댓글이 없습니다.'}
                 </p>
               ) : null}
@@ -290,6 +290,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                       openHref={r.permalink ?? g.rootPermalink}
                       followUps={r.follow_ups.map((f) => ({
                         id: f.id,
+                        status: f.status,
                         author: f.author_username,
                         text: f.text,
                         replyTo: f.reply_to,

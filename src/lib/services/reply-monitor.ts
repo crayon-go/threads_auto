@@ -16,6 +16,7 @@
  *    답글은 남에게 직접 말을 거는 행위라 잘못 나가면 되돌릴 수 없다.
  */
 import { z } from 'zod'
+import { trackMenuWork } from './menu-work'
 import { createHash } from 'node:crypto'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { apiPause } from '@/lib/api-block'
@@ -259,7 +260,7 @@ export async function scoreSpam(text: string): Promise<SpamResult> {
             required: ['is_spam', 'score', 'reason', 'caution', 'caution_reason'],
           },
           SpamVerdict,
-          { toolName: 'judge_spam', tier: 'fast', think: false, maxTokens: 512 },
+          { toolName: 'judge_spam', maxTokens: 2048 },
         ),
       2,
     )
@@ -403,20 +404,36 @@ function reconcileOwnedAnswers(rootId: number | null): void {
 }
 
 let inflightPromise: Promise<FetchResult> | undefined
+const pendingCollections = new Map<number | 'all', Promise<FetchResult>>()
+
+function requestCollection(postId?: number): Promise<FetchResult> {
+  const key = postId ?? 'all'
+  const existing = pendingCollections.get(key)
+  if (existing) return existing
+  // A one-post result cannot satisfy an all-post request. Queue different scopes,
+  // but join identical requests so repeated clicks do not spend extra API calls.
+  const work = inflightPromise
+    ? inflightPromise.catch(() => undefined).then(() => collectReplies(postId))
+    : collectReplies(postId)
+  const current = work.finally(() => {
+    pendingCollections.delete(key)
+    if (inflightPromise === current) inflightPromise = undefined
+  })
+  pendingCollections.set(key, current)
+  inflightPromise = current
+  return current
+}
 
 export function fetchNewReplies(): Promise<FetchResult> {
-  if (!inflightPromise) inflightPromise = collectReplies().finally(() => { inflightPromise = undefined })
-  return inflightPromise
+  return requestCollection()
 }
 
 /**
- * 글 하나의 댓글만 가져온다 — 게시한 지 7일이 지나 '지금 확인' 이 보지 않는 글도 (댓글 관리의 '이 글 댓글 확인').
+ * 글 하나의 댓글만 가져온다 — 기본 수집 기간이 지난 글도 (댓글 관리의 '이 글 댓글 확인').
  * 다른 확인이 돌고 있으면 끝난 뒤에 한다. 댓글이 많아 한 번에 다 못 읽으면 다음 '지금 확인' 이 이어 읽는다.
  */
-export async function fetchRepliesFor(postId: number): Promise<FetchResult> {
-  while (inflightPromise) await inflightPromise.catch(() => undefined)
-  inflightPromise = collectReplies(postId).finally(() => { inflightPromise = undefined })
-  return inflightPromise
+export function fetchRepliesFor(postId: number): Promise<FetchResult> {
+  return requestCollection(postId)
 }
 
 /** 글 하나만 고를 때의 조건 — 게시된 내 글이면 기간과 상관없다. */
@@ -424,6 +441,10 @@ const ONE_ROOT_SQL = `p.id=@only AND p.status='published' AND p.type='post' AND 
   AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>''`
 
 async function collectReplies(only?: number): Promise<FetchResult> {
+  return trackMenuWork('comments', () => collectRepliesImpl(only))
+}
+
+async function collectRepliesImpl(only?: number): Promise<FetchResult> {
   const started = Date.now()
   const result: FetchResult = { postsChecked: 0, added: 0, duplicates: 0, spam: 0, errors: [], pagesFetched: 0, completedRoots: 0, remainingRoots: 0, gone: 0 }
   const db = getDb()
@@ -1026,7 +1047,9 @@ export function ignoreReply(replyId: number): { ok: boolean; message: string } {
   const reply = getReply(replyId)
   if (!reply) return { ok: false, message: '답글을 찾을 수 없습니다.' }
   const res = getDb()
-    .prepare("UPDATE incoming_replies SET status='ignored' WHERE id=? AND status <> 'responded'")
+    .prepare(`UPDATE incoming_replies SET status='ignored',
+      caution_cleared_at=${SQL_NOW}, is_spam=0,
+      caution_reason=NULL WHERE id=? AND status <> 'responded'`)
     .run(replyId)
   return res.changes === 1
     ? { ok: true, message: `응답하지 않도록 표시했습니다.${cancellationNote(cancelReplyDrafts(reply.threads_reply_id, '무시한 댓글의 예약 답글을 취소했습니다.'))}` }
@@ -1038,14 +1061,16 @@ export function ignoreReply(replyId: number): { ok: boolean; message: string } {
 export function resetReply(replyId: number): { ok: boolean; message: string } {
   return getDb().transaction(() => {
   const reply = getReply(replyId)
-  if (!reply || !['ignored', 'drafted'].includes(reply.status)) return { ok: false, message: '되돌릴 수 없는 상태입니다.' }
+   if (!reply || (!['ignored', 'drafted'].includes(reply.status) && !reply.is_spam && !reply.caution_reason)) return { ok: false, message: '되돌릴 수 없는 상태입니다.' }
+   if (reply.hidden_at || (reply.hide_status && !['NOT_HUSHED','UNHUSHED'].includes(reply.hide_status))) return { ok: false, message: 'Threads의 숨김을 해제한 뒤 다시 확인하세요.' }
   if (hasObservedOwnedAnswer(reply.threads_reply_id)) return { ok: false, message: 'Threads에서 이미 답변한 댓글은 되돌릴 수 없습니다.' }
   const sent = getDb().prepare("SELECT 1 FROM posts WHERE type='reply' AND reply_to_threads_id=? AND (status='published' OR publication_uncertain=1 OR (threads_container_id IS NOT NULL AND container_fingerprint IS NULL)) LIMIT 1").get(reply.threads_reply_id)
   if (sent) return { ok: false, message: '이미 게시했거나 결과 확인이 필요한 답글입니다. 새 답글을 만들기 전에 Threads에서 확인하세요.' }
   const cancelled = cancelReplyDrafts(reply.threads_reply_id, '다시 확인하기 위해 기존 답글 초안을 취소했습니다.')
   if (cancelled.unconfirmed) return { ok: false, message: '전송 중인 답글의 결과를 먼저 확인하세요.' }
   const res = getDb()
-    .prepare("UPDATE incoming_replies SET status='new', replied_post_id=NULL, declined_at=NULL, decline_reason=NULL WHERE id=? AND status IN ('ignored','drafted')")
+    .prepare(`UPDATE incoming_replies SET status='new', replied_post_id=NULL, declined_at=NULL, decline_reason=NULL,
+      is_spam=0, caution_reason=NULL, caution_cleared_at=${SQL_NOW} WHERE id=? AND status<>'responded'`)
     .run(replyId)
   return res.changes === 1
     ? { ok: true, message: `${reply.declined_at ? '응답 거절을 풀고 생성 대기로' : '미확인으로'} 되돌렸습니다. 기존 초안은 재사용하지 않습니다.${cancellationNote(cancelled)}` }
