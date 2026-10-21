@@ -4,7 +4,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { URL as NodeURL } from 'node:url'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
-import type { ContainerStatus, CreateContainerInput } from '@/lib/clients/threads'
+import type { ContainerStatus, CreateContainerInput, OwnThread } from '@/lib/clients/threads'
 
 const boundary = vi.hoisted(() => {
   const violations: string[] = []
@@ -83,6 +83,7 @@ const api = vi.hoisted(() => {
       return `media-${published.length}`
     }),
     getPost: vi.fn(async (id: string) => ({ permalink: `https://example.invalid/${id}` })),
+    listOwnThreads: vi.fn(async (): Promise<{ items: OwnThread[]; complete: boolean }> => ({ items: [], complete: false })),
   }
 })
 

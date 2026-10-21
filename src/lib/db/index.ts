@@ -353,6 +353,10 @@ const migrations: Migration[] = [
   addHistoryManagement,
   // 39) 전체 묶음과 별도로 주제의 모든 스타일 저장 완료를 표시한다.
   addTopicReadiness,
+  // 40) Threads 에서 지워진 원글. 댓글 조회가 영영 실패하므로 수집·지표 대상에서 뺀다.
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'threads_removed_at', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

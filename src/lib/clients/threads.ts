@@ -632,6 +632,40 @@ export async function getConversation(
   return { replies: res.data as ThreadsReply[], nextCursor }
 }
 
+export type OwnThread = { id: string; text: string | null; permalink: string | null; timestamp: string | null }
+
+/** 내 원글 중 since 이후 것을 최대 150개 읽는다. complete=false 면 목록 끝까지 읽지 못한 것이다. */
+export async function listOwnThreads(
+  since: string, credential: ConversationCredential,
+): Promise<{ items: OwnThread[]; complete: boolean }> {
+  if (isMockMode()) return { items: [], complete: false }
+  const sinceSeconds = Math.floor(Date.parse(since) / 1000)
+  if (!Number.isFinite(sinceSeconds) || !credential.token) {
+    throw new ThreadsApiError('내 게시물 목록 조회 요청이 올바르지 않습니다.', 400, undefined, undefined, undefined, undefined, false)
+  }
+  const text = (value: unknown) => (typeof value === 'string' ? value : null)
+  const items: OwnThread[] = []
+  const cursors = new Set<string>()
+  let after: string | undefined
+  for (let page = 0; page < 3; page++) {
+    const res = await request<Paged<OwnThread>>('GET', 'me/threads', {
+      fields: 'id,text,permalink,timestamp', since: sinceSeconds, limit: 50, after, access_token: credential.token,
+    }, { label: 'listOwnThreads', expectedCredential: credential })
+    if (!Array.isArray(res.data)) throw new ThreadsApiError('Threads API 응답 형식이 올바르지 않습니다.', 0)
+    for (const item of res.data) {
+      if (item && typeof item.id === 'string') {
+        items.push({ id: item.id, text: text(item.text), permalink: text(item.permalink), timestamp: text(item.timestamp) })
+      }
+    }
+    if (!res.paging?.next) return { items, complete: true }
+    // Never follow provider-supplied URLs; only the cursor.
+    after = res.paging.cursors?.after
+    if (typeof after !== 'string' || !after || cursors.has(after)) break
+    cursors.add(after)
+  }
+  return { items, complete: false }
+}
+
 /**
  * 모의 답글. ID 를 mediaId 에서 결정적으로 만든다 — 잡을 여러 번 돌려도 같은 ID 가 나와야
  * `threads_reply_id` UNIQUE 중복 방어가 실제로 검증된다 (매번 새 ID 면 무한히 쌓인다).

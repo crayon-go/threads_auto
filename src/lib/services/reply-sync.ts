@@ -27,6 +27,8 @@ export function getReplySync(postId: number): ReplySyncRow | undefined {
 
 export function replySyncBlockReason(postId: number | null): string | null {
   if (postId === null) return null
+  const removed = getDb().prepare('SELECT threads_removed_at FROM posts WHERE id=?').get(postId) as { threads_removed_at: string | null } | undefined
+  if (removed?.threads_removed_at) return 'Threads에서 지워진 원글입니다. 이 글의 댓글에는 답글을 달 수 없습니다.'
   const state = getReplySync(postId)
   // Existing records have no checkpoint; the first new scan installs one before requesting data.
   if (!state) return null

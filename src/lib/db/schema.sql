@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS posts (
   threads_container_id TEXT,              -- 컨테이너 24h 유효 → 재시도 시 재사용
   threads_media_id     TEXT,
   permalink            TEXT,
+  threads_removed_at   TEXT,              -- Threads 에서 지워졌고 다시 올린 글도 없음을 확인한 시각
   scheduled_at         TEXT,              -- ISO8601 (UTC)
   published_at         TEXT,
   attempt_count        INTEGER NOT NULL DEFAULT 0,

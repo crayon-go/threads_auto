@@ -33,7 +33,7 @@ const post: PostData = {
   id: 7, type: 'post', status: 'pending', text: 'Original text', media_type: 'TEXT',
   topic_tag: 'original', link_attachment: 'https://example.invalid/original',
   reply_to_threads_id: null, parent_post_id: null, threads_container_id: null,
-  threads_media_id: null, permalink: null, scheduled_at: '2020-01-01T00:00:00Z',
+  threads_media_id: null, permalink: null, threads_removed_at: null, scheduled_at: '2020-01-01T00:00:00Z',
   published_at: null, attempt_count: 0, error: null, angle: null, voice: null,
   point: null, generated_by: null, reject_reason: null, content_revision: 3,
   generation_token: null, generation_started_at: null, container_fingerprint: null,

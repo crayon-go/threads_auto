@@ -25,6 +25,7 @@ import { generateStructured, isClaudeConfigured, withRetry } from '@/lib/clients
 import {
   ThreadsApiError,
   getConversation,
+  listOwnThreads,
   manageReply,
   type HideStatus,
   type ConversationCredential,
@@ -336,8 +337,58 @@ export type FetchResult = {
 }
 
 const ELIGIBLE_ROOT_SQL = `p.status='published' AND p.type='post' AND p.publication_uncertain=0
-  AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>''
+  AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>'' AND p.threads_removed_at IS NULL
   AND (julianday(p.published_at)>=julianday('now','-${LOOKBACK_DAYS} days') OR s.status IN ('pending','blocked'))`
+
+/** 중단된 수집은 하루 뒤 처음부터 다시 시도한다. 사람이 초기화하지 않아도 풀리게. */
+const BLOCKED_RETRY_DUE_SQL = `julianday(COALESCE(s.last_checked_at,'1970-01-01'))<=julianday('now','-1 day')`
+
+/** 원글 자체가 없다는 응답. 권한 문제와 구분하려고 목록 조회로 한 번 더 확인한다. */
+function isMissingRoot(e: unknown): boolean {
+  return e instanceof ThreadsApiError && e.requestSent !== false &&
+    (e.status === 404 || e.status === 410 || (e.code === 100 && e.subcode === 33))
+}
+
+const sameText = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim()
+const parseThreadsTime = (value: string | null) => (value ? Date.parse(value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) : NaN)
+
+type MissingRootOutcome = { kind: 'relinked'; mediaId: string } | { kind: 'removed' }
+
+/**
+ * 원글이 Threads 에서 사라졌을 때. 같은 본문으로 다시 올린 글이 하나 있으면 그 글로 옮기고,
+ * 목록 끝까지 봐도 없으면 지워진 글로 표시한다. 판단할 수 없으면 null.
+ */
+async function resolveMissingRoot(post: PostRow, credential: ConversationCredential): Promise<MissingRootOutcome | null> {
+  const publishedAt = Date.parse(post.published_at ?? '')
+  const text = sameText(post.text)
+  if (!Number.isFinite(publishedAt) || !text) return null
+  const { items, complete } = await listOwnThreads(new Date(publishedAt - 60_000).toISOString(), credential)
+  if (items.some((item) => item.id === post.threads_media_id)) return null
+  const db = getDb()
+  const linked = db.prepare('SELECT 1 FROM posts WHERE threads_media_id=?')
+  const reposts = items.filter((item) => sameText(item.text) === text &&
+    parseThreadsTime(item.timestamp) >= publishedAt - 60_000 && !linked.get(item.id))
+  if (reposts.length > 1 || (reposts.length === 0 && !complete)) return null
+  return db.transaction((): MissingRootOutcome | null => {
+    if (!replyScopeCurrent(post, credential)) return null
+    if (reposts.length === 1) {
+      const [repost] = reposts
+      db.prepare(`UPDATE posts SET threads_media_id=?, permalink=COALESCE(?,permalink), updated_at=${SQL_NOW}
+        WHERE id=? AND threads_media_id=?`).run(repost.id, repost.permalink, post.id, post.threads_media_id)
+      return { kind: 'relinked', mediaId: repost.id }
+    }
+    db.prepare(`UPDATE posts SET threads_removed_at=${SQL_NOW}, updated_at=${SQL_NOW} WHERE id=? AND threads_media_id=?`)
+      .run(post.id, post.threads_media_id)
+    db.prepare('DELETE FROM reply_sync_state WHERE post_id=?').run(post.id)
+    const open = db.prepare('SELECT threads_reply_id FROM incoming_replies WHERE root_post_id=? AND gone_at IS NULL')
+      .all(post.id) as { threads_reply_id: string }[]
+    for (const reply of open) {
+      db.prepare(`UPDATE incoming_replies SET gone_at=${SQL_NOW} WHERE threads_reply_id=?`).run(reply.threads_reply_id)
+      cancelReplyDrafts(reply.threads_reply_id, 'Threads에서 원글이 지워져 예약 답글을 취소했습니다.')
+    }
+    return { kind: 'removed' }
+  }).immediate()
+}
 
 function replyScopeCurrent(post: PostRow, credential: ConversationCredential): boolean {
   const current = getPost(post.id)
@@ -438,7 +489,7 @@ export function fetchRepliesFor(postId: number): Promise<FetchResult> {
 
 /** 글 하나만 고를 때의 조건 — 게시된 내 글이면 기간과 상관없다. */
 const ONE_ROOT_SQL = `p.id=@only AND p.status='published' AND p.type='post' AND p.publication_uncertain=0
-  AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>''`
+  AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>'' AND p.threads_removed_at IS NULL`
 
 async function collectReplies(only?: number): Promise<FetchResult> {
   return trackMenuWork('comments', () => collectRepliesImpl(only))
@@ -457,7 +508,8 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
       WHERE ${where}`).get(bind) as { count: number }).count
     const posts = db.prepare(`SELECT p.* FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id
       WHERE ${where}
-        AND (s.status IS NULL OR s.status<>'blocked' OR s.media_id<>p.threads_media_id OR s.credential_fingerprint<>@fingerprint)
+        AND (s.status IS NULL OR s.status<>'blocked' OR s.media_id<>p.threads_media_id OR s.credential_fingerprint<>@fingerprint
+          OR ${BLOCKED_RETRY_DUE_SQL})
       ORDER BY s.last_checked_at IS NOT NULL, s.last_checked_at, p.id LIMIT 30`).all({ ...bind, fingerprint }) as PostRow[]
     return { eligible, posts }
   })()
@@ -466,6 +518,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
   if (pause) return { ...result, errors: [pause.message] }
   const completed = new Map<PostRow, number>()
   let attempts = 0
+  let removedRoots = 0
   let stop = false
 
   const insert = db.prepare(
@@ -511,9 +564,11 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
         const previous = getReplySync(post.id)
         observedRevision = previous?.revision
         const changedScope = previous && (previous.media_id !== post.threads_media_id || previous.credential_fingerprint !== fingerprint)
-        if (previous?.status === 'blocked' && !changedScope) return undefined
-        const restart = !previous || changedScope || previous.status === 'complete'
-        if (previous && !changedScope) checkpointCursors(previous)
+        const retryBlocked = previous?.status === 'blocked' && !changedScope &&
+          (db.prepare(`SELECT ${BLOCKED_RETRY_DUE_SQL} AS due FROM reply_sync_state s WHERE post_id=?`).get(post.id) as { due: number }).due === 1
+        if (previous?.status === 'blocked' && !changedScope && !retryBlocked) return undefined
+        const restart = !previous || changedScope || previous.status !== 'pending'
+        if (previous && !changedScope && !retryBlocked) checkpointCursors(previous)
         db.prepare(`INSERT INTO reply_sync_state(post_id,media_id,credential_fingerprint,last_checked_at,revision,scan_id)
           VALUES (?,?,?,${SQL_NOW},1,1)
           ON CONFLICT(post_id) DO UPDATE SET media_id=excluded.media_id,credential_fingerprint=excluded.credential_fingerprint,
@@ -620,6 +675,21 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
         if (state.status === 'complete') { completed.set(post, state.revision); break }
       }
     } catch (e) {
+      if (isMissingRoot(e) && attempts < 30) {
+        attempts++
+        const outcome = await resolveMissingRoot(post, credential).catch(() => null)
+        if (outcome?.kind === 'relinked') {
+          logInfo('replies', `#${post.id} 원글이 Threads에 다시 올라와 새 글로 연결했습니다`, { mediaId: outcome.mediaId })
+          const relinked = getPost(post.id)
+          if (relinked) posts.push(relinked)
+          continue
+        }
+        if (outcome?.kind === 'removed') {
+          logWarn('replies', `#${post.id} 원글이 Threads에서 지워져 댓글 수집 대상에서 뺐습니다`)
+          removedRoots++
+          continue
+        }
+      }
       const msg = sanitizeText(e instanceof Error ? e.message : String(e), [credential.token, state?.next_cursor ?? ''])
       result.errors.push(`#${post.id}: ${msg}`)
       // Scope/CAS loss must not even annotate another actor's checkpoint.
@@ -670,7 +740,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
   }
 
   result.completedRoots = [...completed].filter(([post, revision]) => replyScopeCurrent(post, credential) && getReplySync(post.id)?.revision === revision).length
-  result.remainingRoots = eligible - result.completedRoots
+  result.remainingRoots = eligible - removedRoots - result.completedRoots
 
   if (result.added || result.gone || result.errors.length) {
     logInfo('replies', `답글 수집: 신규 ${result.added}개 (스팸 의심 ${result.spam}개)${result.gone ? `, 지워진 댓글 ${result.gone}개` : ''}`, {

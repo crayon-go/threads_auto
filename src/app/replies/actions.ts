@@ -85,7 +85,7 @@ export async function checkNow(): Promise<ActionResult> {
   if (r.remainingRoots > 0) {
     return {
       ok: r.errors.length === 0,
-      message: `일부 수집: ${counts} 새 답글 ${r.added}개를 수집했습니다.${spam}${gone}${draftHint} 미완료 게시물 ${r.remainingRoots}개가 남았습니다. 다음 자동 확인 또는 "지금 확인"으로 이어서 수집하세요. 차단된 게시물은 아래 상태를 확인하세요.${failed}`,
+      message: `일부 수집: ${counts} 새 답글 ${r.added}개를 수집했습니다.${spam}${gone}${draftHint} 미완료 게시물 ${r.remainingRoots}개가 남았습니다. 다음 자동 확인 또는 "지금 확인"으로 이어서 수집하세요. 중단된 게시물은 아래 상태를 확인하세요.${failed}`,
     }
   }
   return {

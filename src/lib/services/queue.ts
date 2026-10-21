@@ -15,6 +15,7 @@ export type PostRow = {
   threads_container_id: string | null
   threads_media_id: string | null
   permalink: string | null
+  threads_removed_at: string | null
   scheduled_at: string | null
   published_at: string | null
   attempt_count: number

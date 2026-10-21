@@ -232,7 +232,7 @@ function recentPublishedPosts(credential: InsightsCredential): TargetPost[] {
   return getDb()
     .prepare(
       `SELECT id, threads_media_id, ${sqlTime('published_at')} AS published_time FROM posts
-        WHERE status='published' AND publication_uncertain=0 AND COALESCE(threads_media_id,'')<>''
+        WHERE status='published' AND publication_uncertain=0 AND COALESCE(threads_media_id,'')<>'' AND threads_removed_at IS NULL
           AND ${sqlTime('published_at')} >= julianday('now', @since)
         ORDER BY CASE WHEN @time IS NULL OR ${sqlTime('published_at')} < @time
           OR (${sqlTime('published_at')} = @time AND id < @id) THEN 0 ELSE 1 END,

@@ -20,7 +20,7 @@ export function SyncProgress({ rows }: { rows: ReturnType<typeof listReplySyncFo
       <CardTitle>답글 수집 진행</CardTitle>
       <p className="mb-3 text-xs text-muted-foreground">
         미완료 게시물 중 최대 30개를 표시합니다. 읽은 페이지까지 저장되어 다음 자동 확인 또는 &quot;지금 확인&quot;으로 이어서 수집합니다.
-        차단된 게시물은 오류를 확인한 뒤 수집 위치를 초기화할 수 있습니다. 이 화면을 여는 것만으로 API를 호출하거나 재시도하지 않습니다.
+        중단된 게시물은 하루 뒤 처음부터 다시 수집합니다. 바로 다시 하려면 수집 위치를 초기화하세요. 이 화면을 여는 것만으로 API를 호출하거나 재시도하지 않습니다.
         자동 확인은 스케줄러가 실행 중일 때만 동작합니다.
       </p>
       <ul className="flex flex-col gap-2">
@@ -30,7 +30,7 @@ export function SyncProgress({ rows }: { rows: ReturnType<typeof listReplySyncFo
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-[15px] font-semibold">게시물 #{row.postId}</h3>
                 <Badge tone={row.status === 'blocked' ? 'danger' : 'warn'}>
-                  {row.status === 'blocked' ? '수집 차단' : '수집 미완료'}
+                  {row.status === 'blocked' ? '수집 중단' : '수집 미완료'}
                 </Badge>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">

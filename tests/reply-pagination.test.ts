@@ -402,3 +402,61 @@ it('resets a changed media binding from page one without resetting its revision'
   expect(getReplySync(id)!.revision).toBeGreaterThan(revision)
   expect(incoming()).toBeDefined()
 })
+
+const missingRoot = () => Object.assign(new api.ThreadsApiError('Object does not exist', 400), { code: 100, subcode: 33 })
+const publishedAt = (id: number) => (db.prepare('SELECT published_at FROM posts WHERE id=?').get(id) as { published_at: string }).published_at
+const threadsTime = (iso: string, offsetMs = 0) => new Date(Date.parse(iso) + offsetMs).toISOString().replace(/\.\d+Z$/, '+0000')
+
+it('relinks a root deleted and reposted on Threads, then collects the repost in the same run', async () => {
+  const id = root('100')
+  db.prepare('INSERT INTO incoming_replies(threads_reply_id,root_post_id,text,fetched_at) VALUES (?,?,?,?)').run('old', id, 'On the deleted post', publishedAt(id))
+  mocks.conversation.mockRejectedValueOnce(missingRoot()).mockResolvedValueOnce({ replies: [{ id: 'new', text: 'Question on the repost' }], nextCursor: null })
+  api.listOwnThreads.mockResolvedValueOnce({ complete: true, items: [
+    { id: '900', text: 'Synthetic\n\nroot', permalink: 'https://www.threads.com/@me/post/repost', timestamp: threadsTime(publishedAt(id), 90 * 60_000) },
+    { id: '901', text: 'Another post', permalink: null, timestamp: threadsTime(publishedAt(id), 60_000) },
+  ] })
+  expect(await fetchNewReplies()).toMatchObject({ errors: [], completedRoots: 1, remainingRoots: 0, added: 1, gone: 1 })
+  expect(mocks.conversation.mock.calls.map(([media]) => media)).toEqual(['100', '900'])
+  expect(getPost(id)).toMatchObject({ threads_media_id: '900', permalink: 'https://www.threads.com/@me/post/repost', threads_removed_at: null })
+  expect(getReplySync(id)).toMatchObject({ media_id: '900', status: 'complete' })
+})
+
+it('drops a root deleted on Threads without a repost instead of leaving it blocked', async () => {
+  const id = root('100')
+  db.prepare('INSERT INTO incoming_replies(threads_reply_id,root_post_id,text,fetched_at) VALUES (?,?,?,?)').run('old', id, 'On the deleted post', publishedAt(id))
+  mocks.conversation.mockRejectedValueOnce(missingRoot())
+  api.listOwnThreads.mockResolvedValueOnce({ complete: true, items: [] })
+  expect(await fetchNewReplies()).toMatchObject({ errors: [], remainingRoots: 0 })
+  expect(getPost(id)?.threads_removed_at).toBeTruthy()
+  expect(getReplySync(id)).toBeUndefined()
+  expect(db.prepare('SELECT gone_at FROM incoming_replies WHERE threads_reply_id=?').get('old')).toMatchObject({ gone_at: expect.any(String) })
+  mocks.conversation.mockClear()
+  expect(await fetchNewReplies()).toMatchObject({ postsChecked: 0, remainingRoots: 0 })
+  expect(mocks.conversation).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['the original still appears in the list', true, [{ id: '100' }]],
+  ['the list was not read to the end', false, []],
+  ['two reposts match', true, [{ id: '900' }, { id: '901' }]],
+])('keeps the checkpoint when deletion is uncertain because %s', async (_, complete, ids) => {
+  const id = root('100')
+  mocks.conversation.mockRejectedValueOnce(missingRoot())
+  api.listOwnThreads.mockResolvedValueOnce({ complete, items: ids.map(({ id: media }) =>
+    ({ id: media, text: 'Synthetic root', permalink: null, timestamp: threadsTime(publishedAt(id), 60_000) })) })
+  await fetchNewReplies()
+  expect(getPost(id)).toMatchObject({ threads_media_id: '100', threads_removed_at: null })
+  expect(getReplySync(id)?.status).toBe('blocked')
+})
+
+it('retries a blocked root from page one after a day without a manual reset', async () => {
+  const id = root()
+  mocks.conversation.mockResolvedValueOnce(page('1', 'saved')).mockRejectedValueOnce(new api.ThreadsApiError('Synthetic terminal failure', 400))
+  await fetchNewReplies()
+  expect(getReplySync(id)).toMatchObject({ status: 'blocked', next_cursor: 'saved' })
+  db.prepare("UPDATE reply_sync_state SET last_checked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-25 hours') WHERE post_id=?").run(id)
+  mocks.conversation.mockClear().mockResolvedValueOnce(page('1'))
+  expect(await fetchNewReplies()).toMatchObject({ completedRoots: 1, remainingRoots: 0 })
+  expect(mocks.conversation.mock.calls[0][1].after).toBeNull()
+  expect(getReplySync(id)).toMatchObject({ status: 'complete', pages_read: 1 })
+})
