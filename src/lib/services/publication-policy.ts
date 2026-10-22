@@ -19,8 +19,9 @@ export function publicationGate(post: PostRow, now = new Date(), opts: { manual?
     return { kind: 'review', message: '글의 작성·예약 시각을 확인할 수 없습니다. 내용을 확인하고 다시 승인하세요.' }
   }
   const reference = Math.max(checked.getTime(), scheduled?.getTime() ?? 0)
-  if (now.getTime() - reference > CONTENT_FRESH_MINUTES * 60_000 ||
-      (reference < now.getTime() && seoulDateKey(new Date(reference)) !== seoulDateKey(now))) {
+  // 사람이 눌러 대기열에 넣은 글은 대기열이 답글 간격을 두느라 몇 시간씩 기다린다. 그 대기로 멈추지 않게 한다.
+  if (!opts.manual && (now.getTime() - reference > CONTENT_FRESH_MINUTES * 60_000 ||
+      (reference < now.getTime() && seoulDateKey(new Date(reference)) !== seoulDateKey(now)))) {
     return { kind: 'review', message: `지난 날짜의 글이거나 작성·재확인·예약 시각에서 ${CONTENT_FRESH_MINUTES}분 넘게 지나 게시를 멈췄습니다. 내용을 확인하고 다시 승인하세요.` }
   }
   if (scheduled && scheduled > now) return { kind: 'wait', message: `${formatSeoul(post.scheduled_at)} 예약 시각까지 기다립니다.` }

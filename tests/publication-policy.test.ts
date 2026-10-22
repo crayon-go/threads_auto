@@ -146,6 +146,15 @@ describe('publication preflight', () => {
     expectNoApi()
   })
 
+  // A long reply queue keeps human-queued items waiting for hours; that wait must not stop them.
+  it.each(types)('does not stop a manually queued %s that waited past the freshness window', (type) => {
+    const id = draft({ type })
+    db.prepare('UPDATE posts SET content_checked_at=? WHERE id=?').run('2026-01-14T09:00:00Z', id)
+    expect(publicationGate(getPost(id)!)).toMatchObject({ kind: 'review' })
+    expect(publicationGate(getPost(id)!, undefined, { manual: true })).toBeNull()
+    expectNoApi()
+  })
+
   it.each(['2026-01-15T09:59:59Z', '2026-01-15T12:00:00Z'])('legacy NULL freshness falls back to created_at=%s', async (createdAt) => {
     const id = draft()
     db.prepare('UPDATE posts SET content_checked_at=NULL, created_at=?, updated_at=?, publish_checked_at=? WHERE id=?')
