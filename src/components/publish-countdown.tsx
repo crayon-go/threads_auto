@@ -41,7 +41,7 @@ export function PublishCountdown({ eta, busy, onCancel }: { eta: PublishEta; bus
       disabled={busy}
       onClick={onCancel}
       aria-label={`${label} — 누르면 게시를 취소합니다`}
-      title={counting ? '답글 사이 3~5분 쉬었다가 올립니다. 누르면 게시를 취소하고 승인 대기로 돌립니다' : '앞의 글이 올라간 뒤 차례가 옵니다. 누르면 게시를 취소하고 승인 대기로 돌립니다'}
+      title={counting ? '답글 사이 1~3분 쉬었다가 올립니다. 누르면 게시를 취소하고 승인 대기로 돌립니다' : '앞의 글이 올라간 뒤 차례가 옵니다. 누르면 게시를 취소하고 승인 대기로 돌립니다'}
       className={`${base} cursor-pointer border border-[var(--status-pending)] text-[var(--status-pending)] hover:border-[var(--c-destructive)] hover:bg-[var(--c-destructive)] hover:text-white disabled:cursor-not-allowed disabled:opacity-50`}
     >
       <span className="inline-flex items-center gap-1.5 group-hover/cd:hidden">

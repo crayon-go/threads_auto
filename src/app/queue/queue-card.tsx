@@ -309,7 +309,7 @@ export function QueueCard({
                 icon={Send}
                 loading={pending}
                 disabled={empty || !canPublish || busy}
-                title={canPublish ? (isReply ? '게시 대기열에 넣습니다. 답글은 앞 답글과 3~5분 간격을 두고 올라갑니다' : '게시 대기열에 넣고 차례가 되면 바로 올립니다') : '토큰을 먼저 등록하세요'}
+                title={canPublish ? (isReply ? '게시 대기열에 넣습니다. 답글은 앞 답글과 1~3분 간격을 두고 올라갑니다' : '게시 대기열에 넣고 차례가 되면 바로 올립니다') : '토큰을 먼저 등록하세요'}
                 onClick={() => run(() => publishNowAction(post.id, post.content_revision))}
               >
                 바로 게시
