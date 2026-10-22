@@ -155,8 +155,10 @@ export async function stopDraftsAction(): Promise<ActionResult> {
 
 export async function writeReplyAction(_prev: ActionResult | null, formData: FormData): Promise<ActionResult> {
   const replyId = Number(formData.get('reply_id'))
-  const text = formData.get('text')
-  const original = formData.get('reply_text')
+  // 브라우저가 폼 전송 때 줄바꿈을 CRLF 로 바꾼다. 그대로 비교하면 줄바꿈 있는 댓글은 매번 '변경됨' 이 된다.
+  const lf = (v: FormDataEntryValue | null) => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n') : v)
+  const text = lf(formData.get('text'))
+  const original = lf(formData.get('reply_text'))
   const draftId = formData.get('draft_id') === '' ? null : Number(formData.get('draft_id'))
   const revision = formData.get('revision') === '' ? null : Number(formData.get('revision'))
   if (!Number.isSafeInteger(replyId) || replyId <= 0 || typeof text !== 'string' || typeof original !== 'string' ||

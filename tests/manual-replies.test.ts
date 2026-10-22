@@ -138,6 +138,20 @@ describe('manual reply approval protection', () => {
     expect(replies()).toHaveLength(1)
   })
 
+  // Browsers encode form newlines as CRLF; Threads may also store a CR in the comment itself.
+  it.each(['첫 줄\n둘째 줄', '첫 줄\r\n둘째 줄'])('saves edits to a multi-line comment submitted with CRLF (%j)', async (stored) => {
+    const id = incoming()
+    db.prepare('UPDATE incoming_replies SET text=? WHERE id=?').run(stored, id)
+    const crlf = (data: FormData) => {
+      for (const key of ['text', 'reply_text']) data.set(key, String(data.get(key)).replace(/\r?\n/g, '\r\n'))
+      return data
+    }
+    const saved = await writeReplyAction(null, crlf(form(id, '답글\n둘째 줄')))
+    expect(saved).toMatchObject({ ok: true })
+    expect(await writeReplyAction(null, crlf(form(id, '고친 답글\n둘째 줄')))).toMatchObject({ ok: true, postId: saved.postId })
+    expect(getPost(saved.postId!)).toMatchObject({ text: '고친 답글\n둘째 줄', status: 'pending' })
+  })
+
   it.each(["status='ignored'", 'is_spam=1', "hide_status='HIDDEN'", "text='Edited comment'"])(
     'rejects human input after the comment changes: %s', async (change) => {
       const id = incoming()

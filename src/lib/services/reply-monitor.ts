@@ -810,7 +810,9 @@ export function saveManualReply(replyId: number, text: string, expected: {
   return getDb().transaction((): ReturnType<typeof createDraft> => {
     const reply = getReply(replyId)
     if (!reply || reply.is_reply_owned_by_me || reply.status === 'responded') return { ok: false, error: '이 댓글에는 답글을 쓸 수 없습니다.' }
-    if ((reply.text ?? '') !== expected.text || reply.replied_post_id !== expected.draftId) return { ok: false, error: '댓글이나 연결된 초안이 변경됐습니다. 최신 내용을 다시 확인하세요.' }
+    // Browsers submit form newlines as CRLF; some Threads comments also store CR.
+    const lf = (value: string) => value.replace(/\r\n?/g, '\n')
+    if (lf(reply.text ?? '') !== lf(expected.text) || reply.replied_post_id !== expected.draftId) return { ok: false, error: '댓글이나 연결된 초안이 변경됐습니다. 최신 내용을 다시 확인하세요.' }
     if (reply.caution_reason) return { ok: false, error: `주의 댓글(${reply.caution_reason})입니다. 답글을 달려면 먼저 주의를 해제하세요.` }
     if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
     if (isBlankComment(reply)) return { ok: false, error: '본문 없는 댓글(봇 의심)에는 답글을 달지 않습니다.' }

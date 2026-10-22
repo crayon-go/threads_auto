@@ -38,7 +38,7 @@ export async function createPostAction(
 ): Promise<ActionResult> {
   const parsed = composeSchema.safeParse({
     request_id: formData.get('request_id'),
-    text: formData.get('text') ?? '',
+    text: formText(formData.get('text')),
     topic_tag: emptyToNull(formData.get('topic_tag')),
     link_attachment: emptyToNull(formData.get('link_attachment')),
     publish_now: formData.get('publish_now') === 'on',
@@ -200,7 +200,7 @@ export async function updatePostAction(
   const parsed = editSchema.safeParse({
     id: formData.get('id'),
     revision: formData.has('revision') ? Number(formData.get('revision')) : undefined,
-    text: formData.get('text') ?? '',
+    text: formText(formData.get('text')),
     topic_tag: emptyToNull(formData.get('topic_tag')),
     link_attachment: emptyToNull(formData.get('link_attachment')),
   })
@@ -256,7 +256,7 @@ export async function createThreadAction(
 ): Promise<ActionResult> {
   const parsed = threadSchema.safeParse({
     parent_post_id: formData.get('parent_post_id'),
-    text: formData.get('text') ?? '',
+    text: formText(formData.get('text')),
   })
   if (!parsed.success) {
     return { ok: false, message: parsed.error.issues[0]?.message ?? '입력값을 확인하세요.' }
@@ -272,4 +272,9 @@ export async function createThreadAction(
 function emptyToNull(v: FormDataEntryValue | null): string | null {
   const s = typeof v === 'string' ? v.trim() : ''
   return s === '' ? null : s
+}
+
+/** 브라우저는 폼을 보낼 때 줄바꿈을 CRLF 로 바꾼다. 저장값·글자 수가 화면과 같도록 LF 로 되돌린다. */
+function formText(v: FormDataEntryValue | null): FormDataEntryValue {
+  return typeof v === 'string' ? v.replace(/\r\n?/g, '\n') : (v ?? '')
 }
