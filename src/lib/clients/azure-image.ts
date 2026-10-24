@@ -1,6 +1,13 @@
 /**
  * Azure OpenAI 이미지 편집 클라이언트. 배포명은 환경 설정에서 선택한다.
  *
+ * 호출 경로는 IMAGE_PROVIDER 로 고른다.
+ * - `azure`(기본): Azure 리소스에 직접 붙는다. 헤더는 `api-key`.
+ * - `ftllab`: FTL Lab APIM 게이트웨이를 거친다. `POST {FTLLAB_APIM_BASE_URL}/images/edits`,
+ *   헤더는 `Ocp-Apim-Subscription-Key`, api-version 쿼리 없음. 2026-10-24 실측에서 게이트웨이는
+ *   generations 만 열려 있고 edits 는 APIM 404(Resource not found)였다. 게이트웨이가 edits 를
+ *   열기 전까지는 azure 를 유지한다 — 원본 없는 generations 로 대신하지 않는다.
+ *
  * 설계 근거 (공식 문서 확인 사항)
  * - **v1 preview 경로**를 쓴다: `POST {endpoint}/openai/v1/images/edits?api-version=preview`.
  *   구식 `deployments/{d}/images/edits` 경로는 size 가 고정 enum(1024x1024 등)이라
@@ -8,7 +15,7 @@
  * - 기존 배포에는 `input_fidelity: "high"`를 보낸다. Sunburst는 이 필드를 거부하므로 제외한다.
  *   원본 보존은 프롬프트와 결과 검토가 필요하며 파라미터만으로 보장하지 않는다.
  * - multipart/form-data 지만 **Content-Type 헤더를 직접 세팅하지 않는다** — FormData 가
- *   boundary 를 만들어야 한다. 헤더는 api-key 만 넣는다.
+ *   boundary 를 만들어야 한다. 헤더는 인증 헤더 하나만 넣는다.
  * - 응답은 항상 base64(`data[0].b64_json`). gpt-image 계열은 URL 을 주지 않는다.
  * - 콘텐츠 필터 에러는 chat 과 형태가 다르다: `{"error":{"code":"contentFilter",...}}` (camelCase).
  *   이 경우 자동 재시도를 중단한다. 원본 사진 게시를 허용하는 의미는 아니다.
@@ -49,17 +56,41 @@ export class AzureImageError extends Error {
   }
 }
 
-export function isAzureImageConfigured(): boolean {
-  return Boolean(process.env.AZURE_OPENAI_API_KEY && process.env.AZURE_OPENAI_ENDPOINT)
+const DEFAULT_DEPLOYMENT = 'gpt-image-2.5-sunburst'
+
+export type ImageProvider = 'azure' | 'ftllab'
+
+/** 알 수 없는 값은 null — 오타로 의도와 다른 경로에 키를 보내지 않게 미설정으로 본다. */
+export function imageProvider(): ImageProvider | null {
+  const value = optionalEnv('IMAGE_PROVIDER')?.trim() || 'azure'
+  return value === 'azure' || value === 'ftllab' ? value : null
 }
 
-/** 배포명. .env 의 AZURE_OPENAI_DEPLOYMENT 또는 _DEPLOYMENT_2 를 받아들인다. */
+/** 설정 안내 문구에 보여 줄 필수 환경변수 이름. */
+export function imageEnvNames(): string[] {
+  return imageProvider() === 'ftllab'
+    ? ['FTLLAB_APIM_KEY', 'FTLLAB_APIM_BASE_URL']
+    : ['AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT']
+}
+
+export function isAzureImageConfigured(): boolean {
+  return imageProvider() !== null && imageEnvNames().every((name) => optionalEnv(name))
+}
+
+/**
+ * 설정된 배포명 목록. 첫 번째가 기본이다.
+ * - ftllab: FTLLAB_IMAGE_DEPLOYMENTS (쉼표 구분, 생략하면 gpt-image-2.5-sunburst)
+ * - azure: AZURE_OPENAI_DEPLOYMENT, _DEPLOYMENT_2
+ */
+export function imageDeployments(): string[] {
+  const names = imageProvider() === 'ftllab'
+    ? (optionalEnv('FTLLAB_IMAGE_DEPLOYMENTS') ?? DEFAULT_DEPLOYMENT).split(',')
+    : [optionalEnv('AZURE_OPENAI_DEPLOYMENT'), optionalEnv('AZURE_OPENAI_DEPLOYMENT_2')]
+  return [...new Set(names.map((name) => name?.trim()).filter((name): name is string => !!name))]
+}
+
 function deploymentName(): string {
-  return (
-    optionalEnv('AZURE_OPENAI_DEPLOYMENT') ??
-    optionalEnv('AZURE_OPENAI_DEPLOYMENT_2') ??
-    'gpt-image-2.5-sunburst'
-  )
+  return imageDeployments()[0] ?? DEFAULT_DEPLOYMENT
 }
 
 function resourceEndpoint(): string {
@@ -72,16 +103,38 @@ function resourceEndpoint(): string {
   return endpoint.origin
 }
 
+/** 게이트웨이의 `/openai/v1` 까지. 끝의 / 는 떼고, 자격증명·쿼리가 붙은 주소는 거부한다. */
+function gatewayBase(): string {
+  const base = new URL(requireEnv('FTLLAB_APIM_BASE_URL'))
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+    throw new AzureImageError('Gateway URL must be HTTPS without credentials or query parameters.', 400)
+  }
+  return `${base.origin}${base.pathname.replace(/\/+$/, '')}`
+}
+
 function editsUrl(): string {
+  if (imageProvider() === 'ftllab') return `${gatewayBase()}/images/edits`
   // api-version 은 v1 경로에서 'preview' 고정이다. 예전 날짜 버전이 들어와도 무시한다.
   // Generations URLs identify the resource; source-photo workflows must still use edits.
   return `${resourceEndpoint()}/openai/v1/images/edits?api-version=preview`
+}
+
+/** 경로별 키와 인증 헤더. 게이트웨이는 api-key 헤더를 쓰지 않는다. */
+function credentials(): { apiKey: string; headers: Record<string, string> } {
+  if (imageProvider() === 'ftllab') {
+    const apiKey = requireEnv('FTLLAB_APIM_KEY', 'FTL Lab 게이트웨이 구독 키를 설정하세요.')
+    return { apiKey, headers: { 'Ocp-Apim-Subscription-Key': apiKey } }
+  }
+  const apiKey = requireEnv('AZURE_OPENAI_API_KEY', 'docs 의 Azure 설정을 확인하세요.')
+  return { apiKey, headers: { 'api-key': apiKey } }
 }
 
 type EditResponse = {
   data?: { b64_json?: string }[]
   usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number }
   error?: { code?: string; message?: string }
+  /** APIM 자체 오류(경로 없음 등)는 `{ statusCode, message }` 형태로 온다. */
+  message?: string
 }
 
 export type EditImageResult = {
@@ -104,7 +157,7 @@ export type EditImageOptions = {
   size?: string
   /** 최대 재시도 횟수 (429 대비) */
   maxAttempts?: number
-  /** 배포명 override. 생략하면 .env 의 AZURE_OPENAI_DEPLOYMENT. */
+  /** 배포명 override. 생략하면 imageDeployments() 의 첫 번째. */
   model?: string
   /**
    * 한 번에 만들 장수 (1~8).
@@ -260,7 +313,7 @@ export async function editImage(opts: EditImageOptions): Promise<EditImageResult
 
 async function editImageOnce(opts: EditImageOptions, deadline: number, checkActive: () => void): Promise<EditImageResult> {
   checkActive()
-  const apiKey = requireEnv('AZURE_OPENAI_API_KEY', 'docs 의 Azure 설정을 확인하세요.')
+  const { apiKey, headers } = credentials()
   const bytes = await fs.readFile(opts.imagePath)
   checkActive()
   const ext = path.extname(opts.imagePath).toLowerCase()
@@ -286,7 +339,7 @@ async function editImageOnce(opts: EditImageOptions, deadline: number, checkActi
   // Content-Type 을 직접 넣지 않는다 — FormData 가 boundary 를 만들어야 한다.
   const { res, raw } = await request(editsUrl(), {
     method: 'POST',
-    headers: { 'api-key': apiKey },
+    headers,
     body: form,
     signal: opts.signal,
   }, remainingMs, apiKey)
@@ -302,7 +355,7 @@ async function editImageOnce(opts: EditImageOptions, deadline: number, checkActi
 
   if (!res.ok) {
     const code = typeof parsed.error?.code === 'string' ? sanitizeText(parsed.error.code, [apiKey]) : undefined
-    const message = sanitizeText(String(parsed.error?.message ?? `HTTP ${res.status}`), [apiKey])
+    const message = sanitizeText(String(parsed.error?.message ?? parsed.message ?? `HTTP ${res.status}`), [apiKey])
     // 필터 차단: code 가 contentFilter 이거나 결과물 차단 메시지가 온다
     if (code === 'contentFilter' || /safety system|was filtered/i.test(message)) {
       logWarn('azure-image', '이미지 생성이 안전 필터에 막혀 자동 재시도를 중단합니다', {
@@ -376,6 +429,7 @@ export type ImageModel = { deployment: string; model: string }
  * 하드코딩하지 않는 이유: 배포 이름은 리소스마다 다르고, 새 모델(gpt-image-1.5 등)이
  * 추가되면 코드를 고쳐야 한다. 목록 API 가 있으므로 물어본다.
  * 이 경로만 구식 `2023-03-15-preview` api-version 을 쓴다 (v1 에는 대응 경로가 없다).
+ * Azure 직접 경로 전용이다 — FTL Lab 게이트웨이에는 목록 API 가 없다(/models·/deployments 404).
  */
 export async function listImageModels(): Promise<ImageModel[]> {
   const endpoint = resourceEndpoint()

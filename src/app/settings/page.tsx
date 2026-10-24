@@ -16,6 +16,7 @@ import {
   optionalEnv,
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
+import { imageDeployments, imageEnvNames, imageProvider, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
 import { apiBlockedAt, apiPause } from '@/lib/api-block'
 import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
@@ -36,7 +37,8 @@ export default async function SettingsPage({
   const claudeModel =
     optionalEnv('CLAUDE_MODEL') ??
     (backend === 'bedrock' ? 'global.anthropic.claude-opus-5-5' : 'claude-opus-5-5')
-  const azureDeployment = optionalEnv('AZURE_OPENAI_DEPLOYMENT') ?? optionalEnv('AZURE_OPENAI_DEPLOYMENT_2')
+  const provider = imageProvider()
+  const imageDeployment = imageDeployments()[0]
   // 이 프로세스에서 실제로 등록됐는지 — ENABLE_SCHEDULER 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
@@ -88,9 +90,10 @@ export default async function SettingsPage({
               }
             />
             <ReadyRow
-              ok={ready.azureImage}
-              label="Azure OpenAI 이미지"
-              hint={azureDeployment ? `${azureDeployment} · 사진 변형` : 'AZURE_OPENAI_API_KEY · 사진 변형'}
+              ok={isAzureImageConfigured()}
+              label={provider === 'ftllab' ? '이미지 (FTL Lab 게이트웨이)' : provider === 'azure' ? 'Azure OpenAI 이미지' : '이미지 API'}
+              hint={!provider ? 'IMAGE_PROVIDER 는 azure 또는 ftllab' : isAzureImageConfigured() && imageDeployment
+                ? `${imageDeployment} · 사진 변형` : `${imageEnvNames().join(' / ')} · 사진 변형`}
             />
             <ReadyRow
               ok={ready.metaApp}

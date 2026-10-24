@@ -11,10 +11,10 @@ const fake = vi.hoisted(() => ({
   files: new Map<string, Buffer>(), dirs: new Set<string>(), links: new Map<string, string>(),
   read: vi.fn(), write: vi.fn(), open: vi.fn(), mkdir: vi.fn(), unlink: vi.fn(), rm: vi.fn(),
   realpath: vi.fn(), stat: vi.fn(), hash: vi.fn(), info: vi.fn(), prepare: vi.fn(), prepareEdit: vi.fn(),
-  edit: vi.fn(), configured: vi.fn(), listModels: vi.fn(), log: vi.fn(), preview: vi.fn(),
+  edit: vi.fn(), configured: vi.fn(), listModels: vi.fn(), deployments: vi.fn(), log: vi.fn(), preview: vi.fn(),
 }))
 vi.mock('@/lib/clients/azure-image', () => ({
-  editImage: fake.edit, isAzureImageConfigured: fake.configured, listImageModels: fake.listModels,
+  editImage: fake.edit, isAzureImageConfigured: fake.configured, listImageModels: fake.listModels, imageDeployments: fake.deployments,
   ContentFilterError: class ContentFilterError extends Error {},
 }))
 vi.mock('@/lib/clients/media-host', () => ({
@@ -1032,8 +1032,7 @@ describe('Studio exact final-variant transfer', () => {
 
 describe('Studio action contracts and read-only entry points', () => {
   it('models read only configured deployment names, without an external GET', async () => {
-    vi.stubEnv('AZURE_OPENAI_DEPLOYMENT', 'configured-a')
-    vi.stubEnv('AZURE_OPENAI_DEPLOYMENT_2', 'configured-b')
+    fake.deployments.mockReturnValue(['configured-a', 'configured-b'])
     expect(await studio.availableModels()).toEqual({ error: null, models: [
       { deployment: 'configured-a', model: 'configured-a' }, { deployment: 'configured-b', model: 'configured-b' },
     ] })

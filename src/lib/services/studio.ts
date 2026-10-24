@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { logWarn } from '@/lib/activity-log'
-import { ContentFilterError, editImage, isAzureImageConfigured, type ImageModel, type ImageQuality } from '@/lib/clients/azure-image'
+import { ContentFilterError, editImage, imageDeployments, isAzureImageConfigured, type ImageModel, type ImageQuality } from '@/lib/clients/azure-image'
 import { signMediaPath } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
@@ -39,9 +39,7 @@ export type StudioImageRow = {
 
 /** Configuration only: rendering a page never probes Azure or starts paid work. */
 export async function availableModels(): Promise<{ models: ImageModel[]; error: string | null }> {
-  const names = [...new Set([process.env.AZURE_OPENAI_DEPLOYMENT, process.env.AZURE_OPENAI_DEPLOYMENT_2]
-    .map((name) => name?.trim()).filter((name): name is string => !!name))]
-  return { models: names.map((deployment) => ({ deployment, model: deployment })), error: null }
+  return { models: imageDeployments().map((deployment) => ({ deployment, model: deployment })), error: null }
 }
 
 export function getJob(id: number): StudioJobRow | undefined {

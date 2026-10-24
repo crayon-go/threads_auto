@@ -185,6 +185,57 @@ describe('Claude request bounds', () => {
     expect((fake.fetch.mock.calls.at(-1)![1]?.body as FormData).get('input_fidelity')).toBe('high')
   })
 
+  it('routes edits through the FTL Lab gateway with the subscription header and no api-version', async () => {
+    fake.env.IMAGE_PROVIDER = 'ftllab'
+    fake.env.FTLLAB_APIM_BASE_URL = 'https://synthetic-gateway.azure-api.net/openai/v1/'
+    fake.env.FTLLAB_APIM_KEY = 'synthetic-gateway-secret'
+    fake.env.AZURE_OPENAI_DEPLOYMENT = 'azure-only-deployment'
+    expect(azure.isAzureImageConfigured()).toBe(true)
+    expect(azure.imageDeployments()).toEqual(['gpt-image-2.5-sunburst'])
+    await azure.editImage(edit)
+    const [url, init] = fake.fetch.mock.calls.at(-1)!
+    expect(url).toBe('https://synthetic-gateway.azure-api.net/openai/v1/images/edits')
+    expect(init?.headers).toEqual({ 'Ocp-Apim-Subscription-Key': 'synthetic-gateway-secret' })
+    expect((init?.body as FormData).get('model')).toBe('gpt-image-2.5-sunburst')
+    expect((init?.body as FormData).get('image')).toBeInstanceOf(Blob)
+
+    fake.env.FTLLAB_IMAGE_DEPLOYMENTS = ' gpt-image-2.5-flare , gpt-image-2.5-sunburst,gpt-image-2.5-flare'
+    expect(azure.imageDeployments()).toEqual(['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])
+    await azure.editImage(edit)
+    expect((fake.fetch.mock.calls.at(-1)![1]?.body as FormData).get('model')).toBe('gpt-image-2.5-flare')
+  })
+
+  it('treats a missing gateway setting or an unknown provider as unconfigured', () => {
+    fake.env.IMAGE_PROVIDER = 'ftllab'
+    fake.env.FTLLAB_APIM_KEY = 'synthetic-gateway-secret'
+    expect(azure.isAzureImageConfigured()).toBe(false)
+    expect(azure.imageEnvNames()).toEqual(['FTLLAB_APIM_KEY', 'FTLLAB_APIM_BASE_URL'])
+    fake.env.FTLLAB_APIM_BASE_URL = 'https://synthetic-gateway.azure-api.net/openai/v1'
+    expect(azure.isAzureImageConfigured()).toBe(true)
+    fake.env.IMAGE_PROVIDER = 'apim'
+    expect(azure.imageProvider()).toBeNull()
+    expect(azure.isAzureImageConfigured()).toBe(false)
+  })
+
+  it.each(['http://synthetic-gateway.azure-api.net/openai/v1', 'https://user:pass@synthetic-gateway.azure-api.net/openai/v1',
+    'https://synthetic-gateway.azure-api.net/openai/v1?subscription-key=x'])('rejects unsafe gateway URL %s before sending the key', async (base) => {
+    fake.env.IMAGE_PROVIDER = 'ftllab'
+    fake.env.FTLLAB_APIM_BASE_URL = base
+    fake.env.FTLLAB_APIM_KEY = 'synthetic-gateway-secret'
+    await expect(azure.editImage(edit)).rejects.toMatchObject({ status: 400 })
+    expect(fake.fetch).not.toHaveBeenCalled()
+  })
+
+  it('reports the gateway route-missing 404 once, with its message and the key redacted', async () => {
+    fake.env.IMAGE_PROVIDER = 'ftllab'
+    fake.env.FTLLAB_APIM_BASE_URL = 'https://synthetic-gateway.azure-api.net/openai/v1'
+    fake.env.FTLLAB_APIM_KEY = 'synthetic-gateway-secret'
+    fake.fetch.mockResolvedValue(response(404, { statusCode: 404, message: 'Resource not found synthetic-gateway-secret' }))
+    await expect(azure.editImage(edit)).rejects.toMatchObject({ status: 404, message: 'Resource not found [REDACTED]' })
+    expect(fake.fetch).toHaveBeenCalledOnce()
+    expect(fake.writeFile).not.toHaveBeenCalled()
+  })
+
   it.each(['anthropic', 'bedrock'] as const)('disables SDK retries and sets timeouts for %s', async (backend) => {
     fake.backend.mockReturnValue(backend)
     expect(await claude.generateText('Hello')).toBe('Hello')

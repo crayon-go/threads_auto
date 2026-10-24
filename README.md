@@ -4,7 +4,7 @@
 
 - 로컬 단일 프로세스: Next.js 15 + SQLite(WAL) + node-cron
 - 접속: <http://localhost:4830>
-- 글·답글·분류·판단: 공통 Opus 모델 (AWS Bedrock 또는 Anthropic), 이미지 생성: Azure OpenAI
+- 글·답글·분류·판단: 공통 Opus 모델 (AWS Bedrock 또는 Anthropic), 이미지 생성: Azure OpenAI (직접 또는 FTL Lab APIM 게이트웨이, `IMAGE_PROVIDER`)
 - 미디어 호스팅: 비공개 Cloudflare R2 + 6시간 presigned URL
 
 ## 빠른 시작
@@ -59,7 +59,7 @@ ENABLE_SCHEDULER=0 npm run dev
 
 1. [Meta 앱과 Threads 토큰](docs/SETUP_META.md): Tester 초대 수락 후 설정 화면에서 토큰을 저장한다. 토큰·실제 만료 정보는 DB에 저장된다.
 2. [Cloudflare R2](docs/SETUP_R2.md): 미디어 게시에 사용한다. 텍스트만 게시하면 필요 없다. 공개 버킷은 사용하지 않는다.
-3. [Claude](docs/SETUP_CLAUDE.md): 글·답글·사진 검사에 사용한다. Azure 이미지 설정은 `.env.example`을 참고한다.
+3. [Claude](docs/SETUP_CLAUDE.md): 글·답글·사진 검사에 사용한다. 이미지 설정은 `.env.example`을 참고한다. 기본은 Azure 직접 호출(`IMAGE_PROVIDER=azure`)이다. FTL Lab 게이트웨이(`ftllab`)는 아직 이미지 편집 경로를 열지 않아 쓸 수 없다.
    추론 프로파일과 이미지 모델 변경 범위는 [모델 설정 안내](docs/MODEL_CONFIGURATION.md)에 정리했다.
 4. 페르소나 화면에서 인물 정보를, 설정 화면에서 시간대·빈도·승인 정책을 확인한다. 자동화 활성화는 별도 승인 후 진행한다.
 

@@ -75,6 +75,7 @@ describe('redaction contracts', () => {
 
   it.each([
     'api-key: synthetic-request-key',
+    'Ocp-Apim-Subscription-Key: synthetic-request-key',
     'Authorization: Basic c3ludGhldGljOnJlcXVlc3Qta2V5',
     'Basic c3ludGhldGljOnJlcXVlc3Qta2V5',
     'Authorization: Digest username="synthetic-user", nonce="synthetic-nonce", response="synthetic-response"',
@@ -90,6 +91,11 @@ describe('redaction contracts', () => {
       }
       expect(sanitizeText(result)).toBe(result)
     }
+  })
+
+  it('treats the gateway subscription key variable as a secret in free text', () => {
+    vi.stubEnv('FTLLAB_APIM_KEY', 'synthetic-gateway-key')
+    expect(sanitizeText('request failed with synthetic-gateway-key')).toBe('request failed with [REDACTED]')
   })
 
   it('redacts complete quoted Authorization values and retains subsequent numeric codes', () => {

@@ -2,7 +2,7 @@ const REDACTED = '[REDACTED]'
 
 function secretKey(key: string): boolean {
   const normalized = key.replace(/[^a-z0-9]/gi, '').toLowerCase()
-  return /token|password|passwd|secret|apikey|accesskey|privatekey|authorization|credential|signature/.test(normalized)
+  return /token|password|passwd|secret|apikey|apimkey|subscriptionkey|accesskey|privatekey|authorization|credential|signature/.test(normalized)
     || /^(code|state|oauthstate)$/.test(normalized)
     || /^(xamz|xgoog)/.test(normalized)
 }

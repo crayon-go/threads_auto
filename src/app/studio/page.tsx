@@ -1,5 +1,5 @@
 import { Alert, PageHeader } from '@/components/ui'
-import { isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { STUDIO_DIR, relativeToProject } from '@/lib/media/paths'
 import {
   availableModels,
@@ -33,10 +33,12 @@ export default async function StudioPage() {
 
       <div className="flex flex-col gap-3">
         {!azureReady ? (
-          <Alert tone="danger" title="Azure OpenAI 설정이 비어 있습니다">
-            <code className="font-mono">AZURE_OPENAI_API_KEY</code> 와{' '}
-            <code className="font-mono">AZURE_OPENAI_ENDPOINT</code> 가 있어야 이미지를 만들 수
-            있습니다. <code className="font-mono">.env.local</code> 을 채우고 서버를 다시 시작하세요.
+          <Alert tone="danger" title="이미지 API 설정이 비어 있습니다">
+            {imageEnvNames().map((name, i) => (
+              <span key={name}>{i > 0 && ' 와 '}<code className="font-mono">{name}</code></span>
+            ))}{' '}
+            가 있어야 이미지를 만들 수 있습니다. <code className="font-mono">.env.local</code> 을 채우고
+            서버를 다시 시작하세요.
           </Alert>
         ) : error ? (
           <Alert tone="warn" title="모델 설정을 확인하세요">

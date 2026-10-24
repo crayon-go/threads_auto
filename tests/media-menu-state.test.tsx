@@ -33,7 +33,9 @@ vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: mocks.prepare }) }))
 vi.mock('@/lib/settings', () => ({ getSettings: () => mocks.settings }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn() }))
 vi.mock('@/lib/services/media-bindings', () => ({ invalidateMediaPost: vi.fn(), bindActiveVariantToPendingPosts: vi.fn() }))
-vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: mocks.azure }))
+vi.mock('@/lib/clients/azure-image', () => ({
+  isAzureImageConfigured: mocks.azure, imageEnvNames: () => ['AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT'],
+}))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true }))
 vi.mock('@/lib/clients/media-host', () => ({ mediaPreviewUrl: mocks.preview }))
 vi.mock('@/lib/media/categories', () => import('../src/lib/media/categories'))

@@ -58,6 +58,27 @@ in [Opus unification](OPUS_UNIFICATION.md).
 - New Studio jobs prefer the first configured deployment. Stored jobs retain their model identity; an explicit retry of an old job still uses its saved deployment and can fail if that deployment is unavailable on the current resource. Existing images/history are not rewritten.
 - Old fixed price estimates are not applied to Sunburst. The UI reports token usage and directs billing checks to Azure usage data.
 
+### FTL Lab APIM Gateway (2026-10-24)
+
+`IMAGE_PROVIDER` selects the route. `azure` (default) keeps the direct resource call above. `ftllab` sends the same multipart edit to `{FTLLAB_APIM_BASE_URL}/images/edits` with only the `Ocp-Apim-Subscription-Key` header (key from `FTLLAB_APIM_KEY`), no `api-key` header and no `api-version` query. The deployment goes in the `model` field. Deployments come from `FTLLAB_IMAGE_DEPLOYMENTS` (comma-separated, first is the default, default `gpt-image-2.5-sunburst`; `gpt-image-2.5-flare` is the other gateway deployment). An unknown `IMAGE_PROVIDER` value counts as unconfigured, so a typo cannot send a key to the wrong route.
+
+The gateway is **not usable yet**. Live checks with synthetic prompts, all `quality=low`:
+
+| Request | Result |
+|---|---|
+| `POST /images/generations` 1024x1024, n=1 | 200, 12.6s, `x-ms-deployment-name: gpt-image-2.5-sunburst`, usage in 17 / out 196 tokens |
+| same, 1536x1024 | 200, 11.4s, 1536x1024 PNG, out 158 tokens |
+| same, n=2 | 200, 15.6s, two images, out 391 tokens |
+| same, `stream: true, partial_images: 1` | 200 `text/event-stream`, `image_generation.partial_image` at 8.6s, `completed` at 12.5s with usage |
+| OpenAI Python SDK 2.36 (`base_url=.../openai/v1`, `api_key="unused"`, `default_headers` with the subscription key) | `images.generate` 200, 14.2s |
+| wrong deployment name | 404 `DEPLOYMENT_NOT_AVAILABLE` |
+| `POST /images/edits` (with or without `api-version`), `/images/variations`, `/openai/deployments/{d}/images/edits` | 404 `Resource not found` (APIM has no such operation) |
+| `GET /models`, `GET /deployments` | 404 — no deployment listing on the gateway |
+
+Every workflow in this app edits a source photo, so switching to text-only generations is not an option (see above). Switch `IMAGE_PROVIDER` to `ftllab` once the gateway exposes `/openai/v1/images/edits`, then re-verify edits with one low-quality image. The client keeps its own `fetch` instead of the OpenAI SDK: the SDK works for generations, but the existing timeout, cancellation, redirect and redaction handling is built around `fetch`.
+
+Also on 2026-10-24 the configured direct Azure resource host returned NXDOMAIN, so the default route cannot edit either until `AZURE_OPENAI_ENDPOINT` points at a live resource.
+
 ## Local Handling and Verification
 
 The supplied Azure key is stored only in the ignored `.env.local` (0600). The shell configuration and other credentials were not changed. After edits, restart from the project environment; exported shell variables can otherwise override `.env.local`. Keep `ENABLE_SCHEDULER=0` during verification.

@@ -2,7 +2,7 @@ import path from 'node:path'
 import Link from 'next/link'
 import { Images, Upload } from 'lucide-react'
 import { Alert, Card, CardTitle, EmptyState, LinkButton, PageHeader, Stat } from '@/components/ui'
-import { isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
@@ -331,7 +331,7 @@ export default async function MediaPage({
 
         {!azureReady ? (
           <Alert tone="warn" title="이미지 변형이 비활성 상태입니다">
-            <code className="font-mono">AZURE_OPENAI_API_KEY</code> 가 없어 새 변형을 만들 수 없습니다.
+            <code className="font-mono">{imageEnvNames().join(', ')}</code> 설정이 없어 새 변형을 만들 수 없습니다.
             검증된 변형본이 없는 사진은 게시되지 않습니다.
           </Alert>
         ) : !settings.image_variation_enabled ? (

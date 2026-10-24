@@ -43,7 +43,6 @@ export function optionalEnv(name: string): string | undefined {
 export function integrationReadiness() {
   return {
     anthropic: claudeBackend() !== 'none',
-    azureImage: Boolean(process.env.AZURE_OPENAI_API_KEY && process.env.AZURE_OPENAI_ENDPOINT),
     metaApp: Boolean(process.env.META_APP_ID && process.env.META_APP_SECRET),
     r2: Boolean(
       process.env.R2_ACCOUNT_ID &&
