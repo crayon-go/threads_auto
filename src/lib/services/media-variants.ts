@@ -166,7 +166,7 @@ export async function ensureVariation(
       assertCurrent()
       const settings = getSettings()
       if (!settings.image_variation_enabled) return { status: 'skipped', reason: '설정에서 사진 변형이 꺼져 있습니다.' }
-      if (!isAzureImageConfigured()) return { status: 'skipped', reason: 'Azure OpenAI 설정을 확인해 주세요.' }
+      if (!isAzureImageConfigured()) return { status: 'skipped', reason: '이미지 API 설정을 확인해 주세요.' }
       await checkFile(snapshot.path, assertCurrent)
       assertCurrent()
       const sourceHash = await fileDigest(snapshot.path)

@@ -163,7 +163,7 @@ try {
       mediaHost: process.env.MEDIA_HOST || 'r2 (default)',
       claudeBackend: process.env.AWS_BEARER_TOKEN_BEDROCK ? 'bedrock' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : 'none',
       claudeModel: process.env.CLAUDE_MODEL || '(default)', claudeFastModel: process.env.CLAUDE_FAST_MODEL || '(default)',
-      imageProvider: process.env.IMAGE_PROVIDER || 'azure (default)',
+      imageProvider: process.env.IMAGE_PROVIDER || 'ftllab (default)',
       azureConfigured: configured(['AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_API_KEY']),
       azureDeployment: process.env.AZURE_OPENAI_DEPLOYMENT || '(default)',
       ftllabConfigured: configured(['FTLLAB_APIM_BASE_URL', 'FTLLAB_APIM_KEY']),

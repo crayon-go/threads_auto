@@ -43,6 +43,8 @@ vi.mock('@/lib/env', () => ({
       AWS_BEARER_TOKEN_BEDROCK: 'synthetic-bedrock-secret',
       AZURE_OPENAI_API_KEY: 'synthetic-azure-secret',
       AZURE_OPENAI_ENDPOINT: 'https://azure.invalid',
+      FTLLAB_APIM_KEY: 'synthetic-gateway-secret',
+      FTLLAB_APIM_BASE_URL: 'https://gateway.invalid/openai/v1',
     }
     if (!(key in values)) throw new Error(`Unexpected setting: ${key}`)
     return values[key]
@@ -168,6 +170,7 @@ describe('Claude request bounds', () => {
   })
 
   it('uses the new image deployment and preserves source-photo edits with resource or generations URLs', async () => {
+    fake.env.IMAGE_PROVIDER = 'azure'
     fake.env.AZURE_OPENAI_DEPLOYMENT = 'gpt-image-2.5-sunburst'
     fake.env.AZURE_OPENAI_DEPLOYMENT_2 = 'gpt-image-2'
     for (const endpoint of ['https://synthetic.services.ai.azure.com/', 'https://synthetic.services.ai.azure.com/openai/v1/images/generations']) {
@@ -203,6 +206,17 @@ describe('Claude request bounds', () => {
     expect(azure.imageDeployments()).toEqual(['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])
     await azure.editImage(edit)
     expect((fake.fetch.mock.calls.at(-1)![1]?.body as FormData).get('model')).toBe('gpt-image-2.5-flare')
+    // Flare rejects input_fidelity just like Sunburst (invalid_input_fidelity_model).
+    expect((fake.fetch.mock.calls.at(-1)![1]?.body as FormData).has('input_fidelity')).toBe(false)
+  })
+
+  it('defaults to the FTL Lab gateway when IMAGE_PROVIDER is unset', async () => {
+    expect(azure.imageProvider()).toBe('ftllab')
+    expect(azure.imageEnvNames()).toEqual(['FTLLAB_APIM_KEY', 'FTLLAB_APIM_BASE_URL'])
+    await azure.editImage(edit)
+    const [url, init] = fake.fetch.mock.calls.at(-1)!
+    expect(url).toBe('https://gateway.invalid/openai/v1/images/edits')
+    expect(init?.headers).toEqual({ 'Ocp-Apim-Subscription-Key': 'synthetic-gateway-secret' })
   })
 
   it('treats a missing gateway setting or an unknown provider as unconfigured', () => {
@@ -415,7 +429,9 @@ describe('Azure request bounds and paid edit retries', () => {
     await expect(result).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN', retryable: false })
     expect(fake.fetch).toHaveBeenCalledTimes(1)
     expect(fake.fetch.mock.calls[0][1]).toMatchObject({
-      redirect: 'error', headers: { 'api-key': 'synthetic-azure-secret' },
+      redirect: 'error',
+      // The deployment list exists only on the direct Azure resource.
+      headers: operation === 'edit' ? { 'Ocp-Apim-Subscription-Key': 'synthetic-gateway-secret' } : { 'api-key': 'synthetic-azure-secret' },
     })
     expect(fake.mkdir).not.toHaveBeenCalled()
     expect(fake.writeFile).not.toHaveBeenCalled()
@@ -621,7 +637,7 @@ describe('Azure request bounds and paid edit retries', () => {
   )
 
   it.each(['headers', 'body'])('does not retry uncertain transport failures during %s', async (phase) => {
-    const error = new TypeError('Connection lost: synthetic-azure-secret')
+    const error = new TypeError('Connection lost: synthetic-gateway-secret')
     if (phase === 'headers') fake.fetch.mockRejectedValue(error)
     else {
       const res = response(200)
@@ -653,14 +669,14 @@ describe('Azure request bounds and paid edit retries', () => {
 
   it('redacts API error messages and codes before logging or throwing', async () => {
     fake.fetch.mockResolvedValue(response(401, { error: {
-      message: 'Invalid synthetic-azure-secret', code: 'synthetic-azure-secret',
+      message: 'Invalid synthetic-gateway-secret', code: 'synthetic-gateway-secret',
     } }))
     await expect(azure.editImage(edit)).rejects.toMatchObject({ message: 'Invalid [REDACTED]', code: '[REDACTED]' })
-    expect(JSON.stringify(fake.logError.mock.calls)).not.toContain('synthetic-azure-secret')
+    expect(JSON.stringify(fake.logError.mock.calls)).not.toContain('synthetic-gateway-secret')
   })
 
   it('redacts raw errors before truncation can expose partial credentials', async () => {
-    fake.fetch.mockResolvedValue(new Response(`${'x'.repeat(295)}synthetic-azure-secret`, { status: 401 }))
+    fake.fetch.mockResolvedValue(new Response(`${'x'.repeat(295)}synthetic-gateway-secret`, { status: 401 }))
     await expect(azure.editImage(edit)).rejects.toThrow(`${'x'.repeat(295)}[REDA`)
     expect(JSON.stringify(fake.logError.mock.calls)).not.toContain('synth')
     expect(fake.fetch).toHaveBeenCalledTimes(1)

@@ -124,7 +124,7 @@ export default async function MediaPage({
   const azureReady = isAzureImageConfigured()
   const variationDisabledReason = !settings.image_variation_enabled
     ? '설정에서 사진 변형이 꺼져 있습니다.'
-    : !azureReady ? 'Azure OpenAI 설정을 확인해 주세요.' : null
+    : !azureReady ? '이미지 API 설정을 확인해 주세요.' : null
 
   // 화면에서는 등록 정보만 조회한다. 파일·해시 검증은 생성·승인·게시 단계에서 수행한다.
   const variants = getDb().prepare(`SELECT v.id, v.asset_id, v.path, v.sha256, v.guide FROM media_variants v

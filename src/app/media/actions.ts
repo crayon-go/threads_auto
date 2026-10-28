@@ -175,7 +175,7 @@ export async function queueVariation(assetId: number): Promise<ActionResult> {
     return { ok: false, message: '설정에서 사진 변형이 꺼져 있습니다.' }
   }
   if (!isAzureImageConfigured()) {
-    return { ok: false, message: 'Azure OpenAI 설정이 비어 있습니다. .env.local 을 확인하세요.' }
+    return { ok: false, message: '이미지 API 설정이 비어 있습니다. .env.local 을 확인하세요.' }
   }
   if (!settings.image_variation_prompt.trim()) {
     return { ok: false, message: '설정에서 이미지 변형 프롬프트를 먼저 입력하세요.' }
@@ -207,7 +207,7 @@ export async function refineVariation(assetId: number, baseVariantId: number, gu
   if (blocked) return { ok: false, message: blocked }
   if (!getSettings().image_variation_enabled) return { ok: false, message: '설정에서 사진 변형이 꺼져 있습니다.' }
   if (!isAzureImageConfigured()) {
-    return { ok: false, message: 'Azure OpenAI 설정이 비어 있습니다. .env.local 을 확인하세요.' }
+    return { ok: false, message: '이미지 API 설정이 비어 있습니다. .env.local 을 확인하세요.' }
   }
   const { enqueueVariation } = await import('@/lib/services/variation-queue')
   const r = enqueueVariation(assetId, { force: true, refine: { baseVariantId, guide: text } })

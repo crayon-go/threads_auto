@@ -2,17 +2,18 @@
  * Azure OpenAI 이미지 편집 클라이언트. 배포명은 환경 설정에서 선택한다.
  *
  * 호출 경로는 IMAGE_PROVIDER 로 고른다.
- * - `azure`(기본): Azure 리소스에 직접 붙는다. 헤더는 `api-key`.
- * - `ftllab`: FTL Lab APIM 게이트웨이를 거친다. `POST {FTLLAB_APIM_BASE_URL}/images/edits`,
- *   헤더는 `Ocp-Apim-Subscription-Key`, api-version 쿼리 없음. 2026-10-24 실측에서 게이트웨이는
- *   generations 만 열려 있고 edits 는 APIM 404(Resource not found)였다. 게이트웨이가 edits 를
- *   열기 전까지는 azure 를 유지한다 — 원본 없는 generations 로 대신하지 않는다.
+ * - `ftllab`(기본): FTL Lab APIM 게이트웨이를 거친다. `POST {FTLLAB_APIM_BASE_URL}/images/edits`,
+ *   헤더는 `Ocp-Apim-Subscription-Key`, api-version 쿼리 없음. 배포는 body 의 `model` 로 넘긴다
+ *   (sunburst 기본, flare 폴백). 2026-10-24 에는 edits 가 404 였고 2026-10-28 부터 열렸다.
+ *   편집 응답에는 x-ms-deployment-name 헤더가 없으므로 처리 배포는 요청한 model 로 기록한다.
+ * - `azure`: Azure 리소스에 직접 붙는 예전 경로. 헤더는 `api-key`.
  *
  * 설계 근거 (공식 문서 확인 사항)
  * - **v1 preview 경로**를 쓴다: `POST {endpoint}/openai/v1/images/edits?api-version=preview`.
  *   구식 `deployments/{d}/images/edits` 경로는 size 가 고정 enum(1024x1024 등)이라
  *   배포명은 body 의 `model` 로 넘긴다. 새 배포의 파라미터 지원은 별도 확인이 필요하다.
- * - 기존 배포에는 `input_fidelity: "high"`를 보낸다. Sunburst는 이 필드를 거부하므로 제외한다.
+ * - 기존 배포에는 `input_fidelity: "high"`를 보낸다. gpt-image-2.5 계열(sunburst·flare)은 이 필드를
+ *   거부하므로 제외한다.
  *   원본 보존은 프롬프트와 결과 검토가 필요하며 파라미터만으로 보장하지 않는다.
  * - multipart/form-data 지만 **Content-Type 헤더를 직접 세팅하지 않는다** — FormData 가
  *   boundary 를 만들어야 한다. 헤더는 인증 헤더 하나만 넣는다.
@@ -62,7 +63,7 @@ export type ImageProvider = 'azure' | 'ftllab'
 
 /** 알 수 없는 값은 null — 오타로 의도와 다른 경로에 키를 보내지 않게 미설정으로 본다. */
 export function imageProvider(): ImageProvider | null {
-  const value = optionalEnv('IMAGE_PROVIDER')?.trim() || 'azure'
+  const value = optionalEnv('IMAGE_PROVIDER')?.trim() || 'ftllab'
   return value === 'azure' || value === 'ftllab' ? value : null
 }
 
@@ -325,8 +326,8 @@ async function editImageOnce(opts: EditImageOptions, deadline: number, checkActi
   form.set('prompt', opts.prompt)
   const model = opts.model?.trim() || deploymentName()
   form.set('model', model)
-  // Sunburst rejects this field with invalid_input_fidelity_model; retain it for existing deployments.
-  if (model !== 'gpt-image-2.5-sunburst') form.set('input_fidelity', 'high')
+  // gpt-image-2.5 (sunburst, flare) rejects this field with invalid_input_fidelity_model; retain it for existing deployments.
+  if (!model.startsWith('gpt-image-2.5-')) form.set('input_fidelity', 'high')
   form.set('quality', opts.quality ?? 'high')
   // 상한 8은 API 제한이 아니라 이 앱의 UI 상한이다 (1~8 선택)
   const count = Math.min(8, Math.max(1, Math.trunc(opts.n ?? 1)))

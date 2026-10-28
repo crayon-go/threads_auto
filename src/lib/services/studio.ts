@@ -214,7 +214,7 @@ export async function submitGeneration(input: Omit<CreateJobInput, 'sourcePath' 
   try {
     const previous = existing()
     if (previous) return previous
-    if (!isAzureImageConfigured()) return { ok: false, error: 'Azure OpenAI 설정을 확인하세요.' }
+    if (!isAzureImageConfigured()) return { ok: false, error: '이미지 API 설정을 확인하세요.' }
     source = await saveSource(input.sourceName, input.bytes)
     let jobId: number
     try {

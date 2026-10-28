@@ -195,7 +195,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         <CardTitle icon={Wand2}>이미지 변형</CardTitle>
         <Checkbox
           name="image_variation_enabled"
-          label="Azure OpenAI로 사진 변형 만들기"
+          label="gpt-image 로 사진 변형 만들기"
           description="사진은 검증된 변형본만 게시합니다. 끄거나 변형에 실패해도 원본으로 대신 게시하지 않습니다."
           defaultChecked={settings.image_variation_enabled}
         />

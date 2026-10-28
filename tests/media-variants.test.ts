@@ -287,7 +287,7 @@ describe('registered immutable media variants', () => {
 
   it.each([
     ['disabled', '설정에서 사진 변형이 꺼져 있습니다.'],
-    ['unconfigured', 'Azure OpenAI 설정을 확인해 주세요.'],
+    ['unconfigured', '이미지 API 설정을 확인해 주세요.'],
     ['video', '비디오는 변형하지 않습니다.'],
     ['cancelled', null],
   ])('skips %s requests without filesystem work or a lingering lease', async (reason, message) => {

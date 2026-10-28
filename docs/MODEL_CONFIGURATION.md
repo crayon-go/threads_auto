@@ -79,6 +79,21 @@ Every workflow in this app edits a source photo, so switching to text-only gener
 
 Also on 2026-10-24 the configured direct Azure resource host returned NXDOMAIN, so the default route cannot edit either until `AZURE_OPENAI_ENDPOINT` points at a live resource.
 
+### Gateway Becomes the Default (2026-10-28)
+
+The image route moved from direct Azure to the gateway, and the gateway now exposes `/images/edits`. `ftllab` is the default when `IMAGE_PROVIDER` is unset; `azure` remains for the old direct route (deployment listing still exists only there). The subscription key is stored in the ignored `.env.local` (0600) as `FTLLAB_APIM_KEY`, with `FTLLAB_IMAGE_DEPLOYMENTS=gpt-image-2.5-sunburst,gpt-image-2.5-flare` so Studio can pick flare as the fallback. There is no automatic switch to flare: a failed paid edit may already have been generated, so a retry on another deployment stays an explicit choice.
+
+Live checks with a synthetic 256x256 PNG (blue circle), prompt "add a small yellow star", `quality=low`, `n=1`, `size=1024x1024`, `output_format=png`:
+
+| Request | Result |
+|---|---|
+| `POST /images/edits` without `image` | 400 `missing_required_parameter` (route exists; was 404 on 10-24) |
+| sunburst edit | 200, 18.4s, usage in 289 (image 256) / out 196 tokens; circle kept, star added |
+| flare edit with `input_fidelity=high` | 400 `invalid_input_fidelity_model` |
+| flare edit without it | 200, 13.0s, same usage; circle kept, star added |
+
+So the client now omits `input_fidelity` for every `gpt-image-2.5-*` deployment, not just sunburst. Edit responses carry no `x-ms-deployment-name`; jobs keep recording the requested `model`. Identity preservation on real photos and high quality were not part of this check.
+
 ## Local Handling and Verification
 
 The supplied Azure key is stored only in the ignored `.env.local` (0600). The shell configuration and other credentials were not changed. After edits, restart from the project environment; exported shell variables can otherwise override `.env.local`. Keep `ENABLE_SCHEDULER=0` during verification.
