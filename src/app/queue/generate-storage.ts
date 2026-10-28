@@ -2,7 +2,7 @@ import { isUploadKey } from '../../lib/media/upload-rules'
 
 export const GENERATE_STORAGE_KEY = 'threads-auto:generation-draft:v1'
 export type GenerationDraft = { choice: { angle: string; voice: string; media: string }; topics: number; extra: string; pending: Record<string, string> | null }
-const media = ['none', 'auto', 'video', '1', '2', '3']
+const media = ['none', 'auto', 'video', 'person', 'scene']
 const angles = ['', 'free', 'question', 'daily', 'struggle', 'tip', 'progress']
 
 export function loadGenerationDraft(): GenerationDraft | null {
@@ -22,10 +22,10 @@ export function saveGenerationDraft(value: GenerationDraft): boolean {
 }
 
 export function generationFormSnapshot(data: FormData): Record<string,string> {
+  // Keep the form's own field order so a restored request is the identical payload.
   const out: Record<string,string> = {}
-  for (const key of ['request_id','angle','voice','media','topics','extra']) {
-    const value = data.get(key)
-    if (typeof value === 'string') out[key] = value
+  for (const [key, value] of data.entries()) {
+    if (['request_id','angle','voice','media','topics','extra'].includes(key) && typeof value === 'string' && !(key in out)) out[key] = value
   }
   return out
 }

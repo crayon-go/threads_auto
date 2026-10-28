@@ -59,7 +59,7 @@ export function ArchivedMedia({ assets, total }: { assets: ArchivedAssetView[]; 
           </div>
         )
       ) : null}
-      <p className="text-sm text-muted-foreground">삭제한 사진과 영상은 삭제함을 비우기 전까지 파일이 남아 있어 복원할 수 있습니다. 복원해도 글을 자동으로 승인하거나 게시하지 않습니다.</p>
+      <p className="text-sm text-muted-foreground">삭제함을 비우기 전까지 복원할 수 있습니다.</p>
       {assets.length === 0 ? <Card><p className="text-sm text-muted-foreground">삭제함이 비어 있습니다.</p></Card> : (
         <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {assets.map((asset) => (

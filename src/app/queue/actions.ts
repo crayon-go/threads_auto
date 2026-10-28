@@ -45,7 +45,8 @@ const generateSchema = z.object({
   angle: z.enum(ANGLE_KEYS, { error: '글의 결 값이 올바르지 않습니다.' }).nullable(),
   // 빈 문자열 = 결·사진 유무를 보고 서버가 고른다
   voice: z.enum(VOICE_KEYS, { error: '말투 값이 올바르지 않습니다.' }).nullable(),
-  media: z.enum(['auto', 'none', 'video', '1', '2', '3'], {
+  // 사진은 항상 1장이다. person = 인물 있는 사진, scene = 인물 없는 사진
+  media: z.enum(['auto', 'none', 'video', 'person', 'scene'], {
     error: '첨부 방식 값이 올바르지 않습니다.',
   }),
   extra: z.string().trim().max(500, '추가 지시는 500자 이하로 입력하세요.').nullable(),
@@ -114,9 +115,9 @@ export async function rememberGenerateOptions(patch: Partial<GenerateDefaults>):
   if (Object.keys(next).length) setSettings(next)
 }
 
-function toMediaPlan(v: string): MediaPlan {
-  if (v === '1' || v === '2' || v === '3') return Number(v) as 1 | 2 | 3
-  return v as 'auto' | 'none' | 'video'
+function toMediaPlan(v: string): { media: MediaPlan; subject?: 'person' | 'scene' } {
+  if (v === 'person' || v === 'scene') return { media: 1, subject: v }
+  return { media: v as 'auto' | 'none' | 'video' }
 }
 
 /** 승인 큐의 "AI 생성" 버튼. 새 초안을 하나 만들어 큐에 넣는다. */
@@ -141,11 +142,11 @@ export async function generatePostAction(
 
   // 주제마다 스타일이 다른 글 5개 — 서버가 뒤에서 둘씩 만들고, 다 되면 주제마다 하나를 고른다
   const { requestCandidates, STYLES_PER_TOPIC } = await import('@/lib/services/post-candidates')
-  const r = requestCandidates({ topics, angle: angle ?? undefined, media: toMediaPlan(media), extra: extra ?? undefined, requestKey })
+  const r = requestCandidates({ topics, angle: angle ?? undefined, ...toMediaPlan(media), extra: extra ?? undefined, requestKey })
   try { revalidateAll() } catch { /* The durable request receipt already records acceptance. */ }
   if (!r.ok) return { ok: false, message: r.error }
   if (r.reused) return { ok: true, message: `이미 접수된 주제 묶음 #${r.batchId}입니다. 추가 생성 없이 기존 결과를 확인했습니다.` }
-  return { ok: true, message: `주제 ${topics}개를 만들고 있습니다 (주제마다 스타일 ${STYLES_PER_TOPIC}개). 다 되면 주제마다 마음에 드는 스타일을 승인하세요. 그동안 다른 버튼은 그대로 쓸 수 있습니다.` }
+  return { ok: true, message: `주제 ${topics}개를 만들고 있습니다 (주제마다 스타일 ${STYLES_PER_TOPIC}개).` }
 }
 
 /**

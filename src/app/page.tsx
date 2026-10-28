@@ -168,7 +168,7 @@ export default function HomePage() {
               <EmptyState
                 icon={CalendarClock}
                 title="오늘 예약된 게시가 없습니다"
-                description="매일 00:05에 스케줄러가 그날의 게시 개수와 시각을 정합니다. 스케줄러가 정지 상태면 예약이 만들어지지 않습니다."
+                description="스케줄러가 매일 00:05에 정합니다"
               />
             ) : (
               <ol className="flex flex-col">

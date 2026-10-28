@@ -159,7 +159,6 @@ describe('Studio server-rendered UI', () => {
     expect(form).not.toContain('action=')
     expect(html).toContain('type="file"')
     expect(html).toContain('20MB')
-    expect(html).toContain('40MB')
     expect(html).toContain('실시간 조회하지 않습니다.')
   })
 

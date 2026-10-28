@@ -94,8 +94,8 @@ it('retains three old topics when ten new topics arrive, shows all styles and co
   for (let topic = 0; topic < 13; topic++) {
     for (let style = 0; style < 5; style++) expect(html).toContain(`stored-topic-${topic}-style-${style}`)
   }
-  expect(html).toContain('남은 주제·개별 글 13개')
-  expect(html).toContain('스타일 포함 65개 글')
+  expect(html).toContain('주제 13개')
+  expect(html).toContain('글 65개')
   expect(html).not.toMatch(/>주제 \d+<\/span>/)
 })
 

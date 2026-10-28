@@ -19,9 +19,7 @@ export function SyncProgress({ rows }: { rows: ReturnType<typeof listReplySyncFo
     <Card as="section">
       <CardTitle>답글 수집 진행</CardTitle>
       <p className="mb-3 text-xs text-muted-foreground">
-        미완료 게시물 중 최대 30개를 표시합니다. 읽은 페이지까지 저장되어 다음 자동 확인 또는 &quot;지금 확인&quot;으로 이어서 수집합니다.
-        중단된 게시물은 하루 뒤 처음부터 다시 수집합니다. 바로 다시 하려면 수집 위치를 초기화하세요. 이 화면을 여는 것만으로 API를 호출하거나 재시도하지 않습니다.
-        자동 확인은 스케줄러가 실행 중일 때만 동작합니다.
+        다음 확인 때 이어서 수집합니다. 중단된 글은 하루 뒤 처음부터 다시 수집합니다.
       </p>
       <ul className="flex flex-col gap-2">
         {incomplete.map((row) => (

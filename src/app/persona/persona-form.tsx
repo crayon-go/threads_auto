@@ -80,7 +80,7 @@ export function PersonaForm({ persona: initialPersona, version: initialVersion }
     <Card as="section">
       <CardTitle icon={UserRound}>작성자 페르소나</CardTitle>
       <p className="mb-3 text-xs text-muted-foreground">
-        배경에는 확인된 사실을, 말투에는 표현 방식을 적어 주세요. 말투 예시는 실제 경험으로 취급하지 않습니다. 저장하면 다음 생성부터 반영됩니다.
+        저장하면 다음 생성부터 반영됩니다.
       </p>
 
       <form onSubmit={(event) => {

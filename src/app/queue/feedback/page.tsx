@@ -23,13 +23,13 @@ export default async function FeedbackPage({ searchParams }: { searchParams: Pro
   const applied = writingFeedback()
   const activeCount = activeWritingFeedback().length
   return <>
-    <PageHeader title="피드백 관리" description="소재 선호를 취소하거나 글쓰기에 반영할 표현 의견을 수정합니다."
+    <PageHeader title="피드백 관리"
       action={<div className="flex flex-wrap gap-2"><LinkButton href="/queue">승인 큐</LinkButton><LinkButton href="/queue/history">생성 이력</LinkButton></div>} />
     <div className="flex flex-col gap-3">
       <Card as="section"><CardTitle>현재 본문에 반영되는 표현 의견</CardTitle>
         {applied.length ? <ul className="space-y-2 text-sm">{applied.map(line => <li key={line} className="border-l-2 border-primary pl-2">{line}</li>)}</ul>
           : <p className="text-sm text-muted-foreground">반영 중인 표현 피드백이 없습니다. 승인 큐에서 글에 의견을 남겨 주세요.</p>}
-        <p className="mt-2 text-xs text-muted-foreground">최신 수정 기록 {activeCount}건(최대 12건)을 참고하고 같은 문구는 한 번만 반영합니다. 소재 선호는 글쓰기의 금지 목록으로 사용하지 않습니다.</p>
+        <p className="mt-2 text-xs text-muted-foreground">최신 {activeCount}건(최대 12건) 반영</p>
       </Card>
       <Card><form method="get" className="flex flex-wrap items-end gap-2">
         <Field label="범위" htmlFor="feedback-scope"><Select id="feedback-scope" name="scope" defaultValue={scope}><option value="all">전체</option><option value="topic">소재 선호</option><option value="expression">표현 피드백</option></Select></Field>

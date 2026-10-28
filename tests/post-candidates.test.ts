@@ -131,6 +131,12 @@ it('discards a whole batch and releases its photos', async () => {
   expect(listDeletionRules()).toEqual([])
 })
 
+it('counts only photos with the chosen subject when a person or no-person photo is requested', () => {
+  mocks.usable.mockReturnValue([{ subject: 'person', active_variant_id: 1 }, { subject: 'scene', active_variant_id: 2 }, { subject: 'scene', active_variant_id: 3 }])
+  expect(requestCandidates({ topics: 2, media: 1, subject: 'person' })).toMatchObject({ ok: false, error: expect.stringContaining('인물 사진 2개가 필요한데 쓸 수 있는 것이 1개') })
+  expect(requestCandidates({ topics: 3, media: 1, subject: 'scene' })).toMatchObject({ ok: false, error: expect.stringContaining('인물 없는 사진 3개가 필요한데 쓸 수 있는 것이 2개') })
+})
+
 it('checks photo stock per topic, not per style, and counts failed topics', async () => {
   mocks.usable.mockReturnValue([{}, {}])
   expect(requestCandidates({ topics: 3, media: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('사진 3개가 필요한데 쓸 수 있는 것이 2개') })

@@ -7,12 +7,12 @@ export type TopicMediaContext = { slot: number; kind: 'image' | 'video' | 'none'
 export type PreparedTopicMedia = { media: Exclude<MediaPlan, 'auto'>; snapshots: MediaSnapshot[] }
 
 /** Choose once, show the exact final images to the planner, and pin their identity for writing. */
-export async function prepareCandidateMedia(count: number, requested: MediaPlan, assertActive: () => void) {
+export async function prepareCandidateMedia(count: number, requested: MediaPlan, assertActive: () => void, subject?: 'person' | 'scene') {
   const materials: PreparedTopicMedia[] = []
   const contexts: TopicMediaContext[] = []
   const images: ImageInput[] = []
   if (requested === 'none') return { materials: Array.from({ length: count }, () => ({ media: 'none' as const, snapshots: [] })), contexts, images }
-  const pool = listUsableAssets().filter(asset => asset.kind === 'video' || asset.active_variant_id !== null)
+  const pool = listUsableAssets().filter(asset => asset.kind === 'video' || (asset.active_variant_id !== null && (!subject || asset.subject === subject)))
     .map(asset => ({ asset, order: Math.random() })).sort((a, b) => a.order - b.order).map(item => item.asset)
   const selected = new Set<number>()
   for (let index = 0; index < count; index++) {

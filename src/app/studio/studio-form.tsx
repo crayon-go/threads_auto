@@ -6,7 +6,7 @@ import { Alert, Badge } from '@/components/ui'
 import { Button } from '@/components/button'
 import { Field, Input, Select, Textarea } from '@/components/form'
 import { AXIS_LABELS, randomVariationPrompt } from '@/lib/services/studio-prompt'
-import { BROWSER_UPLOAD_MAX_FILE_BYTES, BROWSER_UPLOAD_MAX_TOTAL_BYTES, validateBrowserUploads } from '@/lib/media/upload-rules'
+import { BROWSER_UPLOAD_MAX_FILE_BYTES, validateBrowserUploads } from '@/lib/media/upload-rules'
 import { FilePreview } from './source-preview'
 import { startGeneration, type StartResult } from './actions'
 
@@ -93,7 +93,7 @@ export function StudioForm({ models, disabled, onCreated }: {
     <div className="flex flex-col gap-3">
       <form onSubmit={submit} aria-busy={pending}>
         <fieldset disabled={pending} className="flex min-w-0 flex-col gap-3">
-          <Field label="원본 이미지" htmlFor="studio-image" hint={`JPG 또는 PNG. 파일당 ${BROWSER_UPLOAD_MAX_FILE_BYTES / 1024 / 1024}MB, 총 ${BROWSER_UPLOAD_MAX_TOTAL_BYTES / 1024 / 1024}MB 이하. 원본 한 장을 바탕으로 편집합니다.`}>
+          <Field label="원본 이미지" htmlFor="studio-image" hint={`JPG·PNG · ${BROWSER_UPLOAD_MAX_FILE_BYTES / 1024 / 1024}MB 이하`}>
             <input
               id="studio-image" name="image" type="file" accept=".jpg,.jpeg,.png" required
               onChange={(event) => {
@@ -137,13 +137,11 @@ export function StudioForm({ models, disabled, onCreated }: {
                 {QUALITY.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
               </Select>
             </Field>
-            <Field label="저장 폴더" htmlFor="studio-folder" hint="media/studio 안에 만들어집니다. 비우면 studio 바로 아래">
+            <Field label="저장 폴더" htmlFor="studio-folder" hint="비우면 media/studio 바로 아래">
               <Input id="studio-folder" name="folder" placeholder="예: 카페-배경" maxLength={60} value={folder} onChange={(event) => { inputChanged(); setFolder(event.target.value) }} className="!transition-none" />
             </Field>
           </div>
-          <Alert tone="info">
-            이미지 생성은 유료입니다. 비용과 소요 시간은 선택한 배포, 품질, 장수에 따라 달라지며 실제 청구액은 Azure에서 확인하세요.
-          </Alert>
+          <p className="text-xs text-muted-foreground">유료 작업입니다.</p>
           {unknownResponse ? <p className="text-xs text-muted-foreground">입력을 바꾸면 새 요청이 됩니다. 기존 요청 상태를 먼저 확인하세요.</p> : null}
           {state?.ok ? <p className="text-xs text-muted-foreground">입력은 그대로 유지했습니다. 아래 버튼을 다시 누르면 같은 설정으로 새 유료 작업을 만듭니다.</p> : null}
           <div>

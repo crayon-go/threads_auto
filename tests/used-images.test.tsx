@@ -24,7 +24,7 @@ beforeEach(() => {
 
 it('shows only media from published posts, newest first, with the published image and links', () => {
   const html = renderToStaticMarkup(<UsedImages page={1} />)
-  expect(html).toContain('사진과 영상 2개')
+  expect(html).toContain('>2개<')
   expect(html).not.toContain('synthetic caption 3')
   expect(html.indexOf('synthetic caption 2')).toBeLessThan(html.indexOf('synthetic caption 1'))
   expect(html).toContain('src="mock:/synthetic/media/generated/2.png?w=')

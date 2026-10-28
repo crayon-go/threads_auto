@@ -60,7 +60,6 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
     <>
       <PageHeader
         title="답글 승인 큐"
-        description="댓글에 달 답글 초안을 확인하고 승인·수정·거절합니다. 승인 전에는 게시되지 않습니다. 댓글 관리 화면의 '승인하고 게시'와 같은 초안입니다."
         action={<LinkButton href="/replies">댓글 관리</LinkButton>}
       />
       <div className="flex flex-col gap-3">

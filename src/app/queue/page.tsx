@@ -49,14 +49,17 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   // 첨부 선택지에 실제 재고를 보여 준다 — 없는 사진을 고르고 나서야 알게 되는 걸 막는다.
   // 검사를 통과한 것만 센다 (검사 대기·격리된 사진은 배정되지 않는다)
   const usable = listUsableAssets()
-  const inboxImages = usable.filter((a) => a.kind === 'image' && a.active_variant_id !== null).length
+  const images = usable.filter((a) => a.kind === 'image' && a.active_variant_id !== null)
+  const personImages = images.filter((a) => a.subject === 'person').length
+  const sceneImages = images.filter((a) => a.subject === 'scene').length
   const inboxVideos = usable.filter((a) => a.kind === 'video').length
+  // 예전 저장값(사진 1~3장)은 고를 수 없게 됐으므로 자동으로 보여 준다
+  const savedMedia = ['none', 'auto', 'person', 'scene', 'video'].includes(settings.generate_media) ? settings.generate_media : 'auto'
 
   return (
     <>
       <PageHeader
         title="메시지 승인 큐"
-        description="생성된 글과 이어쓰기를 확인하고 승인하거나 고치거나 삭제합니다. 승인 전에는 게시되지 않습니다. 댓글에 다는 답글은 답글 승인 큐에 있습니다."
         action={<div className="flex flex-wrap gap-2"><LinkButton href="/posts">직접 작성</LinkButton><LinkButton href="/queue/history">생성 이력</LinkButton></div>}
       />
       <div className="flex flex-col gap-3">
@@ -71,25 +74,24 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
         ) : null}
         {settings.auto_publish ? (
           <Alert tone="warn" title="자동 게시 모드가 켜져 있습니다">
-            스케줄러가 만든 글은 이 큐를 거치지 않고 바로 게시됩니다. 아래에서 직접 생성한 글은
-            자동 게시 모드여도 항상 승인을 거칩니다. 설정에서 끌 수 있습니다.
+            스케줄러가 만든 글은 이 큐를 거치지 않고 바로 게시됩니다.
           </Alert>
         ) : null}
 
         <GeneratePanel
           claudeReady={isClaudeConfigured()}
-          inboxImages={inboxImages}
+          personImages={personImages}
+          sceneImages={sceneImages}
           inboxVideos={inboxVideos}
           defaults={{
             angle: settings.generate_angle,
             voice: settings.generate_voice,
-            media: settings.generate_media,
+            media: savedMedia,
           }}
         />
 
         {query.post === undefined ? <p className="text-sm text-muted-foreground">
-          남은 주제·개별 글 {new Set(posts.map((p) => p.topic_group ?? p.id)).size}개 · 스타일 포함 {posts.length}개 글.
-          새 주제를 생성하면 기존 주제에 추가됩니다.
+          주제 {new Set(posts.map((p) => p.topic_group ?? p.id)).size}개 · 글 {posts.length}개
         </p> : null}
 
         {batches.map((b) => {
@@ -149,7 +151,6 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
             <EmptyState
               icon={Inbox}
               title="승인 대기 중인 글이 없습니다"
-              description="스케줄러가 예약 시각에 맞춰 글을 생성하면 여기에 쌓입니다. 지금 직접 써 보려면 게시물 화면의 수동 작성을 쓰세요."
             />
           </Card>
         ) : (

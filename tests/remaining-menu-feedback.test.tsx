@@ -53,7 +53,7 @@ it.each(['persona', 'schedule'] as const)('pairs dirty %s inputs with their vers
   const { rerender } = render(view(false))
   const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '변형 프롬프트') as HTMLTextAreaElement
   fireEvent.input(input, { target: { value: 'Dirty input' } })
-  if (kind === 'schedule') fireEvent.change(screen.getByLabelText('하루 본글 상한 (최대)'), { target: { value: '4' } })
+  if (kind === 'schedule') fireEvent.change(screen.getByLabelText('하루 최대 글 수'), { target: { value: '4' } })
   rerender(view(true))
   expect(input.value).toBe('Dirty input')
   const form = input.closest('form')!

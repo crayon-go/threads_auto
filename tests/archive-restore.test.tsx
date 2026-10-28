@@ -27,7 +27,7 @@ describe('archived media SSR', () => {
     expect(html.match(/>미사용</g)).toHaveLength(1)
     expect(html.match(/>사용 완료</g)).toHaveLength(1)
     expect(html.match(/목록에 복원/g)).toHaveLength(2)
-    expect(html).toContain('복원해도 글을 자동으로 승인하거나 게시하지 않습니다.')
+    expect(html).toContain('삭제함을 비우기 전까지 복원할 수 있습니다.')
     expect(html.match(/삭제함 비우기/g)).toHaveLength(1)
     expect(html).not.toContain('완전 삭제')
     expect(html).toContain('href="/synthetic/full"')

@@ -945,7 +945,7 @@ export type MediaPlan = 'auto' | 'none' | 'video' | 1 | 2 | 3
  *
  * **inbox 재고를 먼저 본다** — 사진이 없는데 이미지 글로 정하면 텍스트 전용으로 떨어지고,
  * 그러면 "사진과 이어지는 글" 프롬프트가 헛돌게 된다. 재고를 보고 정하면 그 낭비가 없다.
- * 캐러셀(2~3장)은 재고를 빨리 소진하므로 여유가 있을 때만 고른다.
+ * 사진 글은 항상 1장이다 (2026-10-29 사용자 결정 — 캐러셀은 자동으로 고르지 않는다).
  */
 export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 {
   if (plan !== 'auto') return plan
@@ -961,8 +961,6 @@ export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 
   // 비디오는 귀한 자원이라 있을 때 낮은 확률로만 쓴다 (사진 글이 꾸준한 편이 낫다)
   if (videos > 0 && Math.random() < 0.25) return 'video'
   if (images === 0) return 'none'
-  // 캐러셀은 재고가 넉넉할 때만 — 사진 한 장씩 오래 쓰는 편이 계정 운영에 유리하다
-  if (images >= 5 && Math.random() < 0.3) return images >= 6 ? 3 : 2
   return 1
 }
 

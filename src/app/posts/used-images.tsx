@@ -24,7 +24,7 @@ export function UsedImages({ page }: { page: number }) {
 
   return (
     <>
-      <PageHeader title="사용한 이미지" description={`게시된 글에 올라간 사진과 영상 ${total}개. 게시 기록이라 삭제하거나 다시 쓰지 않습니다.`} />
+      <PageHeader title="사용한 이미지" description={`${total}개`} />
       <div className="mb-3 flex gap-2">
         <LinkButton href="/posts">게시물 목록</LinkButton>
         {page > 1 ? <LinkButton href={page === 2 ? '/posts?view=images' : `/posts?view=images&page=${page - 1}`}>이전</LinkButton> : null}

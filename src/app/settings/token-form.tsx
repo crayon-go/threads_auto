@@ -66,7 +66,7 @@ export function TokenForm({
         <Field
           label={hasToken ? '토큰 교체' : '액세스 토큰 붙여넣기'}
           htmlFor="token"
-          hint="Meta 앱 대시보드 → Threads API → Settings → User Token Generator 에서 발급합니다. (docs/SETUP_META.md)"
+          hint="Meta 앱 대시보드 → Threads API → User Token Generator 에서 발급"
         >
           <Input
             id="token"
@@ -147,18 +147,11 @@ export function TokenForm({
         <p className="mt-1 text-xs text-muted-foreground">
           {metaAppReady && validRedirectUri ? (
             <>
-              Meta 대시보드에 등록한 Redirect URI 와{' '}
-              <code className="font-mono">{redirectUri}</code> 가 한 글자도 다르지 않아야 합니다.
-              HTTPS 로 접속한 상태여야 하므로 <code className="font-mono">npm run dev:https</code>{' '}
-              로 실행하세요.
+              HTTPS(<code className="font-mono">npm run dev:https</code>)로 접속해야 합니다.
             </>
           ) : (
             <>
-              <code className="font-mono">.env.local</code> 의{' '}
-              <code className="font-mono">META_APP_ID</code> /{' '}
-              <code className="font-mono">META_APP_SECRET</code> 와 유효한 HTTPS{' '}
-              <code className="font-mono">THREADS_REDIRECT_URI</code> 를 채우면 사용할 수 있습니다.
-              토큰 붙여넣기만으로도 모든 기능이 동작하므로 필수는 아닙니다.
+              Meta 앱 설정과 HTTPS <code className="font-mono">THREADS_REDIRECT_URI</code> 가 있어야 합니다.
             </>
           )}
         </p>

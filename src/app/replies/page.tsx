@@ -126,7 +126,6 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         title="댓글 관리"
-        description="내 글에 달린 댓글을 글별로 모아 봅니다. 댓글에는 한 번만 답글을 달고, 대댓글에는 답글을 달지 않습니다. 만남·연락처·신상 질문과 사진·정체를 의심하는 댓글은 표시만 합니다."
         action={
           <div className="flex flex-wrap items-start justify-end gap-2">
             <BulkDraftButton scope="all" ids={draftTargets} claudeReady={claudeReady} label="AI 답글 초안 모두 만들기" queued={queuedDrafts} batch={work.batch} />
@@ -200,7 +199,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                 query.reply !== undefined ? '댓글 ID를 확인하거나 전체 댓글 목록으로 돌아가세요.'
                   : filter !== 'all' ? '다른 필터를 선택하거나 "지금 확인"으로 새 댓글을 가져오세요.'
                     : canCallApi
-                      ? `최근 ${REPLY_LOOKBACK_DAYS}일 안에 게시한 글에 댓글이 달리면 여기에 쌓입니다. 스케줄러가 꺼져 있으면 "지금 확인"을 눌러 가져오세요.`
+                      ? `최근 ${REPLY_LOOKBACK_DAYS}일 안에 올린 글의 댓글이 여기에 쌓입니다.`
                       : '토큰을 등록하면 댓글 확인 잡이 설정한 주기마다 내 게시물의 댓글을 가져옵니다.'
               }
             />

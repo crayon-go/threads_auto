@@ -31,7 +31,7 @@ export default async function GenerationHistoryPage({ searchParams }: { searchPa
   const detail = !error && batchId ? generationHistoryDetail(batchId, pageNumber(params.callsPage)) : null
   const list = !error && !batchId ? listGenerationHistory({ status, from: range.from, to: range.to, page: pageNumber(params.page) }) : null
   return <>
-    <PageHeader title={batchId ? `생성 이력 #${batchId}` : '생성 이력'} description="승인 큐를 정리한 뒤에도 생성 결과와 사용량을 확인합니다."
+    <PageHeader title={batchId ? `생성 이력 #${batchId}` : '생성 이력'}
       action={<div className="flex flex-wrap gap-2"><LinkButton href="/queue">승인 큐</LinkButton><LinkButton href="/queue/feedback">피드백 관리</LinkButton></div>} />
     <div className="flex flex-col gap-3">
       {error ? <Alert tone="warn">{error}<div className="mt-2"><LinkButton href="/queue/history">필터 초기화</LinkButton></div></Alert> : batchId ? <>

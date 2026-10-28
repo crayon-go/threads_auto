@@ -444,7 +444,7 @@ export function QueueCard({
           ) : null}
           {rejecting && !isReply && !variant ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              삭제하면 이 글은 바로 지워지고 게시물 기록에도 남지 않습니다. 사유를 적으면 다음 글을 쓸 때 참고하고, 비우면 아무 데도 반영하지 않습니다. 붙어 있던 사진은 다시 쓸 수 있는 사진으로 돌아갑니다.
+              사유를 적으면 다음 글을 쓸 때 참고합니다.
             </p>
           ) : null}
 

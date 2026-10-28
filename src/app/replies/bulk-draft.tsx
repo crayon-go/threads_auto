@@ -84,7 +84,7 @@ export function BulkDraftButton({ scope, ids, claudeReady, label, queued, batch 
         !claudeReady ? 'Claude 키가 설정되지 않았습니다'
           : busy ? '초안을 만드는 중입니다. 끝나면 다시 누를 수 있습니다'
             : ids.length === 0 ? '초안을 만들 댓글이 없습니다'
-              : `초안이 없는 생성 대기 댓글 ${ids.length}개에 초안을 만듭니다. 판정 전인 댓글은 먼저 스팸·주의를 확인합니다. 초안마다 Claude 호출 비용이 들고, 모두 승인 대기로 남습니다.`
+              : `초안 없는 댓글 ${ids.length}개에 초안을 만듭니다. 모두 승인 대기로 남습니다.`
       }
       onClick={() => send(() => bulkDraftAction(ids))}
     >

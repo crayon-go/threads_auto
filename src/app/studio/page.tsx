@@ -28,7 +28,7 @@ export default async function StudioPage() {
     <>
       <PageHeader
         title="이미지 생성"
-        description={`사진과 프롬프트로 1~8장을 만듭니다. 결과는 ${relativeToProject(STUDIO_DIR)} 에 저장됩니다.`}
+        description={`저장 위치: ${relativeToProject(STUDIO_DIR)}`}
       />
 
       <div className="flex flex-col gap-3">

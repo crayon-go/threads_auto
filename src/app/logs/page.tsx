@@ -77,7 +77,6 @@ export default async function LogsPage({
     <>
       <PageHeader
         title="활동 로그"
-        description="자동화가 무엇을 했고 어디서 실패했는지 확인합니다."
       />
 
       <div className="flex flex-col gap-3">

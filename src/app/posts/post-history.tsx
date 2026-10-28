@@ -32,13 +32,13 @@ const VIEWS: Record<QueueKind, { path: string; title: string; description: strin
   post: {
     path: '/posts',
     title: '메시지',
-    description: '내가 올리는 글과 이어쓰기의 생성·게시 이력과 성과를 확인합니다. 댓글에 단 답글은 내 답글 메뉴에 있습니다.',
+    description: '',
     empty: '위에서 직접 작성하거나, 스케줄러가 생성한 글이 게시되면 여기에 이력이 남습니다.',
   },
   reply: {
     path: '/my-replies',
     title: '내 답글',
-    description: '댓글에 단 내 답글의 게시 현황입니다. 어느 댓글에 단 답인지 함께 보여 줍니다.',
+    description: '',
     empty: '댓글 관리에서 답글을 승인하고 게시하면 여기에 이력이 남습니다.',
   },
 }
@@ -70,7 +70,7 @@ export async function PostHistory({ kind, query }: { kind: QueueKind; query: { p
     <>
       <PageHeader
         title={view.title}
-        description={isMockMode() ? '모의 모드입니다 — 실제로 Threads에 올라가지 않습니다.' : view.description}
+        description={isMockMode() ? '모의 모드입니다 — 실제로 Threads에 올라가지 않습니다.' : view.description || undefined}
       />
 
       <div className="flex flex-col gap-3">

@@ -131,14 +131,13 @@ export default function AnalyticsPage() {
     <>
       <PageHeader
         title="분석"
-        description="팔로워·조회수 추이와 어떤 글이 잘 먹혔는지 확인합니다."
         action={<CollectButton canCallApi={canCallApi} />}
       />
 
       <div className="flex flex-col gap-3">
         {!canCallApi ? (
           <Alert tone="warn" title="토큰이 없어 지표를 수집할 수 없습니다">
-            설정에서 토큰을 등록하세요. 자동 수집은 스케줄러가 실행 중이고 API를 사용할 수 있을 때 6시간 주기로 시도합니다.
+            설정에서 토큰을 등록하세요.
           </Alert>
         ) : null}
 
@@ -182,7 +181,7 @@ export default function AnalyticsPage() {
               description={
                 trend.length === 0
                   ? '스케줄러 실행 중에는 6시간 주기로 수집을 시도합니다. 수동으로 확인하려면 "지금 수집"을 누르세요.'
-                  : `현재 스냅샷 ${trend.length}건. ${MIN_POINTS}건 이상 모이면 추이 차트를 표시합니다. 자동 수집에는 스케줄러 실행과 정상 API 연결이 필요합니다.`
+                  : `스냅샷 ${trend.length}건 · ${MIN_POINTS}건 이상 모이면 차트를 보여 줍니다`
               }
             />
           ) : (
@@ -208,7 +207,6 @@ export default function AnalyticsPage() {
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                값이 없는 지표는 0으로 간주하지 않습니다. 수집 전체가 실패하면 스냅샷이 남지 않을 수 있으므로 마지막 수집 시각과 활동 로그도 확인하세요.
                 조회수는 좋아요·답글보다 값이 훨씬 커서 아래쪽 두 선이 낮게 눌려 보일 수 있습니다.
               </p>
             </div>
@@ -274,7 +272,6 @@ export default function AnalyticsPage() {
             <EmptyState
               icon={MessageSquare}
               title="아직 비교할 글이 없습니다"
-              description="말투를 기록하기 시작한 뒤에 게시된 글부터 집계됩니다. 어느 말투가 이 계정에 맞는지 숫자로 보입니다."
             />
           ) : (
             <Table>
@@ -319,7 +316,6 @@ export default function AnalyticsPage() {
             <EmptyState
               icon={Sparkles}
               title="아직 고른 스타일이 없습니다"
-              description="메시지 승인 큐에서 주제마다 스타일 하나를 승인하면 여기에 쌓입니다. 어떤 상황에서 어떤 스타일을 고르는지 보입니다."
             />
           ) : (
             <>
@@ -370,7 +366,7 @@ export default function AnalyticsPage() {
             <EmptyState
               icon={BarChart3}
               title="수집된 게시물 지표가 없습니다"
-              description="스케줄러 실행 중 6시간 주기로 최근 30일 게시물 중 최대 40개의 지표 수집을 시도합니다. 수동으로는 '지금 수집'을 사용하세요."
+              description="6시간마다 수집합니다. 지금 보려면 '지금 수집'을 누르세요."
             />
           ) : (
             <>
@@ -438,7 +434,7 @@ export default function AnalyticsPage() {
             <EmptyState
               icon={Clock}
               title="시간대를 비교하기에 글이 적습니다"
-              description={`서로 다른 시각에 게시된 글이 ${MIN_POINTS}개 시간대 이상 모이면 어느 시간대가 잘 먹혔는지 비교합니다. 현재 ${hourRows.length}개 시간대.`}
+              description={`${MIN_POINTS}개 시간대 이상 모이면 비교합니다 (현재 ${hourRows.length}개)`}
             />
           ) : (
             <>

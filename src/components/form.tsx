@@ -110,3 +110,54 @@ export function Checkbox({
     </label>
   )
 }
+
+/**
+ * 몇 개 안 되는 선택지를 한눈에 보이게 펼친 라디오 묶음. 셀렉트를 열어 봐야 알 수 있는 것보다
+ * 지금 무엇이 골라졌는지 바로 보인다. count 를 주면 옆에 재고를 붙이고, disabled 면 고를 수 없다.
+ */
+export function ChoiceGroup<T extends string>({
+  name,
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+}: {
+  name: string
+  label: string
+  value: T
+  options: readonly { value: T; label: string; count?: number; disabled?: boolean }[]
+  onChange: (value: T) => void
+  disabled?: boolean
+}) {
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-1" disabled={disabled}>
+      <legend className="mb-1 text-xs font-medium text-foreground">{label}</legend>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map((o) => {
+          const checked = o.value === value
+          return (
+            <label
+              key={o.value}
+              className={`inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] border px-3 text-[15px] transition-colors duration-[180ms] has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring md:min-h-[36px] ${
+                checked ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border bg-card text-foreground hover:bg-muted'
+              }`}
+            >
+              <input
+                type="radio"
+                name={name}
+                value={o.value}
+                checked={checked}
+                disabled={o.disabled}
+                onChange={() => onChange(o.value)}
+                className="sr-only"
+              />
+              {o.label}
+              {o.count !== undefined ? <span className="tnum text-xs font-normal text-muted-foreground">{o.count}</span> : null}
+            </label>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+}

@@ -10,7 +10,7 @@ export function QualityPanel({ data }: { data: ReturnType<typeof generationQuali
       <div><dt className="text-muted-foreground">두 번 이상 작성한 글</dt><dd className="mt-1 font-mono text-lg">{data.repeatedPosts}개</dd></div>
       <div><dt className="text-muted-foreground">같은 글의 추가 작성 요청</dt><dd className="mt-1 font-mono text-lg">{data.extraWrites}회</dd></div>
     </dl>
-    <p className="mt-2 text-xs text-muted-foreground">선택한 기간의 기록 기준입니다. 작성 횟수는 성공한 AI 작성 호출을 세며 자동 재요청도 포함합니다. 수동 수정 횟수나 게시 성공률은 아닙니다.</p>
+    <p className="mt-2 text-xs text-muted-foreground">작성 횟수는 성공한 AI 호출 수입니다(자동 재요청 포함).</p>
     <div className="mt-3 grid gap-3 md:grid-cols-2">
       <div><h3 className="mb-1 text-sm font-semibold">남아 있는 피드백</h3>
         {data.feedback.length ? <ul className="space-y-1 text-sm">{data.feedback.map(row => <li key={row.kind}>{FEEDBACK_LABELS[row.kind as FeedbackKind] ?? row.kind} <span className="font-mono">{row.count}건</span></li>)}</ul>

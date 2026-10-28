@@ -77,7 +77,7 @@ export default async function MediaPage({
       (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
     const shown = rows.slice(0, 50)
     return <>
-      <PageHeader title="삭제함" description={`총 ${archivedCount}개. 삭제한 사진과 영상을 복원하거나, 삭제함을 비워 완전히 지웁니다.`} />
+      <PageHeader title="삭제함" description={`${archivedCount}개`} />
       <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton>
         {params.before ? <LinkButton href="/media?view=archived">처음으로</LinkButton> : null}</div>
       <ArchivedMedia total={archivedCount} assets={shown.map((asset) => ({
@@ -95,7 +95,7 @@ export default async function MediaPage({
       WHERE a.deleted_at IS NULL AND a.set_aside_at IS NOT NULL ORDER BY a.set_aside_at DESC, a.id DESC`).all() as
       (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
     return <>
-      <PageHeader title="보관한 사진" description={`총 ${rows.length}개. 프로필 사진처럼 글 밖에서 쓴 사진입니다. 여기 있는 동안은 글에 배정되지 않고, 보관 해제하면 라이브러리로 돌아갑니다.`} />
+      <PageHeader title="보관한 사진" description={`${rows.length}개 · 글에 배정되지 않습니다`} />
       <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton></div>
       <AsideMedia assets={rows.map((a) => {
         const file = a.variant_path ?? a.path
@@ -269,7 +269,7 @@ export default async function MediaPage({
     <>
       <PageHeader
         title="미디어"
-        description="media/inbox_person 은 인물, media/inbox 는 인물 없음으로 등록됩니다. 게시에 쓴 사진은 게시물 → 사용한 이미지로 옮겨 갑니다. 프로필 사진처럼 글 밖에서 쓴 사진은 '보관' 을 누르면 보관한 사진으로 옮겨져 글에 쓰이지 않습니다. 삭제하면 삭제함으로 옮겨지고, 삭제함을 비울 때 완전히 지워집니다."
+        description="media/inbox_person = 인물 · media/inbox = 인물 없음"
       />
 
       <div className="flex flex-col gap-3">

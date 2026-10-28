@@ -22,7 +22,6 @@ export default async function PersonaPage() {
     <>
       <PageHeader
         title="페르소나"
-        description="글과 답글을 쓰는 사람이 누구인지 정합니다. 생성 프롬프트에 그대로 들어갑니다."
         action={<LinkButton href="/queue/feedback">피드백 관리</LinkButton>}
       />
 

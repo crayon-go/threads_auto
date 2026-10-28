@@ -42,7 +42,9 @@ const STALE_MINUTES = 30
 declare global { var __threadsAutoCandidateBatches: Set<number> | undefined }
 const running = globalThis.__threadsAutoCandidateBatches ??= new Set<number>()
 
-export type CandidateRequest = { topics: number; angle?: PostAngle; media: MediaPlan; extra?: string; requestKey?: string }
+/** 사진 첨부일 때 인물 있는 사진('person')만, 또는 인물 없는 사진('scene')만 쓴다. 생략하면 구분하지 않는다. */
+export type PhotoSubject = 'person' | 'scene'
+export type CandidateRequest = { topics: number; angle?: PostAngle; media: MediaPlan; subject?: PhotoSubject; extra?: string; requestKey?: string }
 
 /** An explicit choice is respected; automatic batches are not forced into five story templates. */
 export function topicAngles(count: number, angle?: PostAngle): PostAngle[] {
@@ -54,8 +56,10 @@ function stockError(req: CandidateRequest): string | null {
   if (req.media === 'auto' || req.media === 'none') return null
   const plan = resolveMediaPlan(req.media)
   const need = plan === 'video' ? req.topics : (plan as number) * req.topics
-  const have = listUsableAssets(plan === 'video' ? 'video' : 'image').filter(asset => plan === 'video' || asset.active_variant_id !== null).length
-  return have < need ? `주제 ${req.topics}개에 ${plan === 'video' ? '영상' : '사진'} ${need}개가 필요한데 쓸 수 있는 것이 ${have}개뿐입니다. 주제 수를 줄이거나 첨부를 바꾸세요.` : null
+  const have = listUsableAssets(plan === 'video' ? 'video' : 'image')
+    .filter(asset => plan === 'video' || (asset.active_variant_id !== null && (!req.subject || asset.subject === req.subject))).length
+  const label = plan === 'video' ? '영상' : req.subject === 'person' ? '인물 사진' : req.subject === 'scene' ? '인물 없는 사진' : '사진'
+  return have < need ? `주제 ${req.topics}개에 ${label} ${need}개가 필요한데 쓸 수 있는 것이 ${have}개뿐입니다. 주제 수를 줄이거나 첨부를 바꾸세요.` : null
 }
 
 export function requestCandidates(req: CandidateRequest): { ok: true; batchId: number; reused?: boolean } | { ok: false; error: string } {
@@ -63,7 +67,7 @@ export function requestCandidates(req: CandidateRequest): { ok: true; batchId: n
   if (req.requestKey !== undefined && !isUploadKey(req.requestKey)) return { ok: false, error: '생성 요청 번호가 올바르지 않습니다. 화면을 새로고침하세요.' }
   const db = getDb()
   const key = req.requestKey ? `candidate_request:${req.requestKey}` : null
-  const fingerprint = createHash('sha256').update(JSON.stringify([req.topics, req.angle ?? null, req.media, req.extra?.trim() || null])).digest('hex')
+  const fingerprint = createHash('sha256').update(JSON.stringify([req.topics, req.angle ?? null, req.media, req.extra?.trim() || null, ...(req.subject ? [req.subject] : [])])).digest('hex')
   const result = db.transaction(() => {
     const saved = key ? db.prepare('SELECT value FROM work_state WHERE key=?').get(key) as { value: string } | undefined : undefined
     if (saved) {
@@ -92,7 +96,7 @@ async function runBatch(batchId: number, req: CandidateRequest): Promise<void> {
     const db = getDb()
     const angles = topicAngles(req.topics, req.angle)
     setCandidateStage(batchId, 'media')
-    const material = await prepareCandidateMedia(req.topics, req.media, () => assertCandidateActive(batchId))
+    const material = await prepareCandidateMedia(req.topics, req.media, () => assertCandidateActive(batchId), req.subject)
     setCandidateStage(batchId, 'planning')
     // Plan the whole batch together so parallel writers know their distinct idea.
     const briefs = await planTopicBriefs({ count: req.topics, extra: req.extra, media: req.media,

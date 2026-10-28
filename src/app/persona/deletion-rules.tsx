@@ -34,7 +34,7 @@ export function DeletionRules({ rules }: { rules: RuleView[] }) {
     <Card as="section">
       <CardTitle>쓰지 말 것</CardTitle>
       <p className="mb-3 text-xs text-muted-foreground">
-        승인 큐에서 사유를 적고 지운 글의 사유가 모입니다. 같은 사유는 한 줄로 합치고 횟수만 올립니다. 다음 글과 이어쓰기를 쓸 때 이 목록을 참고합니다.
+        지운 글의 사유가 모이고, 다음 글을 쓸 때 참고합니다.
       </p>
       {rules.length === 0 ? (
         <p className="mb-3 text-[15px] text-muted-foreground">아직 없습니다. 승인 큐에서 사유를 적고 지우거나 아래에 직접 더하세요.</p>

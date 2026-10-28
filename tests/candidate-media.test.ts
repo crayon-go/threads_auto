@@ -31,3 +31,16 @@ it('does not provide a plan with images changed during preview preparation', asy
   mock.verify.mockRejectedValueOnce(new Error('Synthetic file change'))
   await expect(prepareCandidateMedia(1, 1, () => {})).rejects.toThrow('Synthetic file change')
 })
+
+it('picks only photos of the requested subject', async () => {
+  mock.assets.mockReturnValue([
+    { id: 1, kind: 'image', active_variant_id: 1, category: null, subject: 'person' },
+    { id: 2, kind: 'image', active_variant_id: 2, category: null, subject: 'scene' },
+    { id: 3, kind: 'image', active_variant_id: 3, category: null, subject: 'person' },
+  ])
+  const people = await prepareCandidateMedia(2, 1, () => {}, 'person')
+  expect(people.materials.flatMap(m => m.snapshots.map(s => s.assetId)).sort()).toEqual([1, 3])
+  const scenes = await prepareCandidateMedia(1, 1, () => {}, 'scene')
+  expect(scenes.materials[0].snapshots.map(s => s.assetId)).toEqual([2])
+  await expect(prepareCandidateMedia(2, 1, () => {}, 'scene')).rejects.toThrow('첨부가 부족')
+})

@@ -202,7 +202,7 @@ describe('Studio mounted interactions (mocked actions only)', () => {
     const model = screen.getByLabelText<HTMLSelectElement>('모델')
     expect(model.value).toBe('gpt-image-2.5-sunburst')
     expect(new FormData(model.closest('form')!).get('model')).toBe('gpt-image-2.5-sunburst')
-    expect(screen.getByText(/이미지 생성은 유료입니다/).textContent).not.toContain('$')
+    expect(screen.getByText(/유료 작업입니다/).textContent).not.toContain('$')
     fireEvent.change(model, { target: { value: 'gpt-image-2' } })
     expect(model.value).toBe('gpt-image-2')
     expect(actions.startGeneration).not.toHaveBeenCalled()

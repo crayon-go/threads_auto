@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, Clock, KeyRound, Plug, RefreshCw, Timer, XCircle } from 'lucide-react'
+import { Ban, CheckCircle2, ChevronRight, Clock, Image as ImageIcon, KeyRound, MessageSquare, Plug, RefreshCw, Send, Timer, XCircle, type LucideIcon } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle, PageHeader } from '@/components/ui'
 import { ScheduleForm } from './schedule-form'
 import { TokenForm } from './token-form'
@@ -8,7 +8,6 @@ import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { tokenStatus } from '@/lib/services/token-status'
 import { tokenAutoRefreshState } from '@/lib/services/token-autorefresh'
 import {
-  claudeBackend,
   integrationReadiness,
   isMockMode,
   isSchedulerEnabled,
@@ -16,8 +15,9 @@ import {
   optionalEnv,
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
-import { imageDeployments, imageEnvNames, imageProvider, isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { imageEnvNames, imageProvider, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
+import type { JobGroup } from '@/lib/scheduler/jobs'
 import { apiBlockedAt, apiPause } from '@/lib/api-block'
 import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
@@ -32,13 +32,7 @@ export default async function SettingsPage({
   const settings = getSettings()
   const token = tokenStatus(settings)
   const ready = integrationReadiness()
-  const backend = claudeBackend()
-  // Bedrock 과 1st party 는 모델 ID 형식이 다르므로(global. 접두사) 실제 값을 보여 준다.
-  const claudeModel =
-    optionalEnv('CLAUDE_MODEL') ??
-    (backend === 'bedrock' ? 'global.anthropic.claude-opus-5-5' : 'claude-opus-5-5')
   const provider = imageProvider()
-  const imageDeployment = imageDeployments()[0]
   // 이 프로세스에서 실제로 등록됐는지 — ENABLE_SCHEDULER 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
@@ -59,71 +53,87 @@ export default async function SettingsPage({
 
   return (
     <>
-      <PageHeader
-        title="설정"
-        description="게시 스케줄, 연동 상태, 토큰을 관리합니다. 페르소나는 왼쪽 메뉴의 '페르소나' 에서 편집합니다."
-      />
+      <PageHeader title="설정" />
 
       <div className="flex flex-col gap-3">
         <Card as="section">
           <CardTitle icon={Plug}>연동 상태</CardTitle>
-          <p className="mb-3 text-xs text-muted-foreground">
-            환경변수는 <code className="font-mono">.env.local</code> 에서 설정합니다. 값을 바꾼 뒤에는
-            서버를 재시작해야 반영됩니다.
-          </p>
-          <ul className="grid gap-1.5 md:grid-cols-2">
-            <ReadyRow
-              ok={ready.anthropic}
-              label={
-                backend === 'bedrock'
-                  ? 'Claude (AWS Bedrock)'
-                  : backend === 'anthropic'
-                    ? 'Claude (Anthropic API)'
-                    : 'Claude API 키'
-              }
-              hint={
-                backend === 'bedrock'
-                  ? `AWS_BEARER_TOKEN_BEDROCK · ${optionalEnv('BEDROCK_REGION') ?? 'ap-northeast-2'} · ${claudeModel}`
-                  : backend === 'anthropic'
-                    ? `ANTHROPIC_API_KEY · ${claudeModel}`
-                    : 'AWS_BEARER_TOKEN_BEDROCK 또는 ANTHROPIC_API_KEY — 글·답글 생성'
-              }
-            />
-            <ReadyRow
-              ok={isAzureImageConfigured()}
-              label={provider === 'ftllab' ? '이미지 (FTL Lab 게이트웨이)' : provider === 'azure' ? 'Azure OpenAI 이미지' : '이미지 API'}
-              hint={!provider ? 'IMAGE_PROVIDER 는 azure 또는 ftllab' : isAzureImageConfigured() && imageDeployment
-                ? `${imageDeployment} · 사진 변형` : `${imageEnvNames().join(' / ')} · 사진 변형`}
-            />
-            <ReadyRow
-              ok={ready.metaApp}
-              label="Meta 앱"
-              hint="META_APP_ID / META_APP_SECRET — OAuth·토큰 교환에 필요"
-            />
-            <ReadyRow
-              ok={ready.r2}
-              label="Cloudflare R2"
-              hint="R2_* — 이미지·비디오 공개 URL 발급"
-            />
+          <ul className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+            <StatusTile ok={ready.anthropic} label="글 생성 AI" state={ready.anthropic ? '연결됨' : '미설정'}
+              missing={ready.anthropic ? undefined : 'AWS_BEARER_TOKEN_BEDROCK'} />
+            <StatusTile ok={isAzureImageConfigured()} label="사진 변형 AI" state={isAzureImageConfigured() ? '연결됨' : '미설정'}
+              missing={isAzureImageConfigured() ? undefined : provider ? imageEnvNames().join(', ') : 'IMAGE_PROVIDER'} />
+            <StatusTile ok={ready.metaApp} label="Threads 앱" state={ready.metaApp ? '연결됨' : '미설정'}
+              missing={ready.metaApp ? undefined : 'META_APP_ID, META_APP_SECRET'} />
+            <StatusTile ok={ready.r2} label="사진 저장소" state={ready.r2 ? (mediaHost() === 'r2' ? '연결됨' : '터널') : '미설정'}
+              missing={ready.r2 ? undefined : 'R2_*'} />
+            <StatusTile ok={schedulerOn} label="스케줄러"
+              state={schedulerOn ? '실행 중' : isSchedulerEnabled() ? '재시작 필요' : '꺼짐'} />
+            <StatusTile ok={!isMockMode()} label="Threads 게시" state={isMockMode() ? '모의 모드' : '실제 게시'} />
           </ul>
-          {ready.anthropic ? <p className="mt-2 text-xs text-muted-foreground">글·답글 작성, 소재 기획·편집, 사진 검사·분류, 스팸 판단, 태그 제안, 삭제 사유 통합에 위 Claude 모델을 공통으로 사용합니다.</p> : null}
-          <dl className="mt-3 grid gap-1.5 border-t border-border pt-3 text-xs md:grid-cols-3">
-            <InfoRow
-              label="스케줄러"
-              value={
-                schedulerOn
-                  ? `실행 중 (잡 ${jobs.filter((j) => j.running).length}개)`
-                  : isSchedulerEnabled()
-                    ? '설정됨 — 서버 재시작 후 실행'
-                    : '정지 (ENABLE_SCHEDULER=0)'
-              }
-            />
-            <InfoRow
-              label="미디어 호스팅"
-              value={mediaHost() === 'r2' ? 'Cloudflare R2' : 'cloudflared 터널'}
-            />
-            <InfoRow label="Threads API" value={isMockMode() ? '모의 모드 (호출 안 함)' : '실제 호출'} />
-          </dl>
+        </Card>
+
+        {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
+        <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />
+
+        <Card as="section">
+          <CardTitle
+            icon={Timer}
+            action={schedulerOn ? <Badge tone="success" icon={CheckCircle2}>실행 중</Badge> : <Badge tone="neutral" icon={XCircle}>꺼짐</Badge>}
+          >
+            자동 작업
+          </CardTitle>
+          {!schedulerOn ? (
+            <Alert tone="warn">
+              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다.
+              <code className="ml-1 font-mono">ENABLE_SCHEDULER=1</code> 로 바꾸고 서버를 다시 시작하세요.
+            </Alert>
+          ) : null}
+          <div className="mt-3 grid gap-3 lg:grid-cols-2">
+            {JOB_GROUPS.map((group) => {
+              const items = jobs.filter((j) => j.group === group.key)
+              if (items.length === 0) return null
+              return (
+                <section
+                  key={group.key}
+                  className={`rounded-[var(--radius-md)] border border-border p-3 ${group.flow ? 'lg:col-span-2' : ''}`}
+                  style={{ borderLeft: `4px solid ${group.color}` }}
+                >
+                  <h3 className="mb-2 flex items-center gap-1.5 text-[15px] font-semibold">
+                    <group.icon size={15} aria-hidden style={{ color: group.color }} />
+                    {group.title}
+                    <span className="text-xs font-normal text-muted-foreground">{group.summary}</span>
+                  </h3>
+                  <ol className={`grid gap-2 ${group.flow ? 'md:grid-cols-3' : items.length > 1 ? 'sm:grid-cols-2' : ''}`}>
+                    {items.map((job, i) => (
+                      <li key={job.name} className="relative flex flex-col gap-1 rounded-[var(--radius-md)] bg-muted p-2.5">
+                        <span className="flex items-center gap-1.5 text-[15px] font-medium">
+                          {group.flow ? (
+                            <span className="tnum inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white" style={{ background: group.color }}>
+                              {i + 1}
+                            </span>
+                          ) : null}
+                          {job.label}
+                        </span>
+                        <span className="text-[13px] text-muted-foreground">{job.description}</span>
+                        <span className="tnum mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
+                          <span>{job.name === 'reply-monitor' ? `${settings.reply_check_interval_min}분마다` : job.every}</span>
+                          {job.nextRun ? (
+                            <Badge tone="info" icon={Clock}>다음 {formatSeoul(job.nextRun)}</Badge>
+                          ) : (
+                            <Badge tone="neutral" icon={XCircle}>정지</Badge>
+                          )}
+                        </span>
+                        {group.flow && i < items.length - 1 ? (
+                          <ChevronRight size={18} aria-hidden className="absolute top-1/2 -right-[17px] z-10 hidden -translate-y-1/2 text-muted-foreground md:block" />
+                        ) : null}
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              )
+            })}
+          </div>
         </Card>
 
         <Card as="section">
@@ -214,66 +224,33 @@ export default async function SettingsPage({
           />
         </Card>
 
-        <Card as="section">
-          <CardTitle icon={Timer}>스케줄러 잡</CardTitle>
-          {schedulerOn ? (
-            <p className="mb-3 text-xs text-muted-foreground">
-              시각은 모두 한국 시간 기준입니다. 잡이 겹치면 이전 실행이 끝날 때까지 건너뜁니다.
-            </p>
-          ) : (
-            <Alert tone="warn">
-              스케줄러가 이 프로세스에서 실행되지 않아 예약·생성·게시가 자동으로 진행되지 않습니다.
-              <code className="ml-1 font-mono">ENABLE_SCHEDULER=1</code> 로 두고 서버를 다시 시작하세요.
-            </Alert>
-          )}
-          <ul className="mt-3 flex flex-col gap-1.5">
-            {jobs.map((job) => (
-              <li
-                key={job.name}
-                className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-border pb-1.5 last:border-0 last:pb-0"
-              >
-                <span className="text-[15px] font-medium">{job.label}</span>
-                <span className="tnum text-[13px] text-muted-foreground">{job.every}</span>
-                {job.nextRun ? (
-                  <Badge tone="info" icon={Clock}>
-                    다음 {formatSeoul(job.nextRun)}
-                  </Badge>
-                ) : (
-                  <Badge tone="neutral" icon={XCircle}>
-                    정지
-                  </Badge>
-                )}
-                <span className="w-full text-[13px] text-muted-foreground">{job.description}</span>
-              </li>
-            ))}
-          </ul>
-        </Card>
-
-        {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
-        <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />
       </div>
     </>
   )
 }
 
-function ReadyRow({ ok, label, hint }: { ok: boolean; label: string; hint: string }) {
+/** 역할별 묶음. flow 인 묶음은 번호와 화살표로 순서를 보여 준다. */
+const JOB_GROUPS: { key: JobGroup; title: string; summary: string; icon: LucideIcon; color: string; flow?: boolean }[] = [
+  { key: 'posting', title: '글 게시', summary: '계획 → 작성 → 게시', icon: Send, color: 'var(--chart-1)', flow: true },
+  { key: 'media', title: '사진 준비', summary: '등록 → 검사 → 변형', icon: ImageIcon, color: 'var(--chart-2)', flow: true },
+  { key: 'engagement', title: '댓글·성과', summary: '반응 모으기', icon: MessageSquare, color: 'var(--chart-4)' },
+  { key: 'account', title: '계정', summary: '연결 유지', icon: KeyRound, color: 'var(--chart-3)' },
+]
+
+function StatusTile({ ok, label, state, missing }: { ok: boolean; label: string; state: string; missing?: string }) {
   const Icon = ok ? CheckCircle2 : XCircle
   return (
-    <li className="flex items-start gap-2">
+    <li className="flex items-start gap-2 rounded-[var(--radius-md)] bg-muted px-2.5 py-2">
       <Icon
-        size={15}
+        size={16}
         aria-hidden
         className="mt-[2px] shrink-0"
         style={{ color: ok ? 'var(--status-published)' : 'var(--c-muted-foreground)' }}
       />
       <span className="min-w-0">
-        <span className="block text-[15px] font-medium">
-          {label}
-          <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-            {ok ? '설정됨' : '미설정'}
-          </span>
-        </span>
-        <span className="block font-mono text-[13px] text-muted-foreground">{hint}</span>
+        <span className="block text-[15px] font-medium">{label}</span>
+        <span className="block text-xs text-muted-foreground">{state}</span>
+        {missing ? <span className="block break-all font-mono text-xs text-muted-foreground">{missing}</span> : null}
       </span>
     </li>
   )

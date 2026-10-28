@@ -5,6 +5,7 @@
  *
  * 주제 수(1~10)를 고르면 주제마다 스타일이 다른 글 5개를 서버가 뒤에서 만든다. 버튼은 요청만 하고 바로 끝나고,
  * 진행은 아래 주제 묶음에 보인다. 말투는 고르지 않는다 — 스타일 5개가 말투·이모지·길이를 서로 다르게 쓴다.
+ * 첨부는 셀렉트 대신 펼친 버튼으로 둔다. 사진은 항상 1장이고, 인물 있는/없는 사진을 고른다.
  *
  * pending 은 `useActionState` 가 직접 주는 값을 쓴다. `useFormStatus` 는 form 컨텍스트를
  * 타고 오는 값이라 버튼을 감싸는 구조가 조금 바뀌어도 조용히 false 로 남는다 — 실제로
@@ -15,7 +16,7 @@ import Link from 'next/link'
 import { Sparkles, Wand2 } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
-import { Field, Input, Select } from '@/components/form'
+import { ChoiceGroup, Field, Input, Select } from '@/components/form'
 import { generationFormSnapshot, loadGenerationDraft, restoreGenerationForm, saveGenerationDraft } from './generate-storage'
 import {
   generatePostAction,
@@ -34,23 +35,21 @@ const ANGLE_OPTIONS = [
   { value: 'progress', label: '변화 기록' },
 ] as const
 
-const MEDIA_OPTIONS = [
-  { value: 'none', label: '텍스트만' },
-  { value: 'auto', label: '자동 (재고·설정 확률에 맡김)' },
-  { value: '1', label: '사진 1장' },
-  { value: '2', label: '사진 2장' },
-  { value: '3', label: '사진 3장' },
-  { value: 'video', label: '영상 1개' },
-] as const
+/** 사진은 항상 1장이다. 인물 있는 사진·없는 사진을 고를 수 있다. */
+type MediaChoice = 'none' | 'auto' | 'person' | 'scene' | 'video'
 
 export function GeneratePanel({
   claudeReady,
-  inboxImages,
+  personImages,
+  sceneImages,
   inboxVideos,
   defaults,
 }: {
   claudeReady: boolean
-  inboxImages: number
+  /** 게시에 쓸 수 있는 인물 있는 사진 수 */
+  personImages: number
+  /** 게시에 쓸 수 있는 인물 없는 사진 수 */
+  sceneImages: number
   inboxVideos: number
   /** 마지막으로 고른 값 (설정에 저장돼 있다). 고르는 즉시 다시 저장한다 */
   defaults: GenerateDefaults
@@ -122,12 +121,23 @@ export function GeneratePanel({
 
       <form action={action} aria-busy={pending} className="mt-1 flex flex-col gap-2.5">
         <input type="hidden" name="request_id" value={requestKey} />
-        <div className="grid gap-2.5 md:grid-cols-2">
-          <Field
-            label="글의 결"
-            htmlFor="angle"
-            hint="자유롭게: 관심사는 참고만 하고, 경험·미경험·상상에서 생각·발견·농담·질문을 넓게 만듭니다"
-          >
+        <ChoiceGroup<MediaChoice>
+          name="media"
+          label="첨부"
+          value={choice.media as MediaChoice}
+          disabled={pending || unknown}
+          onChange={(value) => pick('media', value)}
+          options={[
+            { value: 'none', label: '텍스트만' },
+            { value: 'auto', label: '자동' },
+            { value: 'person', label: '인물 사진', count: personImages, disabled: personImages === 0 },
+            { value: 'scene', label: '인물 없는 사진', count: sceneImages, disabled: sceneImages === 0 },
+            { value: 'video', label: '영상', count: inboxVideos, disabled: inboxVideos === 0 },
+          ]}
+        />
+
+        <div className="grid gap-2.5 md:grid-cols-[1fr_1fr_2fr]">
+          <Field label="글의 결" htmlFor="angle">
             <Select
               id="angle"
               name="angle"
@@ -143,58 +153,26 @@ export function GeneratePanel({
             </Select>
           </Field>
 
-          <Field
-            label="첨부"
-            htmlFor="media"
-            hint={
-              inboxImages + inboxVideos === 0
-                ? '사용 가능한 미디어가 없습니다. 텍스트만 또는 자동을 선택하세요'
-                : `사용 가능: 사진 ${inboxImages}장 · 영상 ${inboxVideos}개`
-            }
-          >
-            <Select
-              id="media"
-              name="media"
-              value={choice.media}
-              disabled={pending || unknown}
-              onChange={(e) => pick('media', e.target.value)}
-            >
-              {MEDIA_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-
-          <Field
-            label="주제 개수"
-            htmlFor="topics"
-            hint={`서로 다른 소재 ${topics}개를 기획·검토하고, 주제마다 스타일(말투·이모지·길이)이 다른 글 5개를 씁니다 — 모두 ${topics * 5}개. 기본 호출: 소재 기획·검토 2회 + 본문 ${topics}회. 계산 표현이 있으면 추가 논리 검토 1회가 붙습니다. 주제마다 마음에 드는 스타일 하나를 승인하세요.${choice.media !== 'none' && choice.media !== 'auto' ? ' · 선택한 첨부 수량은 주제별로 배정하며, 같은 주제의 스타일끼리 공유합니다' : ''}`}
-          >
+          <Field label="주제 개수" htmlFor="topics" hint={`주제마다 스타일 5개 · 모두 ${topics * 5}개`}>
             <Select id="topics" name="topics" value={topics} disabled={pending || unknown} onChange={(e) => setTopics(Number(e.target.value))}>
               {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
                 <option key={n} value={n}>{`${n}개`}</option>
               ))}
             </Select>
           </Field>
-        </div>
 
-        <Field
-          label="이번 글의 소재·요청"
-          htmlFor="extra"
-          hint="겪은 일, 해보고 싶은 것, 상상한 상황, 문득 든 생각을 적어 주세요. 비워 두면 최근 소재를 피해 자유롭게 기획합니다."
-        >
-          <Input
-            id="extra"
-            name="extra"
-            value={extra}
-            onChange={(e) => setExtra(e.target.value)}
-            disabled={pending || unknown}
-            maxLength={500}
-            placeholder="비워 두면 최근 글을 피해 알아서 고릅니다"
-          />
-        </Field>
+          <Field label="소재·요청 (선택)" htmlFor="extra">
+            <Input
+              id="extra"
+              name="extra"
+              value={extra}
+              onChange={(e) => setExtra(e.target.value)}
+              disabled={pending || unknown}
+              maxLength={500}
+              placeholder="비워 두면 알아서 고릅니다"
+            />
+          </Field>
+        </div>
 
         <div>
           {/* 라벨이 초마다 바뀌므로 tnum 으로 폭을 고정한다 (버튼이 들썩이지 않게) */}

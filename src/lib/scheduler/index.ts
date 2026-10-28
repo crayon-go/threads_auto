@@ -31,6 +31,7 @@ export type JobStatus = {
   /** 사람이 읽는 주기 표현 ('5분마다', '매일 00:05') */
   every: string
   description: string
+  group: JobDef['group']
   /** 다음 실행 시각 (UTC ISO). 계산 불가하면 null */
   nextRun: string | null
   running: boolean
@@ -139,6 +140,7 @@ export function schedulerStatus(): JobStatus[] {
       label: job.label,
       every: job.every,
       description: job.description,
+      group: job.group,
       nextRun,
       running: Boolean(task),
     }

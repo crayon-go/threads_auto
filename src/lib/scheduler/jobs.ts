@@ -48,9 +48,15 @@ export type JobDef = {
   cron: string
   /** 설정 화면에 보여줄 주기 — cron 식은 운영자에게 읽히지 않는다 */
   every: string
+  /** 설정 화면에서 한 문장으로 보여 줄 역할 */
   description: string
+  /** 설정 화면에서 묶어 보여 줄 역할 그룹 */
+  group: JobGroup
   run: () => Promise<void>
 }
+
+/** 글 게시 흐름 · 사진 준비 흐름 · 댓글·성과 수집 · 계정 유지 */
+export type JobGroup = 'posting' | 'media' | 'engagement' | 'account'
 
 /* ── 상수 ─────────────────────────────────────────────────────
  * 예정 시각보다 미리 생성하는 이유: 승인 모드에서는 사람이 승인할 시간이 필요하고,
@@ -358,7 +364,8 @@ export const JOBS: JobDef[] = [
     label: '하루 계획',
     cron: '5 0 * * *',
     every: '매일 00:05',
-    description: '그날 올릴 개수와 시각을 추첨해 예약 슬롯을 만든다',
+    description: '오늘 올릴 글 개수와 시각을 정한다',
+    group: 'posting',
     run: planToday,
   },
   {
@@ -366,7 +373,8 @@ export const JOBS: JobDef[] = [
     label: '본문 생성',
     cron: '*/5 * * * *',
     every: '5분마다',
-    description: `예정 ${GEN_LEAD_MINUTES}분 전에 빈 슬롯의 본문과 첨부를 만든다`,
+    description: `예정 ${GEN_LEAD_MINUTES}분 전에 글을 쓴다`,
+    group: 'posting',
     run: generateDueSlots,
   },
   {
@@ -374,7 +382,8 @@ export const JOBS: JobDef[] = [
     label: '게시',
     cron: '*/2 * * * *',
     every: '2분마다',
-    description: '승인된 글을 예정 시각에 올린다 (최소 간격 준수)',
+    description: '승인된 글을 예정 시각에 올린다',
+    group: 'posting',
     run: publishDue,
   },
   {
@@ -382,7 +391,8 @@ export const JOBS: JobDef[] = [
     label: '미디어 스캔',
     cron: '*/10 * * * *',
     every: '10분마다',
-    description: 'media/inbox 의 새 파일을 대장에 등록한다',
+    description: '폴더에 넣은 새 사진·영상을 등록한다',
+    group: 'media',
     run: scanMedia,
   },
   {
@@ -391,7 +401,8 @@ export const JOBS: JobDef[] = [
     // 새벽에 몰아서 — 낮에 게시할 사진은 이미 판정이 끝나 있어야 한다
     cron: '40 3 * * *',
     every: '매일 03:40',
-    description: '새 사진의 검사 상태를 통과·격리로 기록한다 (파일은 옮기지 않음)',
+    description: '게시하면 안 되는 사진을 걸러 낸다',
+    group: 'media',
     run: screenMedia,
   },
   {
@@ -399,7 +410,8 @@ export const JOBS: JobDef[] = [
     label: '사진 변형',
     cron: '*/30 * * * *',
     every: '30분마다',
-    description: '게시에 쓸 변형본을 한 번에 1장씩 변형 대기열에 넣는다',
+    description: '게시에 쓸 변형본을 1장씩 만든다',
+    group: 'media',
     run: makeVariations,
   },
   {
@@ -407,7 +419,8 @@ export const JOBS: JobDef[] = [
     label: '토큰 갱신',
     cron: '0 9 * * *',
     every: '매일 09:00',
-    description: '만료 14일 이내면 액세스 토큰을 갱신한다 (스케줄러가 꺼져 있어도 앱이 6시간마다 따로 확인한다)',
+    description: '만료 14일 전부터 토큰을 갱신한다',
+    group: 'account',
     run: refreshTokenIfNeeded,
   },
   {
@@ -415,8 +428,9 @@ export const JOBS: JobDef[] = [
     label: '답글 확인',
     // 10분마다 깨어나되 실제 실행 여부는 reply_check_interval_min 설정을 보고 잡이 정한다
     cron: '*/10 * * * *',
-    every: '설정 주기마다 (기본 60분)',
-    description: '댓글을 수집한다. 답글 초안은 댓글 관리 화면에서 직접 요청한다',
+    every: '설정한 주기마다',
+    description: '내 글에 달린 댓글을 모은다',
+    group: 'engagement',
     run: checkReplies,
   },
   {
@@ -424,8 +438,9 @@ export const JOBS: JobDef[] = [
     label: '지표 수집',
     // 정시를 피해 10분 지연 — 다른 정시 잡과 겹쳐 API 호출이 몰리지 않게
     cron: '10 */6 * * *',
-    every: '6시간마다 (00:10, 06:10, 12:10, 18:10)',
-    description: '팔로워·조회수 스냅샷과 최근 게시물 성과를 기록한다',
+    every: '6시간마다',
+    description: '팔로워·조회수와 글 성과를 기록한다',
+    group: 'engagement',
     run: collectMetricsJob,
   },
 ]

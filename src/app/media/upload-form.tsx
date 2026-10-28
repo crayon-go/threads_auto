@@ -66,7 +66,7 @@ export function UploadForm() {
         <Field
           label="사진·비디오 추가"
           htmlFor="files"
-          hint="JPG·PNG / MP4·MOV. 브라우저는 파일당 20MB, 총 40MB, 최대 20개이며 원본을 그대로 보관합니다. 큰 비디오(1GB, 5분 이내)는 Finder로 media/inbox(인물 없음) 또는 media/inbox_person(인물 있음)에 넣고 스캔하세요."
+          hint="JPG·PNG / MP4·MOV · 파일당 20MB, 최대 20개. 큰 영상은 폴더에 직접 넣으세요."
         >
           <input
             id="files"
