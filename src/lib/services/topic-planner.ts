@@ -69,7 +69,7 @@ export async function planTopicBriefs(opts: {
     system: '한국어 Threads 소재 기획자다. 참고 데이터는 고정 사실과 반복 대조용이며 문장 예시가 아니다. 각기 다른 이야깃거리를 만든다.',
     toolName: 'plan_post_topics', toolDescription: '다양한 소재 후보와 접근법을 반환한다.', maxTokens: 8192, images: opts.images,
     })
-  })
+  }, 3, { patient: true, check: opts.assertActive })
   const proposed = resultSchema.parse(raw).ideas
   assertPersona()
   opts.assertActive?.()
@@ -93,7 +93,7 @@ export async function planTopicBriefs(opts: {
     system: '한국어 Threads의 소재 편집자다. 최근 글과 의미상 반복되는 기획, 묶음의 편중, 부자연스러운 발상을 교체한다. 문장이 매끈한 것과 소재가 다른 것은 별개다.',
     toolName: 'edit_post_topics', toolDescription: '반복과 편중을 검토한 최종 소재를 반환한다.', maxTokens: 8192, images: opts.images,
     })
-  })
+  }, 3, { patient: true, check: opts.assertActive })
   const { ideas: candidates } = resultSchema.parse(edited)
   const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
   // A user-specified subject may recur with genuinely different points of view.

@@ -321,24 +321,50 @@ export async function generateStructured<T>(
   }
 }
 
-/** Retry explicit HTTP rejections only, never paid-output repair; at most three attempts and 30s total backoff. */
-export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+/** 뒤에서 도는 생성에서 Bedrock 과부하(503·529)를 넘기기 위한 대기. 1~2분 이어지는 장애가 실제로 있었다 (2026-10-29). */
+const OVERLOAD_WAITS_MS = [10_000, 30_000, 60_000]
+
+export type RetryOptions = {
+  /**
+   * 사람이 화면에서 기다리지 않는 작업(주제 묶음·스케줄러 생성)용. 503·529 만 10초 → 30초 → 60초 기다려
+   * 최대 4번 시도한다. 다른 오류는 기존과 같다.
+   */
+  patient?: boolean
+  /** 긴 대기 중에도 취소·변경을 1초 안에 알아채도록 대기 사이사이 부른다. 던지면 그대로 멈춘다. */
+  check?: () => void
+}
+
+const isOverload = (err: ClaudeError) => err.status === 503 || err.status === 529
+
+async function pause(ms: number, check?: () => void): Promise<void> {
+  for (let left = ms; left > 0; left -= 1000) {
+    check?.()
+    await new Promise((r) => setTimeout(r, Math.min(1000, left)))
+  }
+  check?.()
+}
+
+/** Retry explicit HTTP rejections only, never paid-output repair; at most three attempts and 30s total backoff (patient overload: four attempts, 100s). */
+export async function withRetry<T>(fn: () => Promise<T>, attempts = 3, opts: RetryOptions = {}): Promise<T> {
   attempts = Math.min(3, Math.max(1, Math.trunc(attempts) || 1))
   let waitedMs = 0
   let last: unknown
-  for (let i = 0; i < attempts; i++) {
+  for (let i = 0; ; i++) {
     try {
       return await fn()
     } catch (e) {
       last = e
       const err = wrap(e)
       if (!(e instanceof ClaudeError) || !err.retryable) throw err
-      if (i === attempts - 1) break
-      const waitMs = Math.max(1000 * 2 ** i, err.retryAfterMs)
-      if (!Number.isFinite(waitMs) || waitedMs + waitMs > MAX_RETRY_WAIT_MS) throw err
+      const overload = opts.patient === true && isOverload(err)
+      const tries = overload ? OVERLOAD_WAITS_MS.length + 1 : attempts
+      if (i >= tries - 1) break
+      const waitMs = overload ? Math.max(OVERLOAD_WAITS_MS[i], err.retryAfterMs) : Math.max(1000 * 2 ** i, err.retryAfterMs)
+      const cap = overload ? OVERLOAD_WAITS_MS.reduce((sum, ms) => sum + ms, 0) : MAX_RETRY_WAIT_MS
+      if (!Number.isFinite(waitMs) || waitedMs + waitMs > cap) throw err
       waitedMs += waitMs
-      logWarn('claude', `재시도 ${i + 1}/${attempts - 1} (${waitMs}ms 후): ${err.message}`)
-      await new Promise((r) => setTimeout(r, waitMs))
+      logWarn('claude', `재시도 ${i + 1}/${tries - 1} (${waitMs}ms 후): ${err.message}`)
+      await pause(waitMs, opts.check)
     }
   }
   throw wrap(last)

@@ -783,7 +783,7 @@ export async function generateDraftText(opts: {
           maxTokens: 4096,
         },
       )
-    })
+    }, 3, { patient: true, check: assertCurrent })
 
   let result = await ask()
   assertCurrent()
@@ -881,7 +881,7 @@ async function generateStyledText(
       toolDescription: '같은 이야기를 스타일만 바꿔 쓴 본문들과 주제 태그를 반환한다.',
       maxTokens: 8000,
     })
-  })
+  }, 3, { patient: true, check: ctx.assertCurrent })
   ctx.assertCurrent()
   if (needsCalculationReview(res.point, res.variants.map(variant => variant.text))) {
     try {

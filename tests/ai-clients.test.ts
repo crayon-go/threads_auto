@@ -350,6 +350,47 @@ describe('Claude request bounds', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('waits 10s, 30s, then 60s on Bedrock overload in patient mode before giving up', async () => {
+    fake.create.mockRejectedValue(new fake.APIError('Bedrock is unable to process your request.', 503))
+    const result = claude.withRetry(() => claude.generateText('Hello'), 3, { patient: true }).catch((error: unknown) => error)
+    for (const [wait, calls] of [[10_000, 2], [30_000, 3], [60_000, 4]] as const) {
+      await vi.advanceTimersByTimeAsync(wait - 1)
+      expect(fake.create).toHaveBeenCalledTimes(calls - 1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fake.create).toHaveBeenCalledTimes(calls)
+    }
+    expect(await result).toMatchObject({ status: 503 })
+    expect(fake.create).toHaveBeenCalledTimes(4)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('recovers when overload clears during a patient wait, and keeps short waits for other errors', async () => {
+    fake.create.mockRejectedValueOnce(new fake.APIError('Overloaded', 529)).mockRejectedValueOnce(new fake.APIError('Overloaded', 529))
+    const recovered = claude.withRetry(() => claude.generateText('Hello'), 3, { patient: true })
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(await recovered).toBe('Hello')
+    expect(fake.create).toHaveBeenCalledTimes(3)
+
+    fake.create.mockReset().mockRejectedValueOnce(new fake.APIError('Slow down', 429)).mockResolvedValueOnce(textBody)
+    const quick = claude.withRetry(() => claude.generateText('Hello'), 3, { patient: true })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await quick).toBe('Hello')
+    expect(fake.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops a patient wait within a second when the work is cancelled', async () => {
+    fake.create.mockRejectedValue(new fake.APIError('Overloaded', 503))
+    let cancelled = false
+    const result = claude.withRetry(() => claude.generateText('Hello'), 3, { patient: true, check: () => { if (cancelled) throw new Error('Synthetic cancel') } })
+      .catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(3_000)
+    cancelled = true
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await result).toMatchObject({ message: 'Synthetic cancel' })
+    expect(fake.create).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it.each([408, 409, 429, 503])('honors x-should-retry:false over transient HTTP %s', async (status) => {
     fake.create.mockRejectedValue(new fake.APIError('Do not retry', status, new Headers({ 'x-should-retry': 'false' })))
     await expect(claude.withRetry(() => claude.generateText('Hello'))).rejects.toMatchObject({ status, retryable: false })
