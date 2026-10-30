@@ -16,7 +16,7 @@ Use Node **22.23.1** and `npm ci` with the matching `package-lock.json`. Stage 1
 
 The local checker reports its loaded configuration, not the running server's effective environment. Its attachment existence checks do not validate all media hashes, Studio files or receipts. Do not use `--remote` or repeatedly open real pages as an implicit health check.
 
-`ENABLE_SCHEDULER=0` disables cron registration, not manual actions, page writes or all outbound requests. `THREADS_MOCK=1` only mocks Threads behavior; it is neither a network sandbox nor a safe way to test publication against production records.
+Turning the scheduler off (Settings → 운영, stored in the DB as `scheduler_enabled`) disables cron registration, not manual actions, page writes or all outbound requests. Mock mode (`threads_mock`) only mocks Threads behavior; it is neither a network sandbox nor a safe way to test publication against production records.
 
 ## Stop Before Maintenance
 
@@ -83,7 +83,7 @@ DB/media locations derive from `process.cwd()`, and stored media/Studio paths ar
 1. Obtain separate approval for live restore. Stop all writers/restart mechanisms again. Make and retain a new cold backup of the current state before replacing anything, even if it appears broken.
 2. Verify the chosen archive and extract it into a **new empty staging directory**. Never extract over the live tree or merge a restored DB with existing WAL/SHM. Perform the disposable-copy checks above without booting the app.
 3. Preserve the displaced current tree separately. Place the staged project at the original absolute root only after verification and approval. Keep the archive, current-state backup and old tree intact; do not leave an old unrelated WAL beside the restored DB.
-4. Check ownership/permissions and the manager's working directory. Set the restored configuration to `ENABLE_SCHEDULER=0` before any app start and ensure no shell/manager override enables it. Do not start from the staging path: that can create a different DB and invalidate media paths.
+4. Check ownership/permissions and the manager's working directory. The scheduler switch now lives in the DB, so a restored DB can start the scheduler on boot. Before any app start run `sqlite3 data/app.db "INSERT INTO settings(key,value) VALUES('scheduler_enabled','false') ON CONFLICT(key) DO UPDATE SET value='false'"`. Do not start from the staging path: that can create a different DB and invalidate media paths.
 5. Review activity since the backup before allowing any manual generation, upload retry, approval, publication or token change. Restore does not roll back Threads, Azure charges or R2 objects. A token restored from backup may no longer be usable.
 6. Only after approval, install/build/start using the matching code and lockfile as below, with scheduling disabled. This first startup can migrate/write the restored DB. Review the pending/approved queue, unresolved jobs and missing media before requesting any later activation.
 
@@ -99,8 +99,9 @@ npm ci
 npm test
 npm run lint
 npm run typecheck
-ENABLE_SCHEDULER=0 npm run build
-ENABLE_SCHEDULER=0 npm start -- --hostname 127.0.0.1
+sqlite3 data/app.db "INSERT INTO settings(key,value) VALUES('scheduler_enabled','false') ON CONFLICT(key) DO UPDATE SET value='false'"
+npm run build
+npm start -- --hostname 127.0.0.1
 ```
 
 Proceed only when each preceding command succeeds and the installation/start is approved. For isolated checks, use a separate code-only directory without production env/data/media. Do not interpret success with the previously installed packages as validation of the newly patched lockfile.

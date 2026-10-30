@@ -1,6 +1,7 @@
 import { Ban, CheckCircle2, ChevronRight, Clock, Image as ImageIcon, KeyRound, MessageSquare, Plug, RefreshCw, Send, Timer, XCircle, type LucideIcon } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle, PageHeader } from '@/components/ui'
 import { ScheduleForm } from './schedule-form'
+import { OperationPanel } from './operation-panel'
 import { TokenForm } from './token-form'
 import type { ActionResult } from './actions'
 import { getSettings, publicSettings } from '@/lib/settings'
@@ -10,12 +11,11 @@ import { tokenAutoRefreshState } from '@/lib/services/token-autorefresh'
 import {
   integrationReadiness,
   isMockMode,
-  isSchedulerEnabled,
   mediaHost,
   optionalEnv,
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
-import { imageEnvNames, imageProvider, isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { imageDeployments, imageEnvNames, imageProvider, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
 import type { JobGroup } from '@/lib/scheduler/jobs'
 import { apiBlockedAt, apiPause } from '@/lib/api-block'
@@ -33,7 +33,7 @@ export default async function SettingsPage({
   const token = tokenStatus(settings)
   const ready = integrationReadiness()
   const provider = imageProvider()
-  // 이 프로세스에서 실제로 등록됐는지 — ENABLE_SCHEDULER 값과 다를 수 있다
+  // 이 프로세스에서 실제로 등록됐는지 — 저장된 스위치 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
   const schedulerOn = isSchedulerRunning()
@@ -56,20 +56,28 @@ export default async function SettingsPage({
       <PageHeader title="설정" />
 
       <div className="flex flex-col gap-3">
+        <OperationPanel
+          initial={{
+            schedulerOn,
+            threadsMock: isMockMode(),
+            mediaHost: mediaHost(),
+            publicBaseUrl: settings.public_base_url,
+            imageProvider: provider === 'azure' ? 'azure' : 'ftllab',
+            imageDefault: imageDeployments()[0] === 'gpt-image-2.5-flare' ? 'gpt-image-2.5-flare' : 'gpt-image-2.5-sunburst',
+          }}
+        />
+
         <Card as="section">
           <CardTitle icon={Plug}>연동 상태</CardTitle>
-          <ul className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <ul className="grid grid-cols-2 gap-2 md:grid-cols-4">
             <StatusTile ok={ready.anthropic} label="글 생성 AI" state={ready.anthropic ? '연결됨' : '미설정'}
               missing={ready.anthropic ? undefined : 'AWS_BEARER_TOKEN_BEDROCK'} />
             <StatusTile ok={isAzureImageConfigured()} label="사진 변형 AI" state={isAzureImageConfigured() ? '연결됨' : '미설정'}
-              missing={isAzureImageConfigured() ? undefined : provider ? imageEnvNames().join(', ') : 'IMAGE_PROVIDER'} />
+              missing={isAzureImageConfigured() ? undefined : imageEnvNames().join(', ')} />
             <StatusTile ok={ready.metaApp} label="Threads 앱" state={ready.metaApp ? '연결됨' : '미설정'}
               missing={ready.metaApp ? undefined : 'META_APP_ID, META_APP_SECRET'} />
-            <StatusTile ok={ready.r2} label="사진 저장소" state={ready.r2 ? (mediaHost() === 'r2' ? '연결됨' : '터널') : '미설정'}
+            <StatusTile ok={ready.r2} label="사진 저장소 (R2)" state={ready.r2 ? '연결됨' : '미설정'}
               missing={ready.r2 ? undefined : 'R2_*'} />
-            <StatusTile ok={schedulerOn} label="스케줄러"
-              state={schedulerOn ? '실행 중' : isSchedulerEnabled() ? '재시작 필요' : '꺼짐'} />
-            <StatusTile ok={!isMockMode()} label="Threads 게시" state={isMockMode() ? '모의 모드' : '실제 게시'} />
           </ul>
         </Card>
 
@@ -85,8 +93,7 @@ export default async function SettingsPage({
           </CardTitle>
           {!schedulerOn ? (
             <Alert tone="warn">
-              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다.
-              <code className="ml-1 font-mono">ENABLE_SCHEDULER=1</code> 로 바꾸고 서버를 다시 시작하세요.
+              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 맨 위 &lsquo;운영&rsquo;에서 켜세요.
             </Alert>
           ) : null}
           <div className="mt-3 grid gap-3 lg:grid-cols-2">

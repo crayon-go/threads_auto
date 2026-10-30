@@ -94,6 +94,10 @@ Live checks with a synthetic 256x256 PNG (blue circle), prompt "add a small yell
 
 So the client now omits `input_fidelity` for every `gpt-image-2.5-*` deployment, not just sunburst. Edit responses carry no `x-ms-deployment-name`; jobs keep recording the requested `model`. Identity preservation on real photos and high quality were not part of this check.
 
+### Route and Default Model Move to the Settings Screen (2026-10-30)
+
+`IMAGE_PROVIDER` and `FTLLAB_IMAGE_DEPLOYMENTS` are no longer read. The route (FTL Lab gateway / Azure direct) and the default gateway model (sunburst / flare) are chosen in Settings → 운영 and stored as `image_provider` and `image_deployments` (default `gpt-image-2.5-sunburst,gpt-image-2.5-flare`). Keys and endpoints stay in `.env.local`.
+
 ## Local Handling and Verification
 
 The supplied Azure key is stored only in the ignored `.env.local` (0600). The shell configuration and other credentials were not changed. After edits, restart from the project environment; exported shell variables can otherwise override `.env.local`. Keep `ENABLE_SCHEDULER=0` during verification.

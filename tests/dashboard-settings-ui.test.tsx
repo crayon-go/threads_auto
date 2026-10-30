@@ -12,8 +12,9 @@ import { tokenStatus } from '../src/lib/services/token-status'
 const mocks = vi.hoisted(() => ({
   settings: vi.fn(), schedule: vi.fn(), pause: vi.fn(), blockedAt: vi.fn(), mock: vi.fn(),
   limit: vi.fn(), clearToken: vi.fn(), saveToken: vi.fn(), refreshTokenNow: vi.fn(),
-  refreshProfileInfo: vi.fn(), revalidate: vi.fn(),
+  refreshProfileInfo: vi.fn(), revalidate: vi.fn(), schedulerRunning: vi.fn(() => false),
 }))
+vi.mock('@/lib/scheduler', () => ({ isSchedulerRunning: mocks.schedulerRunning }))
 vi.mock('@/lib/settings', () => ({ getSettings: mocks.settings, hasToken: () => true }))
 vi.mock('@/lib/env', () => ({
   isMockMode: mocks.mock,
@@ -51,14 +52,13 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 
-it('labels scheduler configuration honestly and counts only publications inside the Seoul day', () => {
-  vi.stubEnv('ENABLE_SCHEDULER', '1')
+it('shows whether the scheduler is actually running and counts only publications inside the Seoul day', () => {
+  mocks.schedulerRunning.mockReturnValue(true)
   const header = render(<HeaderStatus />)
-  expect(screen.getByText('스케줄러 설정 켜짐')).toBeDefined()
-  expect(screen.queryByText('스케줄러 실행 중')).toBeNull()
-  vi.stubEnv('ENABLE_SCHEDULER', '0')
+  expect(screen.getByText('스케줄러 켜짐')).toBeDefined()
+  mocks.schedulerRunning.mockReturnValue(false)
   header.rerender(<HeaderStatus />)
-  expect(screen.getByText('스케줄러 설정 꺼짐')).toBeDefined()
+  expect(screen.getByText('스케줄러 꺼짐')).toBeDefined()
   header.unmount()
 
   // The test clock is Jan 15 in Seoul; start is Jan 14 at 15:00 UTC.

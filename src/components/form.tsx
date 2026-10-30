@@ -122,9 +122,12 @@ export function ChoiceGroup<T extends string>({
   options,
   onChange,
   disabled,
+  hideLabel,
 }: {
   name: string
   label: string
+  /** 옆에 이미 제목이 있을 때 — 화면에서만 숨기고 읽기 프로그램에는 남긴다 */
+  hideLabel?: boolean
   value: T
   options: readonly { value: T; label: string; count?: number; disabled?: boolean }[]
   onChange: (value: T) => void
@@ -132,7 +135,7 @@ export function ChoiceGroup<T extends string>({
 }) {
   return (
     <fieldset className="flex min-w-0 flex-col gap-1" disabled={disabled}>
-      <legend className="mb-1 text-xs font-medium text-foreground">{label}</legend>
+      <legend className={hideLabel ? 'sr-only' : 'mb-1 text-xs font-medium text-foreground'}>{label}</legend>
       <div className="flex flex-wrap gap-1.5">
         {options.map((o) => {
           const checked = o.value === value
@@ -159,5 +162,38 @@ export function ChoiceGroup<T extends string>({
         })}
       </div>
     </fieldset>
+  )
+}
+
+/** 켜고 끄는 스위치. 누르는 즉시 반영되는 설정에 쓴다 (폼 제출용 체크박스는 Checkbox). */
+export function Switch({
+  checked,
+  onChange,
+  label,
+  disabled,
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  /** 화면에 보이지 않는 이름 — 옆에 보이는 제목과 같게 준다 */
+  label: string
+  disabled?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-[180ms] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked ? 'bg-primary' : 'bg-border'
+      }`}
+    >
+      <span
+        aria-hidden
+        className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-[180ms] ${checked ? 'translate-x-6' : 'translate-x-1'}`}
+      />
+    </button>
   )
 }

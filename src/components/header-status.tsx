@@ -1,6 +1,7 @@
 import { AlertTriangle, Ban, CircleDot, FlaskConical, PauseCircle, PlayCircle } from 'lucide-react'
 import { getSettings } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
+import { isSchedulerRunning } from '@/lib/scheduler'
 import { tokenStatus } from '@/lib/services/token-status'
 import { apiPause } from '@/lib/api-block'
 
@@ -12,7 +13,7 @@ import { apiPause } from '@/lib/api-block'
 export function HeaderStatus() {
   const settings = getSettings()
   const token = tokenStatus(settings)
-  const schedulerEnabled = process.env.ENABLE_SCHEDULER === '1'
+  const schedulerOn = isSchedulerRunning()
   const mock = isMockMode()
   // 차단 중에는 토큰 칩이 "D-53" 으로 초록불이라 모든 게 정상인 것처럼 보인다.
   // 자동 요청이 중단된 상태를 별도 칩으로 알린다.
@@ -27,9 +28,9 @@ export function HeaderStatus() {
       />
       <Chip
         icon={CircleDot}
-        color={schedulerEnabled ? 'var(--c-primary)' : 'var(--c-muted-foreground)'}
-        label={schedulerEnabled ? '스케줄러 설정 켜짐' : '스케줄러 설정 꺼짐'}
-        title="실제 잡 등록 상태는 설정 화면에서 확인하세요."
+        color={schedulerOn ? 'var(--c-primary)' : 'var(--c-muted-foreground)'}
+        label={schedulerOn ? '스케줄러 켜짐' : '스케줄러 꺼짐'}
+        title="설정 화면에서 켜고 끕니다."
       />
       {mock ? (
         <Chip icon={FlaskConical} color="var(--c-primary)" label="모의 모드" />

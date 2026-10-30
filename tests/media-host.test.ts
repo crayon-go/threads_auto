@@ -31,7 +31,7 @@ vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }))
 vi.mock('@/lib/settings', () => ({ getSetting: () => 'synthetic-secret', setSetting: vi.fn() }))
 vi.mock('@/lib/env', () => ({
   mediaHost: () => fake.host,
-  optionalEnv: () => 'https://tunnel.example.invalid',
+  publicBaseUrl: () => 'https://tunnel.example.invalid',
   requireEnv: () => 'synthetic-r2-value',
 }))
 // Focused boundary tests: registration/reservation verification belongs to media-integrity.test.ts.

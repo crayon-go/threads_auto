@@ -98,3 +98,46 @@ export async function saveSchedule(
   revalidatePath('/')
   return { ok: true, version, message: '저장했습니다. 게시 제한은 즉시 적용하고, 오늘의 기존 예약은 유지합니다. 새 하루 계획은 다음 날부터 적용합니다.' }
 }
+
+/* ── 운영 스위치 ──────────────────────────────────────────────
+ * 예전에는 .env.local 을 고치고 서버를 재시작해야 했던 것들. 고르는 즉시 저장하고 반영한다.
+ * 키·비밀값은 여기서 다루지 않는다 (.env.local 유지). */
+
+const operationSchema = z.object({
+  scheduler_enabled: z.boolean(),
+  threads_mock: z.boolean(),
+  media_host: z.enum(['r2', 'tunnel']),
+  // 비우면 터널을 쓸 수 없다. 자격증명·쿼리가 붙은 주소는 받지 않는다
+  public_base_url: z.string().trim().max(300).refine((value) => {
+    if (!value) return true
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+    } catch {
+      return false
+    }
+  }, '터널 주소는 https:// 로 시작하는 주소만 넣을 수 있습니다.'),
+  image_provider: z.enum(['ftllab', 'azure']),
+  image_deployments: z.enum(['gpt-image-2.5-sunburst,gpt-image-2.5-flare', 'gpt-image-2.5-flare,gpt-image-2.5-sunburst']),
+}).partial()
+
+export type OperationPatch = z.input<typeof operationSchema>
+
+export async function updateOperationAction(patch: OperationPatch): Promise<ActionResult> {
+  const parsed = operationSchema.safeParse(patch)
+  if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? '값을 확인하세요.' }
+  const data = parsed.data
+  if (Object.keys(data).length === 0) return { ok: false, message: '바꿀 값이 없습니다.' }
+  setSettings(data)
+  logInfo('settings', '운영 설정 변경', data)
+
+  let message = '저장했습니다.'
+  if (data.scheduler_enabled !== undefined) {
+    const scheduler = await import('@/lib/scheduler')
+    if (data.scheduler_enabled && !scheduler.isSchedulerRunning()) scheduler.startScheduler()
+    if (!data.scheduler_enabled && scheduler.isSchedulerRunning()) await scheduler.stopScheduler()
+    message = data.scheduler_enabled ? '스케줄러를 켰습니다.' : '스케줄러를 껐습니다. 이미 돌던 작업은 끝까지 마칩니다.'
+  }
+  revalidatePath('/', 'layout')
+  return { ok: true, message }
+}

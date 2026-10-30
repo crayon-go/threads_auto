@@ -70,6 +70,23 @@ export type Settings = {
    * "지금 Meta 가 막고 있다" 를 보여 주려면 마지막 관측 결과를 기억해야 한다.
    */
   api_blocked_at: string
+  /*
+   * 운영 스위치 — 예전에는 .env.local 의 ENABLE_SCHEDULER / THREADS_MOCK / MEDIA_HOST /
+   * PUBLIC_BASE_URL / IMAGE_PROVIDER / FTLLAB_IMAGE_DEPLOYMENTS 였다. 설정 화면에서 바로
+   * 바꾸도록 DB 로 옮겼다 (2026-10-30). 키·비밀값은 여전히 .env.local 에 둔다.
+   */
+  /** 스케줄러를 돌릴지. 바꾸면 서버 재시작 없이 즉시 잡을 등록·해제한다 */
+  scheduler_enabled: boolean
+  /** true 면 Threads API 를 부르지 않고 가짜 응답으로 동작한다 */
+  threads_mock: boolean
+  /** 사진 공개 URL 을 만드는 방식: 'r2' (Cloudflare R2) | 'tunnel' (cloudflared quick tunnel) */
+  media_host: string
+  /** media_host='tunnel' 일 때 cloudflared 가 출력한 https 주소 */
+  public_base_url: string
+  /** 이미지 편집 경로: 'ftllab' (APIM 게이트웨이) | 'azure' (리소스 직접) */
+  image_provider: string
+  /** 게이트웨이 배포명 (쉼표 구분). 첫 번째가 기본 */
+  image_deployments: string
 }
 
 /**
@@ -121,4 +138,10 @@ export const DEFAULT_SETTINGS: Settings = {
   token_refresh_candidate: '',
   api_pause_state: '',
   api_blocked_at: '', // 비어 있으면 차단이 관측되지 않은 상태
+  scheduler_enabled: false, // 켜기 전에는 예약·생성·게시가 자동으로 돌지 않는다
+  threads_mock: false,
+  media_host: 'r2',
+  public_base_url: '',
+  image_provider: 'ftllab',
+  image_deployments: 'gpt-image-2.5-sunburst,gpt-image-2.5-flare',
 }

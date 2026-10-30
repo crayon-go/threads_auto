@@ -1,15 +1,36 @@
-/** 환경변수 접근을 한 곳에 모아 오타와 누락 판정을 통일한다. */
+/**
+ * 환경변수 접근을 한 곳에 모아 오타와 누락 판정을 통일한다.
+ *
+ * 운영 스위치(스케줄러·모의 모드·미디어 호스팅)는 2026-10-30 부터 .env.local 이 아니라
+ * 설정 화면에서 바꾸는 DB 설정이다. 부르는 쪽을 바꾸지 않으려고 이름은 그대로 둔다.
+ */
+import { getSetting } from '@/lib/settings'
+import { DEFAULT_SETTINGS, type Settings } from '@/lib/default-settings'
+
+/** DB 를 아직 열 수 없을 때(부팅 실패 등)는 기본값으로 본다. */
+function setting<K extends keyof Settings>(key: K): Settings[K] {
+  try {
+    return getSetting(key)
+  } catch {
+    return DEFAULT_SETTINGS[key]
+  }
+}
 
 export function isMockMode(): boolean {
-  return process.env.THREADS_MOCK === '1'
+  return setting('threads_mock')
 }
 
 export function isSchedulerEnabled(): boolean {
-  return process.env.ENABLE_SCHEDULER === '1'
+  return setting('scheduler_enabled')
 }
 
 export function mediaHost(): 'r2' | 'tunnel' {
-  return process.env.MEDIA_HOST === 'tunnel' ? 'tunnel' : 'r2'
+  return setting('media_host') === 'tunnel' ? 'tunnel' : 'r2'
+}
+
+/** media_host='tunnel' 일 때 쓰는 공개 주소. 비어 있으면 undefined */
+export function publicBaseUrl(): string | undefined {
+  return setting('public_base_url').trim() || undefined
 }
 
 /**

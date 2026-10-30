@@ -1,7 +1,7 @@
 /**
  * Azure OpenAI 이미지 편집 클라이언트. 배포명은 환경 설정에서 선택한다.
  *
- * 호출 경로는 IMAGE_PROVIDER 로 고른다.
+ * 호출 경로는 설정 화면 '운영'에서 고른다 (settings.image_provider).
  * - `ftllab`(기본): FTL Lab APIM 게이트웨이를 거친다. `POST {FTLLAB_APIM_BASE_URL}/images/edits`,
  *   헤더는 `Ocp-Apim-Subscription-Key`, api-version 쿼리 없음. 배포는 body 의 `model` 로 넘긴다
  *   (sunburst 기본, flare 폴백). 2026-10-24 에는 edits 가 404 였고 2026-10-28 부터 열렸다.
@@ -26,6 +26,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { optionalEnv, requireEnv } from '@/lib/env'
+import { getSetting } from '@/lib/settings'
 import { sanitizeText } from '@/lib/redact'
 
 const EDIT_TIMEOUT_MS = 10 * 60_000
@@ -61,9 +62,9 @@ const DEFAULT_DEPLOYMENT = 'gpt-image-2.5-sunburst'
 
 export type ImageProvider = 'azure' | 'ftllab'
 
-/** 알 수 없는 값은 null — 오타로 의도와 다른 경로에 키를 보내지 않게 미설정으로 본다. */
+/** 설정 화면에서 고른다. 알 수 없는 값은 null — 의도와 다른 경로에 키를 보내지 않게 미설정으로 본다. */
 export function imageProvider(): ImageProvider | null {
-  const value = optionalEnv('IMAGE_PROVIDER')?.trim() || 'ftllab'
+  const value = getSetting('image_provider')?.trim() || 'ftllab'
   return value === 'azure' || value === 'ftllab' ? value : null
 }
 
@@ -80,12 +81,12 @@ export function isAzureImageConfigured(): boolean {
 
 /**
  * 설정된 배포명 목록. 첫 번째가 기본이다.
- * - ftllab: FTLLAB_IMAGE_DEPLOYMENTS (쉼표 구분, 생략하면 gpt-image-2.5-sunburst)
+ * - ftllab: 설정의 image_deployments (쉼표 구분, 비면 gpt-image-2.5-sunburst)
  * - azure: AZURE_OPENAI_DEPLOYMENT, _DEPLOYMENT_2
  */
 export function imageDeployments(): string[] {
   const names = imageProvider() === 'ftllab'
-    ? (optionalEnv('FTLLAB_IMAGE_DEPLOYMENTS') ?? DEFAULT_DEPLOYMENT).split(',')
+    ? (getSetting('image_deployments').trim() || DEFAULT_DEPLOYMENT).split(',')
     : [optionalEnv('AZURE_OPENAI_DEPLOYMENT'), optionalEnv('AZURE_OPENAI_DEPLOYMENT_2')]
   return [...new Set(names.map((name) => name?.trim()).filter((name): name is string => !!name))]
 }

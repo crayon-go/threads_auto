@@ -4,7 +4,7 @@
 
 - 로컬 단일 프로세스: Next.js 15 + SQLite(WAL) + node-cron
 - 접속: <http://localhost:4830>
-- 글·답글·분류·판단: 공통 Opus 모델 (AWS Bedrock 또는 Anthropic), 이미지 생성: FTL Lab APIM 게이트웨이 경유 gpt-image-2.5 (`IMAGE_PROVIDER`, 예전 Azure 직접 호출도 선택 가능)
+- 글·답글·분류·판단: 공통 Opus 모델 (AWS Bedrock 또는 Anthropic), 이미지 생성: FTL Lab APIM 게이트웨이 경유 gpt-image-2.5 (설정 화면에서 Azure 직접 호출로도 바꿀 수 있다)
 - 미디어 호스팅: 비공개 Cloudflare R2 + 6시간 presigned URL
 
 ## 빠른 시작
@@ -14,13 +14,13 @@
 ```bash
 npm ci
 cp .env.example .env.local
-# 필요한 값을 채우되 ENABLE_SCHEDULER=0 유지
-ENABLE_SCHEDULER=0 npm run dev
+# 키·비밀값만 채운다
+npm run dev
 ```
 
-`dev` 자체가 스케줄러를 끄는 것은 아니다. 개발·운영 모두 `ENABLE_SCHEDULER=1`이면 잡이 등록된다. 시작 시에는 스케줄러가 꺼져 있어도 DB 초기화·마이그레이션·기본값 저장이 일어난다.
+스케줄러 켜기/끄기, Threads 모의 모드, 사진 공개 방식(R2/터널), 사진 변형 경로·기본 모델은 **설정 화면의 '운영'**에서 바꾼다. 즉시 반영되고 재시작이 필요 없다. 값은 DB(settings)에 저장되며, 서버를 다시 켜면 마지막 상태로 시작한다. 스케줄러가 꺼져 있어도 시작 시 DB 초기화·마이그레이션·기본값 저장은 일어난다.
 
-`THREADS_MOCK=1`은 Threads API의 모의 응답 스위치이지 **오프라인/읽기 전용 샌드박스가 아니다**. DB·파일 변경이나 AI/R2 호출 전체를 차단하지 않는다. 실제 데이터로 모의 게시를 시험하지 않는다. 실제 홈 화면도 토큰이 있으면 쿼터 API를 호출할 수 있다.
+모의 모드는 Threads API의 모의 응답 스위치이지 **오프라인/읽기 전용 샌드박스가 아니다**. DB·파일 변경이나 AI/R2 호출 전체를 차단하지 않는다. 실제 데이터로 모의 게시를 시험하지 않는다. 실제 홈 화면도 토큰이 있으면 쿼터 API를 호출할 수 있다.
 
 | 명령 | 용도 |
 |---|---|
@@ -59,13 +59,13 @@ ENABLE_SCHEDULER=0 npm run dev
 
 1. [Meta 앱과 Threads 토큰](docs/SETUP_META.md): Tester 초대 수락 후 설정 화면에서 토큰을 저장한다. 토큰·실제 만료 정보는 DB에 저장된다.
 2. [Cloudflare R2](docs/SETUP_R2.md): 미디어 게시에 사용한다. 텍스트만 게시하면 필요 없다. 공개 버킷은 사용하지 않는다.
-3. [Claude](docs/SETUP_CLAUDE.md): 글·답글·사진 검사에 사용한다. 이미지 설정은 `.env.example`을 참고한다. 기본은 FTL Lab APIM 게이트웨이(`IMAGE_PROVIDER=ftllab`)이며 `FTLLAB_APIM_KEY` 가 필요하다. 예전 Azure 직접 호출은 `azure`.
+3. [Claude](docs/SETUP_CLAUDE.md): 글·답글·사진 검사에 사용한다. 이미지 설정은 `.env.example`을 참고한다. 기본은 FTL Lab APIM 게이트웨이이며 `FTLLAB_APIM_KEY` 가 필요하다. 경로는 설정 화면 '운영'에서 바꾼다.
    추론 프로파일과 이미지 모델 변경 범위는 [모델 설정 안내](docs/MODEL_CONFIGURATION.md)에 정리했다.
 4. 페르소나 화면에서 인물 정보를, 설정 화면에서 시간대·빈도·승인 정책을 확인한다. 자동화 활성화는 별도 승인 후 진행한다.
 
 환경변수 목록은 [.env.example](.env.example)에 있다. 앱은 `process.env`를 사용하며 Next.js가 환경 파일을 로드한다. 이미 설정된 셸/프로세스 관리자 환경이 파일보다 우선할 수 있다. 값을 바꾸면 재시작이 필요하다.
 
-- `ENABLE_SCHEDULER=0`: cron 미등록. 수동 액션·페이지의 부작용까지 막는 설정은 아니다.
+- 스케줄러를 꺼도 cron 만 해제된다. 수동 액션·페이지의 부작용까지 막는 설정은 아니다.
 - `AWS_BEARER_TOKEN_BEDROCK`이 있으면 `ANTHROPIC_API_KEY`보다 우선한다. 백엔드 변경 시 모델 ID도 맞춘다.
 - Azure가 없거나 변형을 만들 수 없으면 사진을 원본으로 대체 게시하지 않는다. 이미 확보한 유효한 최종 변형본과 새 생성 가능 여부는 별개다.
 - `META_APP_ID`/`META_APP_SECRET`은 OAuth/토큰 교환용이다. 기존 장기 토큰 갱신 요청 자체에는 앱 시크릿을 사용하지 않는다.
@@ -109,7 +109,7 @@ ENABLE_SCHEDULER=0 npm run dev
 
 ## 자동 작업
 
-`ENABLE_SCHEDULER=1`로 시작한 단일 서버에서만 등록된다. 시각은 Asia/Seoul 기준이다. 같은 잡의 중복 실행을 프로세스 안에서 막지만 여러 서버를 안전하게 운영하는 장치는 아니다.
+설정 화면 '운영'에서 스케줄러를 켠 단일 서버에서만 등록된다. 시각은 Asia/Seoul 기준이다. 같은 잡의 중복 실행을 프로세스 안에서 막지만 여러 서버를 안전하게 운영하는 장치는 아니다.
 
 | 잡 | 주기 | 동작 |
 |---|---|---|

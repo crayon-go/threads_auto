@@ -58,7 +58,6 @@ R2 개요 화면 우측의 **Account ID** 에서도 확인할 수 있다.
 ## 3. `.env.local` 채우기
 
 ```
-MEDIA_HOST=r2
 R2_ACCOUNT_ID=<32자 16진수>
 R2_ACCESS_KEY_ID=<2단계에서 복사>
 R2_SECRET_ACCESS_KEY=<2단계에서 복사>
@@ -88,15 +87,10 @@ cloudflared tunnel --url http://localhost:4830
 #  → https://xxxx-yyyy-zzzz.trycloudflare.com
 ```
 
-터널은 **앱이 자동으로 띄우지 않는다.** 위 명령을 직접 실행한 뒤 `.env.local` 에
-두 줄을 넣고 앱을 재시작한다:
+터널은 **앱이 자동으로 띄우지 않는다.** 위 명령을 직접 실행한 뒤 설정 화면 '운영'에서
+사진 공개 방식을 **터널**로 바꾸고 출력된 https 주소를 넣는다. 재시작은 필요 없다.
 
-```
-MEDIA_HOST=tunnel
-PUBLIC_BASE_URL=https://xxxx-yyyy-zzzz.trycloudflare.com
-```
-
-그러면 게시할 때 `이미지 URL` 로 `{PUBLIC_BASE_URL}/api/media/serve?...` 형태의
+그러면 게시할 때 `이미지 URL` 로 `{터널 주소}/api/media/serve?...` 형태의
 **HMAC 서명 + 6시간 만료** 링크가 나가고, Meta가 그 주소로 파일을 가져간다.
 서명이 없으면 터널 주소만 알아도 `media/` 전체가 열리므로 서명은 생략할 수 없다.
 

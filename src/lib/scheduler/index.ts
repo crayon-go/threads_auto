@@ -123,6 +123,24 @@ async function catchUp(): Promise<void> {
   }
 }
 
+/**
+ * 등록된 잡을 모두 해제한다. 설정 화면의 스케줄러 스위치를 끌 때 부른다.
+ * 이미 돌고 있는 실행은 끊지 않는다 — 게시 도중에 멈추면 결과를 알 수 없게 된다.
+ */
+export async function stopScheduler(): Promise<void> {
+  const tasks = globalThis.__threadsAutoSchedulerTasks
+  for (const [name, task] of tasks ?? []) {
+    try {
+      await task.destroy()
+    } catch (err) {
+      logWarn('scheduler', `${name} 해제 실패: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  globalThis.__threadsAutoSchedulerTasks = undefined
+  globalThis.__threadsAutoSchedulerStarted = false
+  logInfo('scheduler', '스케줄러 정지')
+}
+
 /** 설정 화면에서 등록된 잡과 다음 실행 시각을 보여주기 위한 조회 */
 export function schedulerStatus(): JobStatus[] {
   const tasks = globalThis.__threadsAutoSchedulerTasks

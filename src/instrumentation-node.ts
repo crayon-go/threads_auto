@@ -31,6 +31,6 @@ if (!globalThis.__threadsAutoBooted) {
       .then((m) => m.startScheduler())
       .catch((err) => console.error('[boot] 스케줄러 시작 실패', err))
   } else {
-    logInfo('boot', '스케줄러 비활성 (ENABLE_SCHEDULER=1 이면 실행)')
+    logInfo('boot', '스케줄러 꺼짐 (설정 화면에서 켤 수 있다)')
   }
 }

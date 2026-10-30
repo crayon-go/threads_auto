@@ -139,7 +139,7 @@ export async function approveAction(postId: number, expectedRevision: number): P
     ok: true,
     message: isSchedulerRunning()
       ? '승인했습니다. 2분 주기로 예약·활동 시간·하루 상한·최소 간격을 확인해 게시합니다.'
-      : '승인했습니다. 스케줄러가 꺼져 있어 자동으로는 올라가지 않습니다 — 게시물 화면에서 \'바로 게시\' 를 누르거나 ENABLE_SCHEDULER=1 로 서버를 켜세요.',
+      : '승인했습니다. 스케줄러가 꺼져 있어 자동으로는 올라가지 않습니다 — 게시물 화면에서 \'바로 게시\' 를 누르거나 설정에서 스케줄러를 켜세요.',
   }
 }
 

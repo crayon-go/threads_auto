@@ -18,7 +18,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { deleteObject, isR2Configured, uploadAndSign } from '@/lib/clients/r2'
-import { mediaHost, optionalEnv } from '@/lib/env'
+import { mediaHost, publicBaseUrl } from '@/lib/env'
 import { isInsideMedia, relativeToProject } from '@/lib/media/paths'
 import { MediaIntegrityError, verifyPostMedia } from '@/lib/services/media-integrity'
 import { getPostMedia, type PostMediaRow } from '@/lib/services/queue'
@@ -102,14 +102,14 @@ export function mediaPreviewUrl(localPath: string, maxWidth?: number, expectedSh
 
 /**
  * 터널 공개 주소. `cloudflared tunnel --url http://localhost:4830` 이 출력하는
- * `https://xxx.trycloudflare.com` 을 .env.local 의 PUBLIC_BASE_URL 에 넣는다.
+ * `https://xxx.trycloudflare.com` 을 설정 화면의 '사진 공개 주소' 에 넣는다.
  */
 function tunnelBaseUrl(): string {
-  const base = optionalEnv('PUBLIC_BASE_URL')
+  const base = publicBaseUrl()
   if (!base) {
     throw new Error(
-      'MEDIA_HOST=tunnel 인데 PUBLIC_BASE_URL 이 없습니다. ' +
-        '`cloudflared tunnel --url http://localhost:4830` 이 출력한 https 주소를 .env.local 에 넣어 주세요.',
+      '사진 공개 방식이 터널인데 터널 주소가 없습니다. ' +
+        '`cloudflared tunnel --url http://localhost:4830` 이 출력한 https 주소를 설정 화면에 넣어 주세요.',
     )
   }
   return base.replace(/\/+$/, '')
@@ -146,7 +146,7 @@ export async function getPublicUrl(localPath: string, keyHint: string, expectedS
   if (!isR2Configured()) {
     throw new Error(
       'R2 설정이 비어 있습니다. docs/SETUP_R2.md 를 따라 .env.local 을 채우거나, ' +
-        '임시로 MEDIA_HOST=tunnel 로 검증하세요.',
+        '임시로 설정 화면에서 사진 공개 방식을 터널로 바꾸세요.',
     )
   }
 
