@@ -29,6 +29,8 @@ import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
+import { requestPublish } from '@/lib/services/background-work'
+import { publicationGate } from '@/lib/services/publication-policy'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
 import { replyAutomation } from '@/lib/reply-settings'
@@ -236,6 +238,12 @@ export function recoverStuckPublishing(olderThanMinutes = STUCK_PUBLISH_MINUTES)
  *
  * 시간·상한·간격은 수동 경로와 동일하게 publisher가 실제 전송 직전에 확인한다.
  * 준비되지 않은 글도 확인 순서를 기록하여 뒤의 정상 글을 계속 막지 않게 한다.
+ *
+ * 승인된 답글은 여기서 바로 올리지 않고 게시 대기열에 넣는다. 대기열만 답글 사이 간격(설정, 기본 1~3분)을
+ * 지킨다 — 예전에는 승인만 한 답글이 이 잡에서 2분마다 3개씩 간격 없이 나갔다. 연달아 올린 답글 때문에
+ * 계정이 일시정지된 적이 있다 (background-work 참고).
+ * 대기열은 사람이 누른 게시로 보고 게시 시간대·신선도 검사를 건너뛰므로, 지금 자동 게시 조건을 통과하는
+ * 답글만 넣는다. 통과하지 못하는 답글은 아래의 기존 경로가 보류·검토로 돌린다.
  */
 export async function publishDue(): Promise<void> {
   recoverStuckPublishing()
@@ -243,8 +251,11 @@ export async function publishDue(): Promise<void> {
   if (!hasToken() && !isMockMode()) return
   if (apiPause('publish')) return
 
-  const due = dueForPublish(new Date().toISOString(), MAX_PUBLISH_PER_CYCLE)
-  if (due.length === 0) return
+  const now = new Date()
+  const toQueue = dueForPublish(now.toISOString(), 50).filter((post) => post.type === 'reply' && !publicationGate(post, now))
+  const queued = new Set(toQueue.map((post) => post.id))
+  const due = dueForPublish(now.toISOString(), MAX_PUBLISH_PER_CYCLE + queued.size)
+    .filter((post) => !queued.has(post.id)).slice(0, MAX_PUBLISH_PER_CYCLE)
 
   for (const post of due) {
     if (apiPause('publish')) break
@@ -258,6 +269,9 @@ export async function publishDue(): Promise<void> {
       logError('scheduler', `게시물 #${post.id} 처리 중 오류`, { error })
     }
   }
+  // 이 잡의 게시가 끝난 뒤에 넣는다 — 겹치면 대기열이 '다른 게시 진행 중' 으로 답글을 빼 버린다.
+  // 그래도 빠진 답글은 승인 상태라 다음 주기에 다시 들어간다.
+  for (const reply of toQueue) requestPublish(reply.id, reply.content_revision)
 }
 
 /* ── 4. media-scanner ─────────────────────────────────────── */

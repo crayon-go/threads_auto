@@ -162,9 +162,12 @@ describe('D3: publishDue head-of-queue starvation', () => {
       expect(getPost(first)).toEqual(protectedRow)
       expect(getPost(first)).toMatchObject({ status: 'failed', publication_uncertain: 1, attempt_count: 1, threads_container_id: 'container-1' })
       expect(getPost(feed)).toMatchObject({ status: 'approved', attempt_count: 0 })
-      expect(getPost(reply.id)).toMatchObject({ status: 'published', attempt_count: 1 })
-      expect(getPost(fourth)).toMatchObject({ status: 'approved', attempt_count: 0, publish_checked_at: null })
-      expect(media.blockedAttachmentReason.mock.calls).toEqual([[first], [feed], [reply.id]])
+      // The approved reply goes through the publish queue (reply gap) instead of this batch.
+      expect(getPost(reply.id)).toMatchObject({ status: 'published', attempt_count: 1, publish_requested_at: null, publish_error: null })
+      // Its batch slot goes to the next post, which waits behind the uncertain first post like the feed.
+      expect(getPost(fourth)).toMatchObject({ status: 'approved', attempt_count: 0 })
+      expect(getPost(fourth)?.publish_checked_at).not.toBeNull()
+      expect(media.blockedAttachmentReason.mock.calls).toEqual([[first], [feed], [fourth], [reply.id]])
       expect(db.prepare("SELECT message, detail_json FROM activity_log WHERE category='scheduler' AND level='error'").all())
         .toEqual([{ message: expect.stringContaining(`#${first}`), detail_json: expect.stringContaining('Synthetic quarantine acknowledgement failure') }])
       expect(await publishPost(first)).toEqual({ ok: false, retryable: false, error: UNCERTAIN_PUBLICATION })

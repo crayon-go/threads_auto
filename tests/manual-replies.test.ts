@@ -202,13 +202,10 @@ describe('manual reply approval protection', () => {
     expect(replies()[0]).toMatchObject({ status: 'pending', generated_by: 'ai', publish_requested_at: null })
   })
 
-  it('reply auto-publish approves a clean automatic draft and queues it so the reply gap applies', async () => {
+  it('reply auto-publish approves a clean automatic draft and leaves queueing to the publish job', async () => {
     incoming()
     expect(await draftPendingReplies(5, { autoPublish: true })).toEqual([expect.objectContaining({ ok: true })])
-    const [reply] = replies()
-    expect(reply).toMatchObject({ status: 'approved', generated_by: 'ai' })
-    expect(reply.publish_requested_at).not.toBeNull()
-    expect(reply.publish_request_revision).toBe(reply.content_revision)
+    expect(replies()[0]).toMatchObject({ status: 'approved', generated_by: 'ai', publish_requested_at: null })
   })
 
   it('reply auto-publish still sends drafts with a review warning to the approval queue', async () => {

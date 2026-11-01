@@ -164,9 +164,7 @@ it('auto-publish only takes effect together with automatic drafting', async () =
   setSetting('reply_auto_draft', true)
   setSetting('last_reply_check_at', '')
   await checkReplies()
-  const post = getPost(getReply(id)!.replied_post_id!)
-  expect(post).toMatchObject({ status: 'approved' })
-  expect(post?.publish_requested_at).not.toBeNull()
+  expect(getPost(getReply(id)!.replied_post_id!)).toMatchObject({ status: 'approved' })
 })
 
 it('does not revive months-old comments automatically after a restart', async () => {

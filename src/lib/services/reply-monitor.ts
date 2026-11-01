@@ -14,8 +14,8 @@
  *    the root-level threads with replies" 라고 못 박고 있다.
  * 3. **기본은 자동 게시하지 않는다.** 답글은 남에게 직접 말을 거는 행위라 잘못 나가면 되돌릴 수 없다.
  *    설정 → 댓글 자동화에서 '초안 자동 생성' 을 켜면 수집 뒤 초안을 만들고(승인 큐로),
- *    '답글 자동 게시' 까지 켜면 검토 경고 없는 초안만 승인 없이 게시 대기열에 넣는다 —
- *    대기열이 답글 사이 간격을 지킨다. 글의 자동 게시 모드(auto_publish)와는 따로다.
+ *    '답글 자동 게시' 까지 켜면 검토 경고 없는 초안만 승인 상태로 만든다. 게시 잡이 게시 시간대를 확인한
+ *    뒤 대기열에 넣고, 대기열이 답글 사이 간격을 지킨다. 글의 자동 게시 모드(auto_publish)와는 따로다.
  */
 import { z } from 'zod'
 import { trackMenuWork } from './menu-work'
@@ -857,7 +857,7 @@ export async function draftReplyFor(
   replyId: number,
   /**
    * forceStatus: 사람이 요청한 초안 — 항상 승인 대기.
-   * autoPublish: 자동 경로에서 검토 경고 없는 초안을 바로 게시 대기열에 넣는다.
+   * autoPublish: 자동 경로에서 검토 경고 없는 초안을 승인 상태로 만든다 (게시는 게시 잡이 대기열로).
    * 둘 다 없으면 자동 경로의 승인 대기다.
    */
   opts: { forceStatus?: 'pending'; autoPublish?: boolean } = {},
@@ -963,10 +963,6 @@ export async function draftReplyFor(
       generated_by: gen.ok && gen.mocked ? 'mock' : 'ai',
     }, { allowEmpty: !gen.ok, forceStatus: !opts.forceStatus && opts.autoPublish && gen.ok && !gen.mocked && !gen.reviewReason ? 'approved' : 'pending' })
     if (!draft.ok) return draft
-    // 승인과 대기열 등록을 한 트랜잭션에서 — 스케줄러 게시가 간격을 건너뛰고 먼저 올리지 않게
-    if (getPost(draft.id)?.status === 'approved') {
-      db.prepare(`UPDATE posts SET publish_requested_at=${SQL_NOW}, publish_request_revision=content_revision, publish_error=NULL WHERE id=?`).run(draft.id)
-    }
 
     db.prepare("UPDATE incoming_replies SET status='drafted', replied_post_id=? WHERE id=?")
       .run(draft.id, replyId)
@@ -976,11 +972,7 @@ export async function draftReplyFor(
   }).immediate()
   if (!created.ok) return created
   if (!gen.ok) return { ok: false, postId: created.id, error: inspectionError }
-  if (getPost(created.id)?.publish_requested_at) {
-    const { drainPublishes, inBackground } = await import('./background-work')
-    inBackground(drainPublishes)
-    logInfo('replies', `답글 #${created.id} 자동 게시 대기열에 넣음`, { replyId })
-  }
+  if (getPost(created.id)?.status === 'approved') logInfo('replies', `답글 #${created.id} 자동 승인 (답글 자동 게시)`, { replyId })
 
   logInfo('replies', `답글 초안 #${created.id} (답글 ${replyId} 에 대한 답)`, {
     mocked: gen.mocked,

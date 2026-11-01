@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDraft } from '@/lib/services/composer'
 import { getPost } from '@/lib/services/queue'
 import { REPLY_GAP_MS, backgroundStatus, cancelPublish, cancelQueuedDrafts, drainPublishes, drainReplyDrafts, inBackground, publishEtas, replyGapUntil, requestDrafts, requestPublish, requestRegenerate, resumeBackgroundWork, settleBackgroundWork } from '../src/lib/services/background-work'
@@ -6,10 +6,13 @@ import { logWarn } from '@/lib/activity-log'
 import { getReply } from '../src/lib/services/reply-monitor'
 import { beginGeneration, endGeneration } from '../src/lib/services/post-safety'
 import { db } from './setup'
+import { setSettings } from '@/lib/settings'
 
 const mocks = vi.hoisted(() => ({ publish: vi.fn(), draft: vi.fn(), regenerate: vi.fn() }))
 vi.mock('@/lib/services/content-generator', () => ({ regeneratePost: mocks.regenerate }))
-vi.mock('@/lib/services/publisher', () => ({ publishPost: mocks.publish }))
+const realPublisher = vi.hoisted(() => ({ due: null as null | ((now: string, limit?: number) => unknown[]) }))
+// The scheduler tests below need the real due-row query; posting itself stays mocked.
+vi.mock('@/lib/services/publisher', () => ({ publishPost: mocks.publish, dueForPublish: (now: string, limit?: number) => realPublisher.due!(now, limit) }))
 vi.mock('@/lib/services/reply-monitor', async () => ({ ...(await import('../src/lib/services/reply-monitor')), draftRequestedReply: mocks.draft }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }))
 
@@ -197,6 +200,40 @@ describe('pacing replies like a person', () => {
       db.prepare("UPDATE posts SET status='published' WHERE id=?").run(id)
       return { ok: true }
     })
+  })
+
+  beforeAll(async () => {
+    realPublisher.due = (await vi.importActual<typeof import('../src/lib/services/publisher')>('../src/lib/services/publisher')).dueForPublish
+  })
+
+  it('routes replies approved without a publish request through the queue, so the scheduler keeps the gap', async () => {
+    // Any hour of the real clock is inside the posting window for this test.
+    setSettings({ active_hours_start: 0, active_hours_end: 24 })
+    const [a, b] = ['a', 'b'].map(approved)
+    const { publishDue } = await import('../src/lib/scheduler/jobs')
+    await publishDue()
+    await settleBackgroundWork()
+    expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id])
+    expect(replyGapUntil()).toBeGreaterThan(Date.now())
+    expect(getPost(b.id)?.publish_requested_at).not.toBeNull()
+    // A second scheduler tick during the gap must not post the waiting reply directly.
+    await publishDue()
+    await settleBackgroundWork()
+    expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id])
+  })
+
+  it('leaves an approved reply outside the posting hours out of the queue', async () => {
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
+    // A one-hour window that excludes the current Seoul hour.
+    const start = (hour + 1) % 24
+    setSettings({ active_hours_start: Math.min(start, 23), active_hours_end: Math.min(start, 23) + 1 })
+    const a = approved('night')
+    const { publishDue } = await import('../src/lib/scheduler/jobs')
+    await publishDue()
+    await settleBackgroundWork()
+    // Not queued: the scheduler's own path (which applies the posting hours inside publishPost) handles it.
+    expect(getPost(a.id)).toMatchObject({ publish_requested_at: null })
+    expect(mocks.publish.mock.calls.every((call) => !(call[2] as { manual?: boolean } | undefined)?.manual)).toBe(true)
   })
 
   it('waits 3 to 5 minutes after each reply before the next one, and says when', async () => {
