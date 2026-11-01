@@ -7,6 +7,8 @@ export const SCHEDULE_EDIT_FIELDS = [
   'min_gap_minutes', 'reply_check_interval_min', 'question_post_ratio', 'media_post_ratio',
   'auto_publish', 'image_variation_enabled', 'image_variation_prompt',
   'media_screen_enabled', 'media_screen_extra_rules',
+  'reply_auto_draft', 'reply_auto_draft_max', 'reply_auto_publish', 'reply_lookback_days',
+  'reply_gap_min_minutes', 'reply_gap_max_minutes',
 ] as const satisfies readonly (keyof PublicSettings)[]
 
 export const PERSONA_EDIT_FIELDS = [

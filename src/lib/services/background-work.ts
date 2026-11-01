@@ -6,7 +6,7 @@
  * 수정되는 건데 왜 스레드 API 대기열에 같이 잡히냐." 그래서 버튼은 요청만 DB 에 남기고 바로 끝내고, 실제 일은
  * 서버가 뒤에서 차례로 한다. 게시는 한 번에 하나(순서대로), 초안은 둘씩.
  *
- * 답글은 하나 올린 뒤 1~3분(무작위) 쉬고 다음 답글을 올린다. 쉬지 않고 올렸더니 42초 간격으로 10개가 6분 만에 나갔고,
+ * 답글은 하나 올린 뒤 1~3분(무작위, 설정에서 바꿈) 쉬고 다음 답글을 올린다. 쉬지 않고 올렸더니 42초 간격으로 10개가 6분 만에 나갔고,
  * 다음 날 계정이 일시정지됐다 — 일정한 간격의 연속 게시는 자동화 탐지가 가장 잘 잡는 패턴이다. 상한은 두지 않는다
  * (사용자가 정한 것). 기다리는 동안 화면에 남은 시간이 보이고, 아직 올리기 시작하지 않은 것은 언제든 취소할 수 있다.
  *
@@ -17,12 +17,13 @@ import { getDb } from '@/lib/db'
 import { logWarn } from '@/lib/activity-log'
 import { SQL_NOW } from '@/lib/time'
 import { recoverStuckGeneration } from './generation-recovery'
+import { replyGapMs } from '@/lib/reply-settings'
 import type { PostAngle } from '@/lib/services/content-generator'
 import type { VoiceKey } from '@/lib/services/voice'
 
 const DRAFT_WORKERS = 2
 const STALE_MINUTES = 10
-/** 답글 사이 쉬는 시간 (무작위). */
+/** 답글 사이 쉬는 시간 기본값 (무작위). 실제 값은 설정 화면 → 댓글 자동화에서 바꾼다 (replyGapMs). */
 export const REPLY_GAP_MS: readonly [number, number] = [1 * 60_000, 3 * 60_000]
 /** 화면의 예상 시각 계산용 — 게시 한 건에 걸리는 대략의 시간 */
 const PUBLISH_ESTIMATE_MS = 40_000
@@ -78,7 +79,7 @@ export function replyGapUntil(): number {
 }
 
 function startReplyGap(random = Math.random) {
-  const [min, max] = REPLY_GAP_MS
+  const [min, max] = replyGapMs()
   const until = new Date(Date.now() + min + Math.floor(random() * (max - min + 1))).toISOString()
   getDb().prepare('INSERT INTO work_state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(GAP_KEY, until)
 }
@@ -181,7 +182,8 @@ export function publishEtas(now = Date.now()): Map<number, PublishEta> {
   const rows = getDb().prepare(`SELECT id, type, publish_started_at FROM posts WHERE publish_requested_at IS NOT NULL
     ORDER BY publish_requested_at, id`).all() as { id: number; type: string; publish_started_at: string | null }[]
   const out = new Map<number, PublishEta>()
-  const avgGap = (REPLY_GAP_MS[0] + REPLY_GAP_MS[1]) / 2
+  const [gapMin, gapMax] = replyGapMs()
+  const avgGap = (gapMin + gapMax) / 2
   let cursor = now
   let gapUntil = replyGapUntil()
   let first = true

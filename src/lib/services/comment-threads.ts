@@ -13,7 +13,7 @@ import { isBlankComment } from '@/lib/comment-media'
 import { cancelReplyDrafts, cancellationNote } from '@/lib/services/reply-safety'
 import { levelOf, type ReplyLevel, type ReplyLookup, type ReplyNode } from '@/lib/services/reply-level'
 import { getReply, resetReply, type ReplyView } from '@/lib/services/reply-monitor'
-import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
+import { replyLookbackDays } from '@/lib/reply-settings'
 import { SQL_NOW } from '@/lib/time'
 
 export type CommentItem = ReplyView & {
@@ -92,7 +92,7 @@ function buildGroups(rootLimit: number): CommentGroup[] {
   // 댓글이 모인 글 + 댓글이 없거나 아직 확인하지 않은 내 글 — 올린 글은 모두 보여야 확인했는지 알 수 있다
   const roots = db.prepare(`SELECT u.id, p.text, p.permalink, p.published_at, p.threads_media_id,
         s.status AS sync_status, s.last_checked_at,
-        COALESCE(julianday(p.published_at) >= julianday('now','-${REPLY_LOOKBACK_DAYS} days'), 0) AS in_window
+        COALESCE(julianday(p.published_at) >= julianday('now','-${replyLookbackDays()} days'), 0) AS in_window
       FROM (
         SELECT r.root_post_id AS id, MAX(COALESCE(r.timestamp, r.fetched_at)) AS activity
           FROM incoming_replies r WHERE r.is_reply_owned_by_me=0 AND r.gone_at IS NULL GROUP BY r.root_post_id

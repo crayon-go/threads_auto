@@ -13,7 +13,7 @@ import { revalidatePath } from 'next/cache'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
 import { hasToken } from '@/lib/settings'
-import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
+import { replyLookbackDays } from '@/lib/reply-settings'
 
 export type ActionResult = { ok: boolean; message: string; postId?: number }
 
@@ -74,7 +74,7 @@ export async function checkNow(): Promise<ActionResult> {
   if (r.postsChecked === 0 && r.remainingRoots === 0 && r.errors.length === 0) {
     return {
       ok: true,
-      message: `최근 ${REPLY_LOOKBACK_DAYS}일 안에 게시된 글이 없어 확인할 대상이 없습니다.`,
+      message: `최근 ${replyLookbackDays()}일 안에 게시된 글이 없어 확인할 대상이 없습니다.`,
     }
   }
   const failed = r.errors.length ? ` (${r.errors.length}건 조회 실패: ${r.errors[0]})` : ''

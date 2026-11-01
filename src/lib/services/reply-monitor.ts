@@ -12,8 +12,10 @@
  *    사람이 버튼으로 누른다.
  * 2. **루트 게시물에만 conversation 을 호출한다.** 문서가 "is only intended to be used on
  *    the root-level threads with replies" 라고 못 박고 있다.
- * 3. **자동 게시하지 않는다.** 답글 초안도 승인 큐를 거친다 (설정이 자동 모드면 approved).
- *    답글은 남에게 직접 말을 거는 행위라 잘못 나가면 되돌릴 수 없다.
+ * 3. **기본은 자동 게시하지 않는다.** 답글은 남에게 직접 말을 거는 행위라 잘못 나가면 되돌릴 수 없다.
+ *    설정 → 댓글 자동화에서 '초안 자동 생성' 을 켜면 수집 뒤 초안을 만들고(승인 큐로),
+ *    '답글 자동 게시' 까지 켜면 검토 경고 없는 초안만 승인 없이 게시 대기열에 넣는다 —
+ *    대기열이 답글 사이 간격을 지킨다. 글의 자동 게시 모드(auto_publish)와는 따로다.
  */
 import { z } from 'zod'
 import { trackMenuWork } from './menu-work'
@@ -41,7 +43,7 @@ import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
 import { replyLevel } from '@/lib/services/reply-level'
 import { commentMediaLabel, hasCommentMedia, isBlankComment } from '@/lib/comment-media'
-import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
+import { replyLookbackDays } from '@/lib/reply-settings'
 
 export type IncomingReplyRow = {
   id: number
@@ -80,11 +82,11 @@ export type IncomingReplyRow = {
   draft_batch: number | null
 }
 
-/** 답글을 훑을 기간. 오래된 글의 대화는 이미 식었고 API 호출만 늘어난다. */
-const LOOKBACK_DAYS = REPLY_LOOKBACK_DAYS
+/** 답글을 훑을 기간 (설정 화면에서 바꾼다). 오래된 글의 대화는 이미 식었고 API 호출만 늘어난다. */
+const lookbackDays = () => replyLookbackDays()
 // Threads 는 timestamp 를 '+0000' 으로 준다. SQLite julianday 는 이 형식을 읽지 못해 NULL 이 된다 —
 // 그대로 비교하면 모든 댓글이 '오래된 댓글' 로 빠져 스팸 판정도 초안도 만들어지지 않는다.
-const RECENT_REPLY_SQL = `COALESCE(${sqlTime('timestamp')}, julianday(fetched_at)) >= julianday('now','-${LOOKBACK_DAYS} days')`
+const recentReplySql = () => `COALESCE(${sqlTime('timestamp')}, julianday(fetched_at)) >= julianday('now','-${lookbackDays()} days')`
 
 /* ── 조회 ─────────────────────────────────────────────────── */
 
@@ -336,9 +338,9 @@ export type FetchResult = {
   gone: number
 }
 
-const ELIGIBLE_ROOT_SQL = `p.status='published' AND p.type='post' AND p.publication_uncertain=0
+const eligibleRootSql = () => `p.status='published' AND p.type='post' AND p.publication_uncertain=0
   AND p.threads_media_id IS NOT NULL AND p.threads_media_id<>'' AND p.threads_removed_at IS NULL
-  AND (julianday(p.published_at)>=julianday('now','-${LOOKBACK_DAYS} days') OR s.status IN ('pending','blocked'))`
+  AND (julianday(p.published_at)>=julianday('now','-${lookbackDays()} days') OR s.status IN ('pending','blocked'))`
 
 /** 중단된 수집은 하루 뒤 처음부터 다시 시도한다. 사람이 초기화하지 않아도 풀리게. */
 const BLOCKED_RETRY_DUE_SQL = `julianday(COALESCE(s.last_checked_at,'1970-01-01'))<=julianday('now','-1 day')`
@@ -502,7 +504,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
   const credential: ConversationCredential = captureReplyCredential()
   const fingerprint = replyCredentialFingerprint(credential)
   const { eligible, posts } = db.transaction(() => {
-    const where = only === undefined ? ELIGIBLE_ROOT_SQL : ONE_ROOT_SQL
+    const where = only === undefined ? eligibleRootSql() : ONE_ROOT_SQL
     const bind = only === undefined ? {} : { only }
     const eligible = (db.prepare(`SELECT COUNT(*) AS count FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id
       WHERE ${where}`).get(bind) as { count: number }).count
@@ -718,7 +720,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
   // Retry a small unclassified backlog too, rather than treating failed classification as safe.
   const fresh = db.prepare(`SELECT id,text,threads_reply_id,root_post_id FROM incoming_replies i WHERE status='new'
     AND is_reply_owned_by_me=0 AND is_spam=0 AND spam_score IS NULL AND hidden_at IS NULL AND gone_at IS NULL
-    AND ${RECENT_REPLY_SQL}
+    AND ${recentReplySql()}
     AND (hide_status IS NULL OR hide_status IN ('NOT_HUSHED','UNHUSHED')) AND trim(COALESCE(text,''))<>''
     AND EXISTS (SELECT 1 FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id WHERE p.id=i.root_post_id
       AND p.type='post' AND p.status='published' AND p.publication_uncertain=0 AND p.threads_media_id IS NOT NULL
@@ -853,7 +855,12 @@ export function saveManualReply(replyId: number, text: string, expected: {
  */
 export async function draftReplyFor(
   replyId: number,
-  opts: { forceStatus?: 'pending' } = {},
+  /**
+   * forceStatus: 사람이 요청한 초안 — 항상 승인 대기.
+   * autoPublish: 자동 경로에서 검토 경고 없는 초안을 바로 게시 대기열에 넣는다.
+   * 둘 다 없으면 자동 경로의 승인 대기다.
+   */
+  opts: { forceStatus?: 'pending'; autoPublish?: boolean } = {},
 ): Promise<DraftReplyResult> {
   const reply = getReply(replyId)
   if (!reply) return { ok: false, error: '답글을 찾을 수 없습니다.' }
@@ -873,7 +880,7 @@ export async function draftReplyFor(
   const contextBlocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
   if (contextBlocked) return { ok: false, error: contextBlocked }
   if (!opts.forceStatus && reply.spam_score === null) return { ok: false, error: '스팸 여부가 미확인인 댓글은 자동 응답하지 않습니다.' }
-  if (!opts.forceStatus && !getDb().prepare(`SELECT 1 FROM incoming_replies WHERE id=? AND ${RECENT_REPLY_SQL}`).get(replyId)) {
+  if (!opts.forceStatus && !getDb().prepare(`SELECT 1 FROM incoming_replies WHERE id=? AND ${recentReplySql()}`).get(replyId)) {
     return { ok: false, skipped: true, error: '오래된 댓글은 자동 응답하지 않습니다. 직접 확인한 뒤 초안을 요청하세요.' }
   }
 
@@ -954,8 +961,12 @@ export async function draftReplyFor(
       reply_to_threads_id: reply.threads_reply_id,
       parent_post_id: root.id,
       generated_by: gen.ok && gen.mocked ? 'mock' : 'ai',
-    }, { allowEmpty: !gen.ok, forceStatus: !gen.ok || gen.mocked || gen.reviewReason ? 'pending' : opts.forceStatus })
+    }, { allowEmpty: !gen.ok, forceStatus: !opts.forceStatus && opts.autoPublish && gen.ok && !gen.mocked && !gen.reviewReason ? 'approved' : 'pending' })
     if (!draft.ok) return draft
+    // 승인과 대기열 등록을 한 트랜잭션에서 — 스케줄러 게시가 간격을 건너뛰고 먼저 올리지 않게
+    if (getPost(draft.id)?.status === 'approved') {
+      db.prepare(`UPDATE posts SET publish_requested_at=${SQL_NOW}, publish_request_revision=content_revision, publish_error=NULL WHERE id=?`).run(draft.id)
+    }
 
     db.prepare("UPDATE incoming_replies SET status='drafted', replied_post_id=? WHERE id=?")
       .run(draft.id, replyId)
@@ -965,6 +976,11 @@ export async function draftReplyFor(
   }).immediate()
   if (!created.ok) return created
   if (!gen.ok) return { ok: false, postId: created.id, error: inspectionError }
+  if (getPost(created.id)?.publish_requested_at) {
+    const { drainPublishes, inBackground } = await import('./background-work')
+    inBackground(drainPublishes)
+    logInfo('replies', `답글 #${created.id} 자동 게시 대기열에 넣음`, { replyId })
+  }
 
   logInfo('replies', `답글 초안 #${created.id} (답글 ${replyId} 에 대한 답)`, {
     mocked: gen.mocked,
@@ -1038,7 +1054,7 @@ export function regenerateReplyDraft(postId: number, expectedRevision: number): 
  * 스팸은 건너뛴다. **한 주기에 만드는 개수를 제한한다** — 답글 20개가 한꺼번에 들어오면
  * 승인 큐가 초안으로 뒤덮여 사람이 검토를 포기하게 된다.
  */
-export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]> {
+export async function draftPendingReplies(limit = 5, opts: { autoPublish?: boolean } = {}): Promise<DraftReplyResult[]> {
   limit = Math.max(0, Math.min(10, Math.trunc(limit) || 0))
   const targets = getDb()
     .prepare(
@@ -1047,7 +1063,7 @@ export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]
           AND is_reply_owned_by_me = 0
            AND is_spam = 0
            AND spam_score IS NOT NULL
-           AND ${RECENT_REPLY_SQL}
+           AND ${recentReplySql()}
           AND text IS NOT NULL AND trim(text) <> ''
           AND root_post_id IS NOT NULL
           AND hidden_at IS NULL
@@ -1065,7 +1081,7 @@ export async function draftPendingReplies(limit = 5): Promise<DraftReplyResult[]
     if (conversationBlockReason(t.threads_reply_id) || replySyncBlockReason(t.root_post_id)) continue
     // 대댓글에는 답하지 않는다 — 한도를 쓰지 않고 건너뛴다
     if (replyLevel(t) !== 'comment') continue
-    const r = await draftReplyFor(t.id)
+    const r = await draftReplyFor(t.id, { autoPublish: opts.autoPublish })
     out.push(r)
     if (!r.ok && !r.skipped) logWarn('replies', `답글 초안 실패 (답글 ${t.id}): ${r.error}`)
   }

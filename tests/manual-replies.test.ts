@@ -194,12 +194,34 @@ describe('manual reply approval protection', () => {
     expect(getReply(id)).toMatchObject({ status: 'drafted', replied_post_id: replies()[0].id })
   })
 
-  it.each([true, false])('automatic path respects auto_publish=%s', async (auto) => {
+  it.each([true, false])('automatic drafts wait for approval regardless of the post auto_publish=%s', async (auto) => {
     setSetting('auto_publish', auto)
     incoming()
     expect(await draftPendingReplies()).toEqual([expect.objectContaining({ ok: true })])
     expect(replies()).toHaveLength(1)
-    expect(replies()[0]).toMatchObject({ status: auto ? 'approved' : 'pending', generated_by: 'ai' })
+    expect(replies()[0]).toMatchObject({ status: 'pending', generated_by: 'ai', publish_requested_at: null })
+  })
+
+  it('reply auto-publish approves a clean automatic draft and queues it so the reply gap applies', async () => {
+    incoming()
+    expect(await draftPendingReplies(5, { autoPublish: true })).toEqual([expect.objectContaining({ ok: true })])
+    const [reply] = replies()
+    expect(reply).toMatchObject({ status: 'approved', generated_by: 'ai' })
+    expect(reply.publish_requested_at).not.toBeNull()
+    expect(reply.publish_request_revision).toBe(reply.content_revision)
+  })
+
+  it('reply auto-publish still sends drafts with a review warning to the approval queue', async () => {
+    incoming()
+    generate.mockResolvedValueOnce({ ...generated, reviewReason: 'Synthetic review' })
+    expect(await draftPendingReplies(5, { autoPublish: true })).toEqual([expect.objectContaining({ ok: true })])
+    expect(replies()[0]).toMatchObject({ status: 'pending', publish_requested_at: null })
+  })
+
+  it('a requested (manual) draft is never auto-published', async () => {
+    const id = incoming()
+    expect(await draftReplyFor(id, { forceStatus: 'pending', autoPublish: true })).toMatchObject({ ok: true })
+    expect(replies()[0]).toMatchObject({ status: 'pending', publish_requested_at: null })
   })
 
   it('inserts mock provenance and pending status together, without a post-hoc update', async () => {
@@ -238,7 +260,7 @@ describe('manual reply approval protection', () => {
       expect(await manual).toMatchObject({ ok: false })
     }
     expect(replies()).toHaveLength(1)
-    expect(replies()[0].status).toBe(first === 'manual' ? 'pending' : 'approved')
+    expect(replies()[0].status).toBe('pending')
     expect(getReply(id)?.replied_post_id).toBe(replies()[0].id)
   })
 

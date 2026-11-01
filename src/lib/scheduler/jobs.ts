@@ -30,7 +30,8 @@ import { countPendingScreen, screenPending } from '@/lib/services/media-screener
 import { collectMetrics } from '@/lib/services/metrics-collector'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { getPost, type PostRow } from '@/lib/services/queue'
-import { fetchNewReplies } from '@/lib/services/reply-monitor'
+import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
+import { replyAutomation } from '@/lib/reply-settings'
 import { refreshTokenIfNeeded } from '@/lib/services/token-autorefresh'
 import { getSettings, hasToken, setSetting } from '@/lib/settings'
 import {
@@ -339,6 +340,13 @@ export async function checkReplies(): Promise<void> {
   setSetting('last_reply_check_at', toIso(new Date()))
 
   await fetchNewReplies()
+
+  // 설정 → 댓글 자동화. 끄면 초안은 댓글 관리 화면의 버튼으로만 만든다
+  const auto = replyAutomation()
+  if (!auto.draft || apiPause('replies')) return
+  const drafts = await draftPendingReplies(auto.draftMax, { autoPublish: auto.publish })
+  const made = drafts.filter((d) => d.ok).length
+  if (made) logInfo('replies', `답글 초안 자동 생성 ${made}개${auto.publish ? ' (자동 게시)' : ''}`)
 }
 
 /* ── 9. metrics-collector ─────────────────────────────────── */
@@ -429,7 +437,7 @@ export const JOBS: JobDef[] = [
     // 10분마다 깨어나되 실제 실행 여부는 reply_check_interval_min 설정을 보고 잡이 정한다
     cron: '*/10 * * * *',
     every: '설정한 주기마다',
-    description: '내 글에 달린 댓글을 모은다',
+    description: '댓글을 모으고, 켜 두면 답글 초안을 만든다',
     group: 'engagement',
     run: checkReplies,
   },

@@ -147,6 +147,28 @@ it('only collects on the scheduled check and leaves drafting to the person', asy
   expect(mocks.generate).not.toHaveBeenCalled()
 })
 
+it('drafts automatically after the scheduled check when comment automation is on', async () => {
+  setSetting('reply_auto_draft', true)
+  const id = incoming()
+  await checkReplies()
+  const reply = getReply(id)
+  expect(reply).toMatchObject({ status: 'drafted' })
+  expect(getPost(reply!.replied_post_id!)).toMatchObject({ status: 'pending', publish_requested_at: null })
+})
+
+it('auto-publish only takes effect together with automatic drafting', async () => {
+  setSetting('reply_auto_publish', true)
+  const id = incoming()
+  await checkReplies()
+  expect(getReply(id)).toMatchObject({ status: 'new', replied_post_id: null })
+  setSetting('reply_auto_draft', true)
+  setSetting('last_reply_check_at', '')
+  await checkReplies()
+  const post = getPost(getReply(id)!.replied_post_id!)
+  expect(post).toMatchObject({ status: 'approved' })
+  expect(post?.publish_requested_at).not.toBeNull()
+})
+
 it('does not revive months-old comments automatically after a restart', async () => {
   const id = incoming()
   db.prepare("UPDATE incoming_replies SET timestamp='2000-01-01T00:00:00Z' WHERE id=?").run(id)

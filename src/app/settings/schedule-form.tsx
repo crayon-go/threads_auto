@@ -1,7 +1,7 @@
 'use client'
 
 import { startTransition, useActionState, useState, type ReactNode } from 'react'
-import { CalendarClock, Clock, Image as ImageIcon, MessageSquare, PenLine, Save, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { CalendarClock, CheckCircle2, ChevronRight, Clock, Hand, Image as ImageIcon, Inbox, MessageSquare, PenLine, Save, Send, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Select, Textarea } from '@/components/form'
 import { SubmitButton } from '@/components/button'
@@ -26,6 +26,9 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
 
   // 서버에서도 같은 규칙을 검증하지만, 저장 전에 미리 보여 준다
   const [min, setMin] = useState(settings.posts_per_day_min)
+  const [interval, setCheckInterval] = useState(settings.reply_check_interval_min)
+  const [autoDraft, setAutoDraft] = useState(settings.reply_auto_draft)
+  const [autoPublish, setAutoPublish] = useState(settings.reply_auto_publish)
   const [start, setStart] = useState(settings.active_hours_start)
   const [end, setEnd] = useState(settings.active_hours_end)
   const [gap, setGap] = useState(settings.min_gap_minutes)
@@ -38,24 +41,26 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
   const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
 
   return (
-    <Card as="section">
-      <CardTitle icon={CalendarClock}>게시 스케줄</CardTitle>
-      <p className="mb-3 rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
-        하루 <b className="tnum">{min}~{max}개</b> · <b className="tnum">{hh(start)}–{hh(end)}</b> 사이 · 글 간격 최소{' '}
-        <b className="tnum">{gap}분</b>
-      </p>
-
       <form onSubmit={(event) => {
         event.preventDefault()
         // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
         const data = new FormData(event.currentTarget)
-        for (const key of ['auto_publish', 'image_variation_enabled', 'media_screen_enabled']) {
+        for (const key of ['auto_publish', 'image_variation_enabled', 'media_screen_enabled', 'reply_auto_draft', 'reply_auto_publish']) {
           data.set(key, data.has(key) ? 'on' : 'off')
         }
+        if (autoPublish && !settings.reply_auto_publish &&
+            !window.confirm('답글 자동 게시를 켜면 자동으로 만든 답글이 승인 없이 올라갑니다. 저장할까요?')) return
         startTransition(() => action(data))
       }}>
         <input type="hidden" name="version" value={version} />
         <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
+        <Card as="section">
+        <CardTitle icon={CalendarClock}>게시 스케줄</CardTitle>
+        <div className="flex flex-col gap-3">
+        <p className="rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
+          하루 <b className="tnum">{min}~{max}개</b> · <b className="tnum">{hh(start)}–{hh(end)}</b> 사이 · 글 간격 최소{' '}
+          <b className="tnum">{gap}분</b>
+        </p>
         <div className="grid gap-3 lg:grid-cols-2">
           <Section icon={Clock} title="게시 시간과 개수">
             <div className="grid grid-cols-2 gap-3">
@@ -160,20 +165,6 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                 defaultChecked={settings.auto_publish}
               />
             </Section>
-
-            <Section icon={MessageSquare} title="댓글">
-              <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min">
-                <Input
-                  id="reply_check_interval_min"
-                  name="reply_check_interval_min"
-                  type="number"
-                  min={10}
-                  max={1440}
-                  defaultValue={settings.reply_check_interval_min}
-                  className="max-w-[160px]"
-                />
-              </Field>
-            </Section>
           </div>
         </div>
 
@@ -216,6 +207,106 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
           </div>
         </Section>
 
+        </div>
+        </Card>
+
+        <Card as="section">
+          <CardTitle icon={MessageSquare}>댓글 자동화</CardTitle>
+          <div className="flex flex-col gap-3">
+            <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
+              <Step on label={`댓글 수집 ${interval}분마다`} />
+              <ChevronRight size={14} aria-hidden className="text-muted-foreground" />
+              <Step on label="스팸·주의 표시" />
+              <ChevronRight size={14} aria-hidden className="text-muted-foreground" />
+              <Step on={autoDraft} label={autoDraft ? '답글 초안 자동 생성' : '답글 초안은 직접 요청'} />
+              <ChevronRight size={14} aria-hidden className="text-muted-foreground" />
+              <Step on={autoDraft && autoPublish} label={autoDraft && autoPublish ? '승인 없이 게시' : '승인 후 게시'} />
+            </ol>
+            <div className="grid gap-3 lg:grid-cols-3">
+              <Section icon={Inbox} title="수집">
+                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min">
+                  <Input
+                    id="reply_check_interval_min"
+                    name="reply_check_interval_min"
+                    type="number"
+                    min={10}
+                    max={1440}
+                    value={interval}
+                    onChange={(e) => setCheckInterval(Number(e.target.value))}
+                    className="max-w-[160px]"
+                  />
+                </Field>
+                <Field label="댓글을 볼 기간 (일)" htmlFor="reply_lookback_days" hint="게시한 지 이 기간 안의 글">
+                  <Input
+                    id="reply_lookback_days"
+                    name="reply_lookback_days"
+                    type="number"
+                    min={1}
+                    max={60}
+                    defaultValue={settings.reply_lookback_days}
+                    className="max-w-[160px]"
+                  />
+                </Field>
+              </Section>
+
+              <Section icon={PenLine} title="답글 초안">
+                <Checkbox
+                  name="reply_auto_draft"
+                  label="초안 자동 생성"
+                  description="수집할 때마다 새 댓글에 초안을 만듭니다. 스팸·주의·대댓글은 빼고 만듭니다."
+                  checked={autoDraft}
+                  onCheckedChange={setAutoDraft}
+                />
+                <Field label="한 번에 최대 (개)" htmlFor="reply_auto_draft_max">
+                  <Input
+                    id="reply_auto_draft_max"
+                    name="reply_auto_draft_max"
+                    type="number"
+                    min={1}
+                    max={10}
+                    defaultValue={settings.reply_auto_draft_max}
+                    className="max-w-[160px]"
+                  />
+                </Field>
+              </Section>
+
+              <Section icon={Send} title="게시">
+                <Checkbox
+                  name="reply_auto_publish"
+                  label="답글 자동 게시"
+                  description={autoDraft
+                    ? '자동으로 만든 초안을 승인 없이 올립니다. 검토 경고가 붙은 초안은 승인 큐로 갑니다.'
+                    : '초안 자동 생성을 켜야 동작합니다.'}
+                  checked={autoPublish}
+                  onCheckedChange={setAutoPublish}
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="답글 간격 최소 (분)" htmlFor="reply_gap_min_minutes">
+                    <Input
+                      id="reply_gap_min_minutes"
+                      name="reply_gap_min_minutes"
+                      type="number"
+                      min={1}
+                      max={30}
+                      defaultValue={settings.reply_gap_min_minutes}
+                    />
+                  </Field>
+                  <Field label="최대 (분)" htmlFor="reply_gap_max_minutes">
+                    <Input
+                      id="reply_gap_max_minutes"
+                      name="reply_gap_max_minutes"
+                      type="number"
+                      min={1}
+                      max={30}
+                      defaultValue={settings.reply_gap_max_minutes}
+                    />
+                  </Field>
+                </div>
+              </Section>
+            </div>
+          </div>
+        </Card>
+
         {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
 
         <div>
@@ -223,7 +314,16 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         </div>
         </fieldset>
       </form>
-    </Card>
+  )
+}
+
+/** 댓글 자동화 흐름의 한 단계. 꺼진 단계는 흐리게 보인다. */
+function Step({ on, label }: { on: boolean; label: string }) {
+  return (
+    <li className={`inline-flex items-center gap-1 ${on ? 'font-semibold' : 'text-muted-foreground'}`}>
+      {on ? <CheckCircle2 size={14} aria-hidden className="text-primary" /> : <Hand size={14} aria-hidden />}
+      {label}
+    </li>
   )
 }
 

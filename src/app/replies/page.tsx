@@ -17,7 +17,7 @@ import { ThreadFlag } from './thread-flag'
 import { ThreadBulkToggle, ThreadGroup } from './thread-group'
 import { levelName, threadClass } from './thread-level'
 import { SyncProgress } from './sync-progress'
-import { REPLY_LOOKBACK_DAYS } from '@/lib/reply-window'
+import { replyLookbackDays } from '@/lib/reply-settings'
 
 export const dynamic = 'force-dynamic'
 
@@ -103,6 +103,7 @@ function FilterLink({ href, active, label, count, title, tone }: { href: string;
 
 export default async function RepliesPage({ searchParams }: { searchParams: Promise<{ reply?: string | string[]; filter?: string | string[] }> }) {
   const query = await searchParams
+  const lookbackDays = replyLookbackDays()
   const replyId = typeof query.reply === 'string' && /^\d+$/.test(query.reply) && Number.isSafeInteger(Number(query.reply)) && Number(query.reply) > 0 ? Number(query.reply) : undefined
   const legacyFilter = query.filter === 'spam' ? 'caution' : query.filter === 'declined' ? 'ignored' : query.filter
   const filter: CommentFilter = BUCKETS.find(b => b.key === legacyFilter)?.key ?? 'all'
@@ -199,7 +200,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                 query.reply !== undefined ? '댓글 ID를 확인하거나 전체 댓글 목록으로 돌아가세요.'
                   : filter !== 'all' ? '다른 필터를 선택하거나 "지금 확인"으로 새 댓글을 가져오세요.'
                     : canCallApi
-                      ? `최근 ${REPLY_LOOKBACK_DAYS}일 안에 올린 글의 댓글이 여기에 쌓입니다.`
+                      ? `최근 ${lookbackDays}일 안에 올린 글의 댓글이 여기에 쌓입니다.`
                       : '토큰을 등록하면 댓글 확인 잡이 설정한 주기마다 내 게시물의 댓글을 가져옵니다.'
               }
             />
@@ -220,7 +221,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                   <GroupSummary c={g.counts} g={g} />
                   <span className="ml-auto flex flex-wrap items-center gap-2">
                     {g.rootPostId && !g.inWindow ? (
-                      <CheckPostButton postId={g.rootPostId} canCallApi={canCallApi} never={g.syncStatus === 'never'} />
+                      <CheckPostButton postId={g.rootPostId} canCallApi={canCallApi} never={g.syncStatus === 'never'} lookbackDays={lookbackDays} />
                     ) : null}
                     {g.rootPostId && g.draftTargets.length ? (
                       <BulkDraftButton scope={g.rootPostId} ids={g.draftTargets} claudeReady={claudeReady} label="이 글 답글 초안" queued={queuedDrafts} batch={work.batch} />
@@ -238,7 +239,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
               {g.comments.length === 0 ? (
                 <p className="mt-2 text-xs text-muted-foreground md:ml-4">
                   {g.syncStatus === 'never'
-                    ? (g.inWindow ? "아직 이 글의 댓글을 가져오지 않았습니다. 위의 '지금 확인'을 누르세요." : `게시한 지 ${REPLY_LOOKBACK_DAYS}일이 지나 '지금 확인'이 보지 않는 글입니다. '이 글 댓글 확인'을 누르면 이 글의 댓글만 가져옵니다.`)
+                    ? (g.inWindow ? "아직 이 글의 댓글을 가져오지 않았습니다. 위의 '지금 확인'을 누르세요." : `게시한 지 ${lookbackDays}일이 지나 '지금 확인'이 보지 않는 글입니다. '이 글 댓글 확인'을 누르면 이 글의 댓글만 가져옵니다.`)
                     : '확인한 댓글이 없습니다.'}
                 </p>
               ) : null}

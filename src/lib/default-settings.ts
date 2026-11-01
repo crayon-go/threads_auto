@@ -87,6 +87,23 @@ export type Settings = {
   image_provider: string
   /** 게이트웨이 배포명 (쉼표 구분). 첫 번째가 기본 */
   image_deployments: string
+  /*
+   * 댓글 자동화 (2026-11-01). 수집·스팸 판정은 원래 자동이었고, 아래는 그 뒤 단계다.
+   */
+  /** 댓글을 수집한 뒤 답글 초안을 자동으로 만든다. 끄면 댓글 관리 화면의 버튼으로만 만든다 */
+  reply_auto_draft: boolean
+  /** 한 번 확인할 때 자동으로 만드는 초안 수 상한 — 승인 큐가 초안으로 뒤덮이지 않게 */
+  reply_auto_draft_max: number
+  /**
+   * 자동으로 만든 초안을 승인 없이 게시 대기열에 넣는다. 검토 경고가 붙은 초안·목업은 제외한다.
+   * 글의 자동 게시 모드(auto_publish)와는 따로다.
+   */
+  reply_auto_publish: boolean
+  /** 댓글을 볼 기간 — 게시한 지 이 일수 안의 글 */
+  reply_lookback_days: number
+  /** 답글 사이 쉬는 시간 (분, 이 사이에서 무작위) */
+  reply_gap_min_minutes: number
+  reply_gap_max_minutes: number
 }
 
 /**
@@ -144,4 +161,10 @@ export const DEFAULT_SETTINGS: Settings = {
   public_base_url: '',
   image_provider: 'ftllab',
   image_deployments: 'gpt-image-2.5-sunburst,gpt-image-2.5-flare',
+  reply_auto_draft: false,
+  reply_auto_draft_max: 5,
+  reply_auto_publish: false, // 답글은 되돌릴 수 없어 기본은 승인 거침
+  reply_lookback_days: 14,
+  reply_gap_min_minutes: 1,
+  reply_gap_max_minutes: 3,
 }

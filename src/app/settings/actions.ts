@@ -29,12 +29,21 @@ const scheduleSchema = z
     image_variation_prompt: z.string().trim().max(4000),
     media_screen_enabled: checkbox,
     media_screen_extra_rules: z.string().trim().max(2000),
+    reply_auto_draft: checkbox,
+    reply_auto_draft_max: integer(1, 10),
+    reply_auto_publish: checkbox,
+    reply_lookback_days: integer(1, 60),
+    reply_gap_min_minutes: integer(1, 30),
+    reply_gap_max_minutes: integer(1, 30),
   })
   .refine((v) => v.posts_per_day_min <= v.posts_per_day_max, {
     message: '하루 게시 개수의 최소값이 최대값보다 큽니다.',
   })
   .refine((v) => v.active_hours_start < v.active_hours_end, {
     message: '게시 허용 시간대의 시작이 종료보다 늦습니다.',
+  })
+  .refine((v) => v.reply_gap_min_minutes <= v.reply_gap_max_minutes, {
+    message: '답글 간격의 최소값이 최대값보다 큽니다.',
   })
 
 export async function saveSchedule(
@@ -85,6 +94,9 @@ export async function saveSchedule(
   }
   if (data.auto_publish) {
     logWarn('settings', '자동 게시 모드가 켜졌습니다. 이후 생성된 글은 승인 없이 게시됩니다.')
+  }
+  if (data.reply_auto_publish) {
+    logWarn('settings', '답글 자동 게시가 켜졌습니다. 자동으로 만든 답글 초안은 승인 없이 올라갑니다.')
   }
   if (!data.media_screen_enabled) {
     logWarn('settings', '사진 검사가 꺼졌습니다. 이후 넣는 사진은 검사 없이 게시에 쓰입니다.')
