@@ -6,6 +6,7 @@ import { useEffect, useState, useTransition } from 'react'
 import {
   AlertTriangle,
   BadgeCheck,
+  Check,
   BookmarkCheck,
   Download,
   Image as ImageIcon,
@@ -44,6 +45,7 @@ import {
   type ActionResult,
 } from './actions'
 import { useVariationJob } from './variation-tracker'
+import { useConfirmSelection } from './confirm-selection'
 
 /** 한 사진의 변형 결과 하나. 원본에서 바로 만든 것은 parentId·guide 가 없다. */
 export type VariantView = {
@@ -149,6 +151,10 @@ export function AssetCard({
   // 인물 사진은 변형본이 있고 아직 쓰지 않았을 때 게시 확인을 받는다
   const needsConfirm = asset.kind === 'image' && asset.subject === 'person' && Boolean(asset.variationUrl) &&
     (asset.status === 'inbox' || asset.status === 'reserved')
+  // 여러 장 골라 확인하는 중이면 카드를 누를 때 비교 대신 선택이 바뀐다
+  const selection = useConfirmSelection()
+  const selectable = selection.active && needsConfirm && !asset.personConfirmed
+  const picked = selectable && selection.selected.has(asset.id)
 
   function run(fn: () => Promise<ActionResult>, start = startTransition) {
     start(async () => {
@@ -192,8 +198,11 @@ export function AssetCard({
   return (
     <li
       data-asset-id={asset.id}
-      className={`flex flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-card transition-[border-color,box-shadow,background-color] duration-[180ms] ${
-        job
+      className={`flex flex-col overflow-hidden rounded-[var(--radius-lg)] border bg-card transition-[border-color,box-shadow,background-color,opacity] duration-[180ms] ${
+        selection.active && !selectable ? 'opacity-40 ' : ''}${
+        picked
+          ? 'border-primary shadow-[0_0_0_3px_color-mix(in_srgb,var(--c-primary)_45%,transparent)]'
+          : job
           ? // 변형 중인 카드는 한눈에 구분돼야 한다 — 테두리·링·배경을 같은 색으로 올린다
             'border-primary bg-primary/5 shadow-[0_0_0_3px_color-mix(in_srgb,var(--c-primary)_28%,transparent)]'
           : failed
@@ -272,6 +281,21 @@ export function AssetCard({
             미리보기를 만들 수 없습니다
           </div>
         )}
+
+        {selectable ? (
+          <button
+            type="button"
+            aria-pressed={picked}
+            aria-label={`#${asset.id} ${picked ? '선택 해제' : '선택'}`}
+            onClick={() => selection.toggle(asset.id)}
+            className="absolute inset-0 z-10 cursor-pointer"
+          >
+            <span className={`absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full border-2 ${
+              picked ? 'border-primary bg-primary text-white' : 'border-white bg-black/30 text-transparent'}`}>
+              <Check size={16} aria-hidden />
+            </span>
+          </button>
+        ) : null}
 
         {job ? (
           // 사진 위를 덮어 "지금 이 사진이 만들어지는 중" 을 멀리서도 알 수 있게 한다

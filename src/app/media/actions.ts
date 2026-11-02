@@ -290,6 +290,25 @@ export async function confirmPersonAction(assetId: number, confirm: boolean): Pr
   return { ok: true, message: confirm ? '게시해도 되는 사진으로 확인했습니다.' : '확인을 취소했습니다. 이 사진은 게시에 쓰이지 않습니다.' }
 }
 
+/** 고른 인물 사진들의 지금 변형본을 한 번에 게시 확인한다. 하나라도 실패하면 그 사진과 이유를 돌려준다. */
+export async function confirmPeopleAction(ids: number[]): Promise<ActionResult & { failed: number[] }> {
+  const unique = [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && id > 0)
+  if (unique.length === 0 || unique.length > 200) return { ok: false, message: '확인할 사진을 1~200장 고르세요.', failed: unique }
+  const failed: number[] = []
+  let reason = ''
+  for (const id of unique) {
+    const r = await confirmPersonAction(id, true)
+    if (!r.ok) {
+      failed.push(id)
+      reason ||= `#${id}: ${r.message}`
+    }
+  }
+  const done = unique.length - failed.length
+  return failed.length
+    ? { ok: done > 0, message: `${done}장 확인, ${failed.length}장 실패 (${reason})`, failed }
+    : { ok: true, message: `${done}장을 게시해도 되는 사진으로 확인했습니다.`, failed }
+}
+
 /** 한 장의 변형을 취소한다. 대기 중이면 빼고, 실행 중이면 요청을 끊는다. */
 export async function cancelVariationAction(assetId: number): Promise<ActionResult> {
   const { cancelVariation } = await import('@/lib/services/variation-queue')

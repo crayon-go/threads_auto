@@ -27,6 +27,7 @@ import { getSettings } from '@/lib/settings'
 import { timeAgo } from '@/lib/time'
 import { AssetCard, type AssetView } from './asset-card'
 import { CategoryDelete } from './category-delete'
+import { ConfirmSelection } from './confirm-selection'
 import { ScreenPanel } from './screen-panel'
 import { UploadForm } from './upload-form'
 import { VariationBar, VariationTracker } from './variation-tracker'
@@ -501,12 +502,18 @@ export default async function MediaPage({
             />
           ) : (
             <>
+              <ConfirmSelection
+                key={`${view}-${cat ?? ''}-${varFilter ?? ''}-${page}`}
+                confirmable={pageItems.filter((v) => v.kind === 'image' && v.subject === 'person' && v.variationUrl &&
+                  !v.personConfirmed && (v.status === 'inbox' || v.status === 'reserved')).map((v) => v.id)}
+              >
               <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                 {pageItems.map((v, i) => (
                   // 첫 줄(최대 5장)만 priority — 그 아래는 lazy 로 둔다
                   <AssetCard key={v.id} asset={v} priority={i < 5} variationDisabledReason={variationDisabledReason} />
                 ))}
               </ul>
+              </ConfirmSelection>
               {pageCount > 1 ? <Pager page={page} pageCount={pageCount} total={shown.length} href={(n) => `${href({ page: n })}#library`} /> : null}
             </>
           )}
