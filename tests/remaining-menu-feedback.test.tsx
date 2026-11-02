@@ -24,7 +24,7 @@ it.each(['persona', 'schedule'] as const)('keeps %s inputs and handles unsuccess
     ? <PersonaForm version="captured-version" persona={{ id: 1, name: 'Test', age: null, job: null, tone: null, interests: null,
         bio: null, system_prompt_extra: null, updated_at: '' }} />
     : <ScheduleForm version="captured-version" settings={DEFAULT_SETTINGS} />)
-  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '변형 프롬프트') as HTMLTextAreaElement
+  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '사진 변형 프롬프트') as HTMLTextAreaElement
   fireEvent.input(input, { target: { value: 'Keep this unsaved input' } })
   const form = input.closest('form')!
   await act(async () => { fireEvent.submit(form) })
@@ -51,7 +51,7 @@ it.each(['persona', 'schedule'] as const)('pairs dirty %s inputs with their vers
         settings={refreshed ? { ...DEFAULT_SETTINGS, image_variation_prompt: 'Newer',
           posts_per_day_max: 9, auto_publish: !DEFAULT_SETTINGS.auto_publish } : DEFAULT_SETTINGS} />
   const { rerender } = render(view(false))
-  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '변형 프롬프트') as HTMLTextAreaElement
+  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '사진 변형 프롬프트') as HTMLTextAreaElement
   fireEvent.input(input, { target: { value: 'Dirty input' } })
   if (kind === 'schedule') fireEvent.change(screen.getByLabelText('하루 최대 글 수'), { target: { value: '4' } })
   rerender(view(true))

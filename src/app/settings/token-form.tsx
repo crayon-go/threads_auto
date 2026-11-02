@@ -139,6 +139,8 @@ export function TokenForm({
 
       {shown ? <Alert tone={shown.ok ? 'success' : 'danger'}>{shown.message}</Alert> : null}
 
+      {/* 토큰이 있으면 자동 갱신으로 충분하다 — 처음 연결할 때만 보인다 */}
+      {hasToken ? null : (
       <div className="rounded-[var(--radius-md)] border border-border bg-muted p-2.5">
         <p className="flex items-center gap-1.5 text-[15px] font-medium">
           <KeyRound size={14} aria-hidden />
@@ -169,6 +171,7 @@ export function TokenForm({
           </a>
         </div>
       </div>
+      )}
     </div>
   )
 }

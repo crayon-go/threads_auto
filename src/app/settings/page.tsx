@@ -15,7 +15,7 @@ import {
   optionalEnv,
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
-import { imageDeployments, imageEnvNames, imageProvider, isAzureImageConfigured } from '@/lib/clients/azure-image'
+import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
 import type { JobGroup } from '@/lib/scheduler/jobs'
 import { apiBlockedAt, apiPause } from '@/lib/api-block'
@@ -32,7 +32,13 @@ export default async function SettingsPage({
   const settings = getSettings()
   const token = tokenStatus(settings)
   const ready = integrationReadiness()
-  const provider = imageProvider()
+  // 연동 상태는 빠진 것만 보인다. 키 이름은 채워야 할 때만 의미가 있다
+  const missing = [
+    !ready.anthropic && { label: '글 생성 AI', env: 'AWS_BEARER_TOKEN_BEDROCK' },
+    !isAzureImageConfigured() && { label: '사진 변형 AI', env: imageEnvNames().join(', ') },
+    !ready.metaApp && { label: 'Threads 앱', env: 'META_APP_ID, META_APP_SECRET' },
+    mediaHost() === 'r2' && !ready.r2 && { label: '사진 저장소', env: 'R2_*' },
+  ].filter((m): m is { label: string; env: string } => Boolean(m))
   // 이 프로세스에서 실제로 등록됐는지 — 저장된 스위치 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
@@ -56,30 +62,20 @@ export default async function SettingsPage({
       <PageHeader title="설정" />
 
       <div className="flex flex-col gap-3">
-        <OperationPanel
-          initial={{
-            schedulerOn,
-            threadsMock: isMockMode(),
-            mediaHost: mediaHost(),
-            publicBaseUrl: settings.public_base_url,
-            imageProvider: provider === 'azure' ? 'azure' : 'ftllab',
-            imageDefault: imageDeployments()[0] === 'gpt-image-2.5-flare' ? 'gpt-image-2.5-flare' : 'gpt-image-2.5-sunburst',
-          }}
-        />
+        <OperationPanel schedulerOn={schedulerOn} />
 
-        <Card as="section">
-          <CardTitle icon={Plug}>연동 상태</CardTitle>
-          <ul className="grid grid-cols-2 gap-2 md:grid-cols-4">
-            <StatusTile ok={ready.anthropic} label="글 생성 AI" state={ready.anthropic ? '연결됨' : '미설정'}
-              missing={ready.anthropic ? undefined : 'AWS_BEARER_TOKEN_BEDROCK'} />
-            <StatusTile ok={isAzureImageConfigured()} label="사진 변형 AI" state={isAzureImageConfigured() ? '연결됨' : '미설정'}
-              missing={isAzureImageConfigured() ? undefined : imageEnvNames().join(', ')} />
-            <StatusTile ok={ready.metaApp} label="Threads 앱" state={ready.metaApp ? '연결됨' : '미설정'}
-              missing={ready.metaApp ? undefined : 'META_APP_ID, META_APP_SECRET'} />
-            <StatusTile ok={ready.r2} label="사진 저장소 (R2)" state={ready.r2 ? '연결됨' : '미설정'}
-              missing={ready.r2 ? undefined : 'R2_*'} />
-          </ul>
-        </Card>
+        {/* 다 연결돼 있으면 보이지 않는다 — 빠진 것이 있을 때만 무엇을 채워야 하는지 알린다 */}
+        {missing.length ? (
+          <Alert tone="warn" icon={Plug} title="연결이 빠진 항목이 있습니다">
+            <ul className="flex flex-col gap-0.5">
+              {missing.map((m) => (
+                <li key={m.label}>
+                  {m.label} — <code className="font-mono text-xs">.env.local</code> 의 <code className="font-mono text-xs">{m.env}</code>
+                </li>
+              ))}
+            </ul>
+          </Alert>
+        ) : null}
 
         {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
         <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />
@@ -93,7 +89,7 @@ export default async function SettingsPage({
           </CardTitle>
           {!schedulerOn ? (
             <Alert tone="warn">
-              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 맨 위 &lsquo;운영&rsquo;에서 켜세요.
+              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 맨 위 스위치로 켜세요.
             </Alert>
           ) : null}
           <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -177,12 +173,11 @@ export default async function SettingsPage({
           >
             {token.message}
           </Alert>
-          <dl className="mt-3 grid gap-1.5 text-xs md:grid-cols-3">
+          <dl className="mt-3 grid gap-1.5 text-xs md:grid-cols-2">
             <InfoRow
               label="계정"
               value={settings.threads_username ? `@${settings.threads_username}` : '미확인'}
             />
-            <InfoRow label="사용자 ID" value={settings.threads_user_id || '미확인'} mono />
             <InfoRow
               label="만료 예정"
               value={token.expiresAt ? formatSeoul(token.expiresAt) : '미확인'}
@@ -243,25 +238,6 @@ const JOB_GROUPS: { key: JobGroup; title: string; summary: string; icon: LucideI
   { key: 'engagement', title: '댓글·성과', summary: '반응 모으기', icon: MessageSquare, color: 'var(--chart-4)' },
   { key: 'account', title: '계정', summary: '연결 유지', icon: KeyRound, color: 'var(--chart-3)' },
 ]
-
-function StatusTile({ ok, label, state, missing }: { ok: boolean; label: string; state: string; missing?: string }) {
-  const Icon = ok ? CheckCircle2 : XCircle
-  return (
-    <li className="flex items-start gap-2 rounded-[var(--radius-md)] bg-muted px-2.5 py-2">
-      <Icon
-        size={16}
-        aria-hidden
-        className="mt-[2px] shrink-0"
-        style={{ color: ok ? 'var(--status-published)' : 'var(--c-muted-foreground)' }}
-      />
-      <span className="min-w-0">
-        <span className="block text-[15px] font-medium">{label}</span>
-        <span className="block text-xs text-muted-foreground">{state}</span>
-        {missing ? <span className="block break-all font-mono text-xs text-muted-foreground">{missing}</span> : null}
-      </span>
-    </li>
-  )
-}
 
 function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (

@@ -87,8 +87,13 @@ cloudflared tunnel --url http://localhost:4830
 #  → https://xxxx-yyyy-zzzz.trycloudflare.com
 ```
 
-터널은 **앱이 자동으로 띄우지 않는다.** 위 명령을 직접 실행한 뒤 설정 화면 '운영'에서
-사진 공개 방식을 **터널**로 바꾸고 출력된 https 주소를 넣는다. 재시작은 필요 없다.
+터널은 **앱이 자동으로 띄우지 않는다.** 위 명령을 직접 실행한 뒤, 화면에는 이 설정이 없으므로 DB 에
+두 값을 넣는다. 재시작은 필요 없다 (R2 로 되돌릴 때는 `json_quote('r2')`).
+
+```bash
+sqlite3 data/app.db "INSERT INTO settings(key,value) VALUES('media_host',json_quote('tunnel')) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+sqlite3 data/app.db "INSERT INTO settings(key,value) VALUES('public_base_url',json_quote('https://xxxx-yyyy-zzzz.trycloudflare.com')) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+```
 
 그러면 게시할 때 `이미지 URL` 로 `{터널 주소}/api/media/serve?...` 형태의
 **HMAC 서명 + 6시간 만료** 링크가 나가고, Meta가 그 주소로 파일을 가져간다.

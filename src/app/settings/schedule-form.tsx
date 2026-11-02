@@ -45,7 +45,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         event.preventDefault()
         // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
         const data = new FormData(event.currentTarget)
-        for (const key of ['auto_publish', 'image_variation_enabled', 'media_screen_enabled', 'reply_auto_draft', 'reply_auto_publish']) {
+        for (const key of ['auto_publish', 'reply_auto_draft', 'reply_auto_publish']) {
           data.set(key, data.has(key) ? 'on' : 'off')
         }
         if (autoPublish && !settings.reply_auto_publish &&
@@ -168,43 +168,20 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
           </div>
         </div>
 
-        <Section icon={ImageIcon} title="사진">
-          <div className="grid gap-3 lg:grid-cols-2">
-            <div className="flex flex-col gap-2">
-              <Checkbox
-                name="image_variation_enabled"
-                label="사진 변형"
-                description="변형본만 게시합니다. 원본은 올리지 않습니다."
-                defaultChecked={settings.image_variation_enabled}
-              />
-              <Field label="변형 프롬프트" htmlFor="image_variation_prompt">
-                <Textarea
-                  id="image_variation_prompt"
-                  name="image_variation_prompt"
-                  rows={4}
-                  defaultValue={settings.image_variation_prompt}
-                  maxLength={4000}
-                />
-              </Field>
-            </div>
-            <div className="flex flex-col gap-2">
-              <Checkbox
-                name="media_screen_enabled"
-                label="게시 전 사진 검사"
-                description="다른 항공사 승무복, 본인 아닌 이름이 보이는 사진을 거릅니다."
-                defaultChecked={settings.media_screen_enabled}
-              />
-              <Field label="추가 차단 규칙" htmlFor="media_screen_extra_rules" hint="한 줄에 하나씩">
-                <Textarea
-                  id="media_screen_extra_rules"
-                  name="media_screen_extra_rules"
-                  rows={4}
-                  defaultValue={settings.media_screen_extra_rules}
-                  maxLength={2000}
-                />
-              </Field>
-            </div>
-          </div>
+        <Section icon={ImageIcon} title="사진 변형 프롬프트">
+          {/* 변형·사진 검사는 항상 켠다 (2026-11-02 사용자 결정 — 끄면 사진을 쓸 수 없거나 검사 없이 나간다).
+              화면에서 숨기고 저장값을 그대로 보낸다. 추가 차단 규칙도 쓰지 않아 숨긴다. */}
+          <input type="hidden" name="image_variation_enabled" value={settings.image_variation_enabled ? 'on' : 'off'} />
+          <input type="hidden" name="media_screen_enabled" value={settings.media_screen_enabled ? 'on' : 'off'} />
+          <input type="hidden" name="media_screen_extra_rules" value={settings.media_screen_extra_rules} />
+          <Textarea
+            id="image_variation_prompt"
+            name="image_variation_prompt"
+            aria-label="사진 변형 프롬프트"
+            rows={4}
+            defaultValue={settings.image_variation_prompt}
+            maxLength={4000}
+          />
         </Section>
 
         </div>

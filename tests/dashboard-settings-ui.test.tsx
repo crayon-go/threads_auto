@@ -87,14 +87,17 @@ it('shows whether the scheduler is actually running and counts only publications
   expect(screen.queryByText(/답글이 모두.*실패/)).toBeNull()
 })
 
-it('requires app credentials and a valid HTTPS redirect URI before exposing an OAuth href', () => {
-  const view = render(<TokenForm {...props} />)
+it('hides OAuth once a token exists, and before the first token requires app credentials and a valid HTTPS redirect URI', () => {
+  const connected = render(<TokenForm {...props} />)
+  expect(screen.queryByText('Threads 계정으로 연결')).toBeNull()
+  connected.unmount()
+  const view = render(<TokenForm {...props} hasToken={false} />)
   expect(screen.getByRole('link', { name: 'Threads 계정으로 연결' }).getAttribute('href')).toBe('/api/token/start')
   for (const override of [
     { redirectUri: null }, { redirectUri: 'https://' }, { redirectUri: 'https://bad host/callback' },
     { redirectUri: 'http://example.invalid/callback' }, { metaAppReady: false },
   ]) {
-    view.rerender(<TokenForm {...props} {...override} />)
+    view.rerender(<TokenForm {...props} hasToken={false} {...override} />)
     const control = screen.getByText('Threads 계정으로 연결')
     expect(control.hasAttribute('href')).toBe(false)
     expect(control.getAttribute('aria-disabled')).toBe('true')
@@ -111,7 +114,7 @@ it('disables token controls in mock mode and reports deletion as unchanged witho
     expect((button as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(button)
   }
-  expect(screen.getByText('Threads 계정으로 연결').hasAttribute('href')).toBe(false)
+  expect(screen.queryByRole('link')).toBeNull()
   await act(async () => { fireEvent.submit(screen.getByLabelText('토큰 교체').closest('form')!) })
   expect(await clearTokenAction()).toMatchObject({ ok: false, message: expect.stringContaining('삭제되지 않았습니다') })
   for (const service of [mocks.clearToken, mocks.saveToken, mocks.refreshTokenNow, mocks.refreshProfileInfo, mocks.revalidate]) {

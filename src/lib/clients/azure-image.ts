@@ -1,7 +1,7 @@
 /**
  * Azure OpenAI 이미지 편집 클라이언트. 배포명은 환경 설정에서 선택한다.
  *
- * 호출 경로는 설정 화면 '운영'에서 고른다 (settings.image_provider).
+ * 호출 경로는 DB 설정 image_provider 로 고른다 (화면에는 없다 — 운영 중 바꿀 일이 없어 숨겼다).
  * - `ftllab`(기본): FTL Lab APIM 게이트웨이를 거친다. `POST {FTLLAB_APIM_BASE_URL}/images/edits`,
  *   헤더는 `Ocp-Apim-Subscription-Key`, api-version 쿼리 없음. 배포는 body 의 `model` 로 넘긴다
  *   (sunburst 기본, flare 폴백). 2026-10-24 에는 edits 가 404 였고 2026-10-28 부터 열렸다.
