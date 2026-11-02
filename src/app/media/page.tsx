@@ -163,6 +163,7 @@ export default async function MediaPage({
       activeVariantId: gen?.id ?? null,
       // AI 변형이 아니라 '원본 그대로 사용' 으로 등록한 사본인지
       variationIsOriginal: gen?.guide === ORIGINAL_COPY_GUIDE,
+      personConfirmed: Boolean(gen && a.confirmed_variant_id === gen.id),
       variants: (historyByAsset.get(a.id) ?? []).map((v, i) => ({
         id: v.id,
         thumbUrl: mediaPreviewUrl(v.path, 160, v.sha256),

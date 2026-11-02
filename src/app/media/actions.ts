@@ -260,6 +260,36 @@ export async function selectVariant(assetId: number, variantId: number): Promise
   return result
 }
 
+/**
+ * 인물 사진의 지금 변형본을 게시해도 된다고 확인한다 (confirm=false 면 확인 취소).
+ * 인물 사진은 이 확인이 있어야만 글에 배정·게시된다. 변형본을 바꾸면 확인이 풀린다.
+ */
+export async function confirmPersonAction(assetId: number, confirm: boolean): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId)) return { ok: false, message: '요청이 올바르지 않습니다.' }
+  const db = getDb()
+  const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow | undefined
+  if (!asset || asset.deleted_at) return { ok: false, message: '사진을 찾을 수 없습니다.' }
+  if (asset.kind !== 'image' || asset.subject !== 'person') return { ok: false, message: '인물 사진만 확인합니다.' }
+  if (!confirm) {
+    db.prepare('UPDATE media_assets SET confirmed_variant_id=NULL WHERE id=?').run(assetId)
+    logInfo('media', `인물 사진 확인 취소: #${assetId}`)
+  } else {
+    if (!asset.active_variant_id) return { ok: false, message: '변형본이 없습니다. 변형본이 생긴 뒤 확인하세요.' }
+    const variant = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?').get(asset.active_variant_id, assetId) as
+      | MediaVariantRow | undefined
+    const bytesOk = variant ? await fileDigest(variant.path).then((hash) => hash === variant.sha256, () => false) : false
+    if (!bytesOk) return { ok: false, message: '변형본 파일이 없거나 바뀌었습니다. 다시 변형하세요.' }
+    // 확인하는 동안 변형본이 바뀌었으면 확인하지 않는다 — 사람이 본 사진과 게시할 사진이 같아야 한다
+    const changed = db.prepare('UPDATE media_assets SET confirmed_variant_id=active_variant_id WHERE id=? AND active_variant_id=?')
+      .run(assetId, variant!.id).changes
+    if (changed !== 1) return { ok: false, message: '변형본이 바뀌었습니다. 화면을 새로고침해 다시 확인하세요.' }
+    logInfo('media', `인물 사진 게시 확인: #${assetId} (변형본 #${variant!.id})`)
+  }
+  revalidatePath('/media')
+  revalidatePath('/queue')
+  return { ok: true, message: confirm ? '게시해도 되는 사진으로 확인했습니다.' : '확인을 취소했습니다. 이 사진은 게시에 쓰이지 않습니다.' }
+}
+
 /** 한 장의 변형을 취소한다. 대기 중이면 빼고, 실행 중이면 요청을 끊는다. */
 export async function cancelVariationAction(assetId: number): Promise<ActionResult> {
   const { cancelVariation } = await import('@/lib/services/variation-queue')

@@ -12,6 +12,7 @@
  * 검사가 불가능할 때(키 없음·설정 off)는 `skipped` 로 두고 게시 풀에 넣는다.
  * 검사 때문에 게시가 멈추는 쪽이 더 나쁘기 때문이다 — 막고 싶으면 설정을 켜 두면 된다.
  */
+import { personConfirmedSql } from './person-confirm'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
@@ -600,8 +601,17 @@ export function blockedAttachmentReason(postId: number): string | null {
         LIMIT 1`,
     )
     .get(postId) as { filename: string; screen_reason: string | null } | undefined
-  if (!row) return null
-  return `${row.filename} 이 사진 검사에서 격리된 사진입니다: ${row.screen_reason ?? '사유 없음'}`
+  if (row) return `${row.filename} 이 사진 검사에서 격리된 사진입니다: ${row.screen_reason ?? '사유 없음'}`
+  // 확인하지 않은 인물 사진은 이미 글에 붙어 있어도 올리지 않는다
+  const person = getDb()
+    .prepare(
+      `SELECT a.id FROM post_media m
+         JOIN media_assets a ON a.id=m.asset_id OR (m.asset_id IS NULL AND a.path=m.local_path)
+        WHERE m.post_id=? AND NOT ${personConfirmedSql('a.')}
+        LIMIT 1`,
+    )
+    .get(postId) as { id: number } | undefined
+  return person ? `확인하지 않은 인물 사진(#${person.id})입니다. 미디어에서 '게시 확인'을 누른 뒤 다시 게시하세요.` : null
 }
 
 /* ── 사람이 손으로 고치는 경로 ──────────────────────────────── */

@@ -357,6 +357,10 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'posts', 'threads_removed_at', 'TEXT')
   },
+  // 41) 인물 사진은 사람이 확인한 변형본만 게시한다 (2026-11-02). 기존 사진은 미확인으로 시작한다.
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'confirmed_variant_id', 'INTEGER REFERENCES media_variants(id)')
+  },
 ]
 
 function applySchema(db: Database.Database) {

@@ -328,6 +328,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
   deleted_at TEXT,
   -- 보관한 사진: 글 밖에서 쓴 사진(프로필 사진 등). 값이 있으면 게시 배정·자동 변형·검사에서 뺀다.
   set_aside_at TEXT,
+  -- 인물 사진을 사람이 게시해도 된다고 확인한 변형본. active_variant_id 와 같을 때만 게시에 쓴다.
+  confirmed_variant_id INTEGER REFERENCES media_variants(id),
   import_key TEXT UNIQUE,
   import_fingerprint TEXT
 );

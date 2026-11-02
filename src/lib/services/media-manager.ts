@@ -12,6 +12,7 @@ import { isUploadKey, validateBrowserUploads } from '../media/upload-rules'
 import { assetMutationBlocked, invalidateMediaPost, releasePostAssets } from '@/lib/services/media-bindings'
 import { captureAssetSnapshot, type MediaSnapshot } from '@/lib/services/media-integrity'
 import { USABLE_SCREEN_SQL, type ScreenState } from '@/lib/services/media-screener'
+import { personConfirmedSql } from './person-confirm'
 import { variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
 import { SQL_NOW } from '@/lib/time'
 
@@ -39,6 +40,8 @@ export type MediaAssetRow = {
   used_at: string | null
   source_sha256: string | null
   active_variant_id: number | null
+  /** 사람이 게시를 확인한 변형본 (인물 사진). active_variant_id 와 같을 때만 유효 */
+  confirmed_variant_id: number | null
   variation_token: string | null
   variation_started_at: string | null
   deleted_at: string | null
@@ -55,7 +58,7 @@ export function listAssets(status?: AssetStatus[]): MediaAssetRow[] {
 
 export function listUsableAssets(kind?: MediaKind): MediaAssetRow[] {
   return getDb().prepare(`SELECT * FROM media_assets WHERE deleted_at IS NULL AND variation_token IS NULL
-    AND status='inbox' AND used_by_post_id IS NULL AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL}${kind ? ' AND kind=?' : ''} ORDER BY id`)
+    AND status='inbox' AND used_by_post_id IS NULL AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL} AND ${personConfirmedSql()}${kind ? ' AND kind=?' : ''} ORDER BY id`)
     .all(...(kind ? [kind] : [])) as MediaAssetRow[]
 }
 
@@ -575,7 +578,7 @@ export async function reserveAssets(postId: number, count: number, kind: MediaKi
     if (generationGuard && !generationGuard()) return []
     const stmt = db.prepare(`UPDATE media_assets SET status='reserved', used_by_post_id=? WHERE id=?
       AND deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND used_by_post_id IS NULL
-      AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL}`)
+      AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL} AND ${personConfirmedSql()}`)
     const claimed: MediaAssetRow[] = []
     for (const row of ordered) {
       if (claimed.length >= count) break
@@ -591,7 +594,7 @@ export function reserveSelectedAssets(postId: number, snapshots: MediaSnapshot[]
     if ((generationGuard && !generationGuard()) || new Set(snapshots.map(s => s.assetId)).size !== snapshots.length) return []
     const rows = snapshots.map(snapshot => getDb().prepare(`SELECT * FROM media_assets WHERE id=? AND path=? AND kind=?
       AND source_sha256=? AND active_variant_id IS ? AND status='inbox' AND used_by_post_id IS NULL
-      AND deleted_at IS NULL AND variation_token IS NULL AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL}`)
+      AND deleted_at IS NULL AND variation_token IS NULL AND set_aside_at IS NULL AND ${USABLE_SCREEN_SQL} AND ${personConfirmedSql()}`)
       .get(snapshot.assetId, snapshot.sourcePath, snapshot.kind, snapshot.sourceHash, snapshot.variantId) as MediaAssetRow | undefined)
     if (rows.some(row => !row)) return []
     for (const row of rows) getDb().prepare("UPDATE media_assets SET status='reserved',used_by_post_id=? WHERE id=?").run(postId, row!.id)
@@ -611,7 +614,7 @@ export async function attachToPost(postId: number, assets: MediaAssetRow[], altT
     for (const snapshot of snapshots) {
       const current = db.prepare(`SELECT 1 FROM media_assets WHERE id=? AND status='reserved' AND used_by_post_id=?
         AND deleted_at IS NULL AND variation_token IS NULL AND source_sha256=? AND active_variant_id IS ?
-        AND path=? AND kind=? AND ${USABLE_SCREEN_SQL}`)
+        AND path=? AND kind=? AND ${USABLE_SCREEN_SQL} AND ${personConfirmedSql()}`)
         .get(snapshot.assetId, postId, snapshot.sourceHash, snapshot.variantId, snapshot.sourcePath, snapshot.kind)
       if (!current) throw new Error('첨부 자산 상태가 변경됐습니다. 다시 선택하세요.')
     }

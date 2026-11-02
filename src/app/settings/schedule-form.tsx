@@ -1,11 +1,15 @@
 'use client'
 
-import { startTransition, useActionState, useState, type ReactNode } from 'react'
-import { CalendarClock, CheckCircle2, ChevronRight, Clock, Hand, Image as ImageIcon, Inbox, MessageSquare, PenLine, Save, Send, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { startTransition, useActionState, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, Clock, Hand, Image as ImageIcon, Inbox, Loader2, MessageSquare, PenLine, Send, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Select, Textarea } from '@/components/form'
-import { SubmitButton } from '@/components/button'
 import { saveSchedule, type ActionResult } from './actions'
+
+/** 입력이 멈춘 뒤 이만큼 지나면 저장한다. 긴 글(프롬프트)은 조금 더 기다린다. */
+const SAVE_DELAY_MS = 700
+const TEXT_SAVE_DELAY_MS = 1200
+const CHECKBOXES = ['auto_publish', 'reply_auto_draft', 'reply_auto_publish'] as const
 import type { PublicSettings } from '@/lib/settings'
 
 const HOURS = Array.from({ length: 25 }, (_, i) => i)
@@ -15,20 +19,53 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
   // Keep refreshed RSC props from pairing older inputs with a newer edit version.
   const [settings] = useState(initialSettings)
   const [version, setVersion] = useState(initialVersion)
+  // 저장은 차례로 돈다. 앞 저장이 끝나기 전에 모은 입력도 실행 시점의 최신 버전으로 보낸다
+  const versionRef = useRef(initialVersion)
   const [state, action, saving] = useActionState<ActionResult | null, FormData>(async (prev, data) => {
+    data.set('version', versionRef.current)
     try {
       const result = await saveSchedule(prev, data)
-      if (result.ok && result.version) setVersion(result.version)
+      if (result.ok && result.version) {
+        versionRef.current = result.version
+        setVersion(result.version)
+      }
       return result
     }
     catch { return { ok: false, message: '저장 응답을 확인하지 못했습니다. 입력은 유지했습니다. 저장 상태를 확인하세요.' } }
   }, null)
+
+  // 입력하면 알아서 저장한다 — 저장 버튼이 없다 (2026-11-02 사용자 요청)
+  const formRef = useRef<HTMLFormElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [invalid, setInvalid] = useState(false)
+  const saveNow = () => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    const form = formRef.current
+    if (!form) return
+    // 범위를 벗어났거나 비운 칸이 있으면 저장하지 않고 알린다 (고치면 다시 저장한다)
+    if (!form.checkValidity()) return setInvalid(true)
+    setInvalid(false)
+    const data = new FormData(form)
+    for (const key of CHECKBOXES) data.set(key, data.has(key) ? 'on' : 'off')
+    startTransition(() => action(data))
+  }
+  const saveSoon = (event: FormEvent<HTMLFormElement>) => {
+    if (timer.current) clearTimeout(timer.current)
+    const delay = event.target instanceof HTMLTextAreaElement ? TEXT_SAVE_DELAY_MS : SAVE_DELAY_MS
+    timer.current = setTimeout(saveNow, delay)
+  }
+  // 저장 전에 다른 메뉴로 가도 입력을 잃지 않게 남은 저장을 바로 보낸다
+  const flush = useRef(saveNow)
+  flush.current = saveNow
+  useEffect(() => () => { if (timer.current) flush.current() }, [])
 
   // 서버에서도 같은 규칙을 검증하지만, 저장 전에 미리 보여 준다
   const [min, setMin] = useState(settings.posts_per_day_min)
   const [interval, setCheckInterval] = useState(settings.reply_check_interval_min)
   const [autoDraft, setAutoDraft] = useState(settings.reply_auto_draft)
   const [autoPublish, setAutoPublish] = useState(settings.reply_auto_publish)
+  const [postAutoPublish, setPostAutoPublish] = useState(settings.auto_publish)
   const [start, setStart] = useState(settings.active_hours_start)
   const [end, setEnd] = useState(settings.active_hours_end)
   const [gap, setGap] = useState(settings.min_gap_minutes)
@@ -41,21 +78,21 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
   const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
 
   return (
-      <form onSubmit={(event) => {
-        event.preventDefault()
-        // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
-        const data = new FormData(event.currentTarget)
-        for (const key of ['auto_publish', 'reply_auto_draft', 'reply_auto_publish']) {
-          data.set(key, data.has(key) ? 'on' : 'off')
-        }
-        if (autoPublish && !settings.reply_auto_publish &&
-            !window.confirm('답글 자동 게시를 켜면 자동으로 만든 답글이 승인 없이 올라갑니다. 저장할까요?')) return
-        startTransition(() => action(data))
-      }}>
+      <form
+        ref={formRef}
+        onChange={saveSoon}
+        onSubmit={(event) => {
+          // 엔터는 기다리지 않고 바로 저장한다.
+          // Dispatch manually so React does not reset uncontrolled inputs after a rejected save.
+          event.preventDefault()
+          saveNow()
+        }}
+      >
         <input type="hidden" name="version" value={version} />
-        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
+        {/* 저장 중에도 입력을 막지 않는다 — 막으면 타이핑하던 칸의 포커스가 빠진다 */}
+        <fieldset className="flex min-w-0 flex-col gap-3">
         <Card as="section">
-        <CardTitle icon={CalendarClock}>게시 스케줄</CardTitle>
+        <CardTitle icon={CalendarClock} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>게시 스케줄</CardTitle>
         <div className="flex flex-col gap-3">
         <p className="rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
           하루 <b className="tnum">{min}~{max}개</b> · <b className="tnum">{hh(start)}–{hh(end)}</b> 사이 · 글 간격 최소{' '}
@@ -162,7 +199,11 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                 name="auto_publish"
                 label="자동 게시 모드"
                 description="스케줄러가 만든 글을 승인 없이 게시합니다. 직접 만든 글은 항상 승인을 거칩니다."
-                defaultChecked={settings.auto_publish}
+                checked={postAutoPublish}
+                onCheckedChange={(on) => {
+                  if (on && !window.confirm('자동 게시 모드를 켜면 스케줄러가 만든 글이 승인 없이 올라갑니다. 켤까요?')) return
+                  setPostAutoPublish(on)
+                }}
               />
             </Section>
           </div>
@@ -188,7 +229,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         </Card>
 
         <Card as="section">
-          <CardTitle icon={MessageSquare}>댓글 자동화</CardTitle>
+          <CardTitle icon={MessageSquare} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>댓글 자동화</CardTitle>
           <div className="flex flex-col gap-3">
             <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
               <Step on label={`댓글 수집 ${interval}분마다`} />
@@ -255,7 +296,10 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     ? '자동으로 만든 초안을 승인 없이 올립니다. 검토 경고가 붙은 초안은 승인 큐로 갑니다.'
                     : '초안 자동 생성을 켜야 동작합니다.'}
                   checked={autoPublish}
-                  onCheckedChange={setAutoPublish}
+                  onCheckedChange={(on) => {
+                    if (on && !window.confirm('답글 자동 게시를 켜면 자동으로 만든 답글이 승인 없이 올라갑니다. 켤까요?')) return
+                    setAutoPublish(on)
+                  }}
                 />
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="답글 간격 최소 (분)" htmlFor="reply_gap_min_minutes">
@@ -284,14 +328,20 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
           </div>
         </Card>
 
-        {state ? <Alert tone={state.ok ? 'success' : 'danger'}>{state.message}</Alert> : null}
-
-        <div>
-          <SubmitButton icon={Save} disabled={saving}>{saving ? '저장 중...' : '설정 저장'}</SubmitButton>
-        </div>
+        {/* 성공은 제목 옆 '저장됨' 으로 충분하다. 실패만 이유를 크게 보인다 */}
+        {state && !state.ok && !saving ? <Alert tone="danger">{state.message}</Alert> : null}
+        {invalid ? <Alert tone="warn">비어 있거나 허용 범위를 벗어난 칸이 있어 저장하지 않았습니다. 고치면 바로 저장합니다.</Alert> : null}
         </fieldset>
       </form>
   )
+}
+
+/** 자동 저장 상태. 버튼 대신 제목 옆에 작게 보인다. */
+function SaveStatus({ saving, invalid, result }: { saving: boolean; invalid: boolean; result: ActionResult | null }) {
+  if (saving) return <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><Loader2 size={13} className="animate-spin" aria-hidden />저장 중</span>
+  if (invalid || (result && !result.ok)) return <span className="inline-flex items-center gap-1 text-xs text-destructive"><AlertTriangle size={13} aria-hidden />저장 안 됨</span>
+  if (result?.ok) return <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><CheckCircle2 size={13} aria-hidden className="text-primary" />저장됨</span>
+  return <span className="text-xs text-muted-foreground">입력하면 자동 저장</span>
 }
 
 /** 댓글 자동화 흐름의 한 단계. 꺼진 단계는 흐리게 보인다. */

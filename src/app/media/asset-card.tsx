@@ -5,6 +5,7 @@ import { useEffect, useState, useTransition } from 'react'
 // next/image 의 Image 와 이름이 겹쳐 별칭을 준다
 import {
   AlertTriangle,
+  BadgeCheck,
   BookmarkCheck,
   Download,
   Image as ImageIcon,
@@ -29,6 +30,7 @@ import type { VariationJobView } from '@/lib/services/variation-queue'
 import {
   cancelVariationAction,
   classifySubject,
+  confirmPersonAction,
   deleteAsset,
   purgeBlockedAction,
   discardVariation,
@@ -88,6 +90,8 @@ export type AssetView = {
   activeVariantId: number | null
   /** 등록된 것이 AI 변형본이 아니라 '원본 그대로 사용' 으로 만든 사본인지 */
   variationIsOriginal?: boolean
+  /** 인물 사진의 지금 변형본을 사람이 게시해도 된다고 확인했는지 (인물 사진은 확인해야만 게시된다) */
+  personConfirmed?: boolean
   /** 이 사진의 변형 결과 전부 (오래된 순) */
   variants: VariantView[]
   /** 마지막 변형 실패 사유. 변형본이 없고 실패 기록이 있을 때만 값이 있다 */
@@ -142,6 +146,9 @@ export function AssetCard({
   const screen = SCREEN[asset.screen]
   // 이 카드의 수동 통과 버튼은 미배정 사진에만 표시한다.
   const screenable = asset.status === 'inbox'
+  // 인물 사진은 변형본이 있고 아직 쓰지 않았을 때 게시 확인을 받는다
+  const needsConfirm = asset.kind === 'image' && asset.subject === 'person' && Boolean(asset.variationUrl) &&
+    (asset.status === 'inbox' || asset.status === 'reserved')
 
   function run(fn: () => Promise<ActionResult>, start = startTransition) {
     start(async () => {
@@ -324,6 +331,11 @@ export function AssetCard({
             <Badge tone="warn">미분류</Badge>
           )}
           {asset.kind === 'video' ? <Badge tone="info">비디오</Badge> : null}
+          {needsConfirm ? (
+            asset.personConfirmed
+              ? <Badge tone="success" icon={BadgeCheck}>게시 확인됨</Badge>
+              : <Badge tone="warn">확인 전 · 게시 안 됨</Badge>
+          ) : null}
         </div>
         {asset.usedByPostId ? (
           <p className="text-xs text-muted-foreground">게시물 #{asset.usedByPostId}</p>
@@ -455,6 +467,32 @@ export function AssetCard({
                 }
               >
                 {failed ? '변형 실패 · 다시 시도' : '변형 만들기'}
+              </Button>
+            )
+          ) : null}
+          {/* 인물 사진은 사람이 확인한 변형본만 게시한다 */}
+          {needsConfirm && !job ? (
+            asset.personConfirmed ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={X}
+                loading={pending}
+                title="확인을 취소합니다. 이 사진은 글에 배정·게시되지 않습니다"
+                onClick={() => run(() => confirmPersonAction(asset.id, false))}
+              >
+                확인 취소
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={BadgeCheck}
+                loading={pending}
+                title="지금 변형본을 게시해도 좋다고 확인합니다. 변형본을 바꾸면 다시 확인해야 합니다"
+                onClick={() => run(() => confirmPersonAction(asset.id, true))}
+              >
+                게시 확인
               </Button>
             )
           ) : null}
