@@ -6,7 +6,8 @@ import { JobHistory, type JobHistoryView } from '../src/app/studio/job-history'
 import { JobPanel } from '../src/app/studio/job-panel'
 import { StudioForm } from '../src/app/studio/studio-form'
 import type * as StudioActions from '../src/app/studio/actions'
-import type { ActionResult, JobSnapshot, StartResult } from '../src/app/studio/actions'
+import type { ActionResult, StartResult } from '../src/app/studio/actions'
+import type { JobSnapshot } from '../src/lib/services/studio-snapshot'
 
 const actions = vi.hoisted(() => ({
   pollJob: vi.fn<typeof StudioActions.pollJob>(),

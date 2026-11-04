@@ -7,7 +7,8 @@ import { Alert, Badge, Card, CardTitle } from '@/components/ui'
 import { Button } from '@/components/button'
 import { JobPanel, POLL_MS, QUALITY_LABEL, isActive } from './job-panel'
 import { StudioForm, type ModelOption } from './studio-form'
-import { deleteJobAction, type ActionResult, type JobSnapshot } from './actions'
+import { deleteJobAction, type ActionResult } from './actions'
+import type { JobSnapshot } from '@/lib/services/studio-snapshot'
 import { useStudioStatus } from '@/components/use-studio-status'
 
 export type JobHistoryView = {

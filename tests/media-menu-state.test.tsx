@@ -7,7 +7,7 @@ import MediaPage from '../src/app/media/page'
 import { AssetCard, type AssetView } from '../src/app/media/asset-card'
 import { queueVariation } from '../src/app/media/actions'
 import { JobPanel } from '../src/app/studio/job-panel'
-import type { JobSnapshot } from '../src/app/studio/actions'
+import type { JobSnapshot } from '../src/lib/services/studio-snapshot'
 import type { MediaAssetRow } from '../src/lib/services/media-manager'
 
 const mocks = vi.hoisted(() => ({

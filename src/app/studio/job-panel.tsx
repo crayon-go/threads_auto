@@ -6,7 +6,8 @@ import { Alert, Badge } from '@/components/ui'
 import { Button } from '@/components/button'
 import { parseDbTime } from '@/lib/time'
 import { ImageComparison, SourceTile } from './source-preview'
-import { retryGeneration, sendSelectedToInbox, type ActionResult, type JobSnapshot } from './actions'
+import { retryGeneration, sendSelectedToInbox, type ActionResult } from './actions'
+import type { JobSnapshot } from '@/lib/services/studio-snapshot'
 import { useStudioJobStatus } from '@/components/use-studio-status'
 
 export const POLL_MS = 3000

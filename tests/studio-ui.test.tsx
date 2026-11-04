@@ -4,7 +4,7 @@ import { JobPanel, elapsedSeconds, formatDuration, isActive, selectedImageIds } 
 import { ImageComparison, SourceTile } from '../src/app/studio/source-preview'
 import { StudioForm } from '../src/app/studio/studio-form'
 import { JobHistory, type JobHistoryView } from '../src/app/studio/job-history'
-import type { JobSnapshot } from '../src/app/studio/actions'
+import type { JobSnapshot } from '../src/lib/services/studio-snapshot'
 
 // Rendering and pure selection/time checks must never invoke a server action.
 const actions = vi.hoisted(() => ({

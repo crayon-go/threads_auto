@@ -8,7 +8,6 @@ import {
   MAX_COUNT, MIN_COUNT, deleteJob, retryJob, sendToInbox, submitGeneration,
 } from '@/lib/services/studio'
 import { studioSnapshots, type JobSnapshot } from '@/lib/services/studio-snapshot'
-export type { JobSnapshot } from '@/lib/services/studio-snapshot'
 
 export type ActionResult = { ok: boolean; message: string; sentIds?: number[]; failedIds?: number[] }
 export type StartResult = ActionResult & { jobId?: number }

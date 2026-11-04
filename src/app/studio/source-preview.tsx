@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Badge } from '@/components/ui'
 import { Button } from '@/components/button'
-import type { JobSnapshot } from './actions'
+import type { JobSnapshot } from '@/lib/services/studio-snapshot'
 
 type PreviewSource = JobSnapshot['source']
 
