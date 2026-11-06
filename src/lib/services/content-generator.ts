@@ -468,8 +468,10 @@ function userPrompt(opts: {
     '## 쓰는 순서',
     '1. 먼저 `point`에 이번 소재와 접근을 한 문장으로 메모한다. 엉뚱한 상상·가벼운 기분도 가능하며 본문에 결론을 강요하지 않는다.',
     '2. 그 다음 `text` 에 본문을 쓴다. point 에 적은 그 이야기를 쓴다.',
-    '3. `topic_tag` 은 완성된 글의 구체적인 소재를 나타내는 한국어 낱말 하나로 새로 정한다. 미리 정해진 태그 목록에서 고르지 않는다. ' +
-      '마침표(.)와 앰퍼샌드(&)는 쓸 수 없고 50자 이하다. 해시 기호(#)는 붙이지 않는다.',
+    '3. `topic_tag` 은 대부분 빈 문자열로 둔다. 태그 없이 글만 올리는 게 기본이다. ' +
+      '많은 사람이 실제로 검색하고 팔로우하는 흔한 주제어(예: 여행, 카페, 다이어트, 독서)에 글이 딱 맞을 때만 그 낱말 하나를 단다. ' +
+      '글에 맞춰 지어낸 합성어·신조어(예: 사회성배터리, 변화기록, 돈걱정)는 아무도 안 보는 태그라 달지 않는다. ' +
+      '태그를 달 때는 마침표(.)·앰퍼샌드(&) 없이 50자 이하, 해시 기호(#) 없이 쓴다.',
     '4. 인물 고정 사실과의 충돌, 사진과의 불일치, 시간 모순, 몸 수치·건강 효과, 실명·상호가 남아 있으면 needs_review=true와 짧은 review_reason을 반환한다. ' +
       '지어낸 일상 이야기라는 이유만으로는 true 로 하지 않는다.',
   )
@@ -486,7 +488,7 @@ const DraftResult = z.object({
    */
   point: z.string().trim().min(1),
   text: z.string().trim().min(1),
-  topic_tag: z.string().min(1),
+  topic_tag: z.string(),
   alt_texts: z.array(z.string()).optional(),
   needs_review: z.boolean().optional(),
   // Review metadata must not discard a valid draft merely because the model explains at length.
@@ -510,7 +512,7 @@ function draftJsonSchema(imageCount: number) {
     },
     topic_tag: {
       type: 'string',
-      description: '주제 태그 한 낱말. 마침표(.)·앰퍼샌드(&) 불가, 50자 이하, # 없이.',
+      description: '대부분 빈 문자열. 많은 사람이 쓰는 흔한 주제어에 딱 맞을 때만 그 한 낱말. 마침표(.)·앰퍼샌드(&) 불가, 50자 이하, # 없이.',
     },
     needs_review: { type: 'boolean', description: '근거 없는 경험·수치·인용이나 사진·시간 맥락 확인이 필요하면 true.' },
     review_reason: { type: 'string', description: '확인이 필요한 이유를 핵심만 200자 이내로 쓴다. 문제가 없으면 빈 문자열.' },
@@ -651,7 +653,7 @@ export type StyleOption = { name: string; description: string }
 
 const StyledResult = z.object({
   point: z.string().trim().min(1),
-  topic_tag: z.string().min(1),
+  topic_tag: z.string(),
   alt_texts: z.array(z.string()).optional(),
   needs_review: z.boolean().optional(),
   review_reason: z.string().transform((reason) => reason.trim().slice(0, 200)).optional(),
@@ -1776,7 +1778,8 @@ export async function suggestTopicTag(
             '아래 Threads 게시물에 붙일 주제 태그를 하나 정해라.',
             '- 한국어 낱말 하나 (예: 아침루틴, 홈트, 식단기록)',
             '- 마침표(.)와 앰퍼샌드(&) 불가, 50자 이하, # 없이',
-            '- 너무 일반적인 말(일상, 생각)보다 글의 실제 소재를 담아라.',
+            '- 너무 일반적인 말(일상, 생각)은 피하되, 많은 사람이 실제로 검색·팔로우하는 흔한 주제어를 고른다.',
+            '- 글에 맞춰 지어낸 합성어·신조어(예: 사회성배터리, 변화기록)는 아무도 안 보는 태그라 고르지 않는다.',
             '',
             '## 본문',
             body.slice(0, 1000),

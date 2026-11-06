@@ -515,6 +515,22 @@ it('writes one topic in five styles with a single call, as a group of posts that
   expect(rows.find((r) => r.name === '담백한 한두 줄')?.source).toBe('seed')
 })
 
+it.each([false, true])('posts without a topic tag when the writer leaves it empty, and only asks for widely used tags (styled=%s)', async (styled) => {
+  const raw = styled
+    ? { point: 'No tag story', topic_tag: '', alt_texts: [], needs_review: false, review_reason: '', variants: [
+      { style_name: '짧게', style_description: '짧게', text: '태그 없는 글 하나' },
+      { style_name: '길게', style_description: '길게', text: '태그 없는 글 둘' },
+    ] }
+    : { ...generated, topic_tag: '' }
+  // Parse through the real schema the generator hands to Claude, so an empty tag must be accepted there too.
+  fake.ai.mockImplementationOnce(async (...args: unknown[]) => (args[2] as { parse: (v: unknown) => typeof generated }).parse(raw))
+  const result = await generateNewPost({ media: 'none', angle: 'free', forceStatus: 'pending', ...(styled ? { styleVariants: 2 } : {}) })
+  if (!result.ok) throw new Error(result.error)
+  expect(getPost(result.postId)?.topic_tag).toBeNull()
+  const system = (fake.ai.mock.calls[0][3] as { system?: string }).system ?? ''
+  expect(`${fake.ai.mock.calls[0][0]}\n${system}`).toContain('`topic_tag` 은 대부분 빈 문자열로 둔다')
+})
+
 it('lets everyday stories be made up, keeps them vague, and steers away from discarded and over-used topics', async () => {
   for (const t of ['예전 승무원 시절 유니폼 사진', '퇴사하고 처음 맞은 월요일']) {
     const id = draft(t)
