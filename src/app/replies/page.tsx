@@ -32,7 +32,8 @@ const BUCKETS: { key: CommentBucket; label: string; hint: string }[] = [
   { key: 'follow_up', label: '대댓글', hint: '댓글이나 내 답글 밑에 달린 말. 답글은 달지 않습니다' },
   { key: 'caution', label: '주의', hint: '민감한 질문·정체 의심·스팸·숨김 댓글을 모아 확인합니다' },
   { key: 'blank', label: '본문 없음', hint: 'Threads API 가 글도 사진도 주지 않은 댓글. 스티커만 있거나 봇일 수 있어 답글을 달지 않습니다' },
-  { key: 'ignored', label: '응답 안 함', hint: '확인 후 응답 안 함으로 표시했거나 AI가 답할 필요 없다고 본 댓글·대댓글' },
+  { key: 'ignored', label: '응답 안 함', hint: '직접 응답 안 함으로 표시했거나 답글 초안을 거절한 댓글·대댓글' },
+  { key: 'skipped', label: 'AI 생략', hint: 'AI가 답할 필요 없다고 봤거나 상대가 댓글을 고쳐 초안을 취소한 댓글. 카드에 이유가 있습니다' },
 ]
 
 const BUCKET_TONE: Partial<Record<CommentBucket, string>> = {
@@ -58,6 +59,7 @@ function GroupSummary({ c, g }: { c: CommentGroup['counts']; g: CommentGroup }) 
     c.replyWaiting ? `생성 대기 ${c.replyWaiting}` : '',
     c.drafted ? `초안 생성 ${c.drafted}` : '',
     c.declined ? `응답 안 함 ${c.declined}` : '',
+    c.skipped ? `AI 생략 ${c.skipped}` : '',
   ].filter(Boolean).join(' · ')
   return (
     <>
@@ -285,6 +287,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
                       publishEta={r.replied_post_id === null ? null : etas.get(r.replied_post_id) ?? null}
                       publishError={r.draft_publish_error}
                       declineReason={r.decline_reason}
+                      skipReason={r.skip_reason}
                       selfThreadText={r.self_thread_text}
                       ownedAnswerText={r.owned_answer_text}
                       openHref={r.permalink ?? g.rootPermalink}

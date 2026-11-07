@@ -266,7 +266,7 @@ export function rejectPost(
   releasePostAssets(id)
   // 답글 초안을 거절했다 = 이 댓글에는 답하지 않겠다. 생성 대기로 되돌리지 않고 '응답 거절' 로 둔다.
   if (post.type === 'reply' && post.reply_to_threads_id) {
-    getDb().prepare(`UPDATE incoming_replies SET status='ignored', declined_at=${SQL_NOW}, decline_reason=?
+    getDb().prepare(`UPDATE incoming_replies SET status='ignored', skip_reason=NULL, declined_at=${SQL_NOW}, decline_reason=?
       WHERE threads_reply_id=? AND (replied_post_id=? OR replied_post_id IS NULL) AND status IN ('new','drafted')`)
       .run(reason?.trim() || null, post.reply_to_threads_id, id)
   }

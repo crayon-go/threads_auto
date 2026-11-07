@@ -249,7 +249,8 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
   gone_at              TEXT,              -- 끝까지 읽은 수집에서 보이지 않은 시각 — Threads 에서 지워졌다. 화면에서 뺀다
   declined_at          TEXT,              -- 답글 초안을 사람이 거절한 시각. 이 댓글에는 답하지 않는다 (status='ignored')
   decline_reason       TEXT,              -- 거절 사유. 있으면 다음 답글 초안에 '이런 답글은 피한다' 로 넘긴다
-  media_type           TEXT,              -- API 의 media_type (TEXT_POST|IMAGE|VIDEO|CAROUSEL_ALBUM …)
+  skip_reason          TEXT,              -- 앱(AI 판단·댓글 수정)이 답하지 않기로 한 이유. 사람이 고른 응답 안 함에는 없다 (status='ignored')
+  media_type          TEXT,              -- API 의 media_type (TEXT_POST|IMAGE|VIDEO|CAROUSEL_ALBUM …)
   media_url            TEXT,              -- 사진이면 사진, 영상이면 썸네일 주소. Threads CDN 주소라 시간이 지나면 만료된다
   draft_requested_at   TEXT,              -- 답글 초안 대기열에 있다 (버튼은 요청만 남기고 서버가 뒤에서 만든다)
   draft_started_at     TEXT,              -- 지금 만드는 중

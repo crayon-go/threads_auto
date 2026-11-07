@@ -252,7 +252,7 @@ describe('grouped comment view', () => {
     // 내 답글도 한 단계 — 내 답글에 단 말은 대대댓글, 그 밑은 한 단계 더
     expect(first.follow_ups.map(f => f.depth)).toEqual([3, 2, 4])
     expect([onThread.depth, first.depth]).toEqual([1, 1])
-    expect(a.counts).toEqual({ total: 5, replyWaiting: 1, drafted: 0, caution: 0, blank: 0, declined: 0 })
+    expect(a.counts).toEqual({ total: 5, replyWaiting: 1, drafted: 0, caution: 0, blank: 0, declined: 0, skipped: 0 })
     expect(groups[0].counts).toMatchObject({ total: 1, caution: 1 })
     expect([a.draftTargets, groups[0].draftTargets]).toEqual([[ids.onThread], []])
   })
@@ -279,7 +279,7 @@ describe('grouped comment view', () => {
     expect(Object.values(stats.buckets).reduce((a, b) => a + b, 0)).toBe(stats.total)
     expect(stats).toEqual({
       replyWaiting: 1, drafted: 0, caution: 1, responded: 1, total: 6,
-      buckets: { reply: 1, drafted: 0, blank: 0, follow_up: 3, caution: 1, spam: 0, responded: 1, declined: 0, ignored: 0 },
+      buckets: { reply: 1, drafted: 0, blank: 0, follow_up: 3, caution: 1, spam: 0, responded: 1, declined: 0, ignored: 0, skipped: 0 },
     })
   })
 
@@ -339,6 +339,24 @@ describe('drafting on request', () => {
     expect(await draftRequestedReply(id)).toMatchObject({ ok: false, error: expect.stringContaining('판정하지 못해') })
     expect(getReply(id)).toMatchObject({ status: 'new', spam_score: null })
     expect(mocks.generate).not.toHaveBeenCalled()
+  })
+
+  it('keeps comments the AI chose not to answer apart from ones a person dismissed', async () => {
+    const rootId = root()
+    const byAi = comment(rootId, 'c1', 'root', { text: TEXT })
+    const byMe = comment(rootId, 'c2', 'root', { text: TEXT })
+    mocks.generate.mockResolvedValueOnce({ ok: true, skip: true, reason: '이모지만 단 짧은 반응' })
+    expect(await draftRequestedReply(byAi)).toMatchObject({ ok: false, skipped: true })
+    expect(ignoreReply(byMe).ok).toBe(true)
+    expect(getReply(byAi)).toMatchObject({ status: 'ignored', skip_reason: '이모지만 단 짧은 반응' })
+    const shown = (filter: 'ignored' | 'skipped') => listCommentGroups({ filter }).flatMap(g => g.comments.map(c => c.id))
+    expect([shown('skipped'), shown('ignored')]).toEqual([[byAi], [byMe]])
+    expect(commentStats().buckets).toMatchObject({ skipped: 1, ignored: 1 })
+    // 되돌리면 이유도 지운다 — 다시 사람이 응답 안 함을 고르면 그쪽 칸으로 간다
+    expect(resetReply(byAi).ok).toBe(true)
+    expect(getReply(byAi)).toMatchObject({ status: 'new', skip_reason: null })
+    expect(ignoreReply(byAi).ok).toBe(true)
+    expect(shown('ignored').sort()).toEqual([byAi, byMe].sort())
   })
 
   it('skips the check for a scored comment and still drafts an older one', async () => {

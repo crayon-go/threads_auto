@@ -72,6 +72,8 @@ export type IncomingReplyRow = {
   gone_at: string | null
   declined_at: string | null
   decline_reason: string | null
+  /** 사람이 아니라 앱(AI 판단·댓글 수정)이 답하지 않기로 한 이유. 있으면 'AI 생략' 칸에 든다 */
+  skip_reason: string | null
   media_type: string | null
   media_url: string | null
   draft_requested_at: string | null
@@ -636,6 +638,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
                 .run(r.is_reply_owned_by_me ? 1 : 0, r.replied_to?.id ?? null, r.id)
               if (typeof r.text === 'string' && previous.text !== r.text) {
                 db.prepare(`UPDATE incoming_replies SET text=?, spam_score=NULL, spam_reason=NULL,
+                  skip_reason=CASE WHEN status='drafted' THEN '상대가 댓글을 고쳐 초안을 취소했습니다. 내용을 다시 확인하세요.' ELSE skip_reason END,
                   status=CASE WHEN status='drafted' THEN 'ignored' ELSE status END WHERE threads_reply_id=?`).run(r.text, r.id)
                 cancelReplyDrafts(r.id, '상대 댓글 내용이 바뀌어 기존 답글을 취소했습니다. 내용을 다시 확인하세요.')
               }
@@ -947,7 +950,7 @@ export async function draftReplyFor(
     }
     if (gen.ok && gen.skip) {
       const reason = gen.reason || '추가 응답이 필요하지 않은 대화입니다.'
-      db.prepare("UPDATE incoming_replies SET status='ignored' WHERE id=?").run(replyId)
+      db.prepare("UPDATE incoming_replies SET status='ignored', skip_reason=? WHERE id=?").run(reason, replyId)
       cancelReplyDrafts(reply.threads_reply_id, reason)
       logInfo('replies', '답글 생략', { replyId, reason })
       return { ok: false, skipped: true, error: reason }
@@ -1127,7 +1130,7 @@ export function ignoreReply(replyId: number): { ok: boolean; message: string } {
   const reply = getReply(replyId)
   if (!reply) return { ok: false, message: '답글을 찾을 수 없습니다.' }
   const res = getDb()
-    .prepare(`UPDATE incoming_replies SET status='ignored',
+    .prepare(`UPDATE incoming_replies SET status='ignored', skip_reason=NULL,
       caution_cleared_at=${SQL_NOW}, is_spam=0,
       caution_reason=NULL WHERE id=? AND status <> 'responded'`)
     .run(replyId)
@@ -1149,7 +1152,7 @@ export function resetReply(replyId: number): { ok: boolean; message: string } {
   const cancelled = cancelReplyDrafts(reply.threads_reply_id, '다시 확인하기 위해 기존 답글 초안을 취소했습니다.')
   if (cancelled.unconfirmed) return { ok: false, message: '전송 중인 답글의 결과를 먼저 확인하세요.' }
   const res = getDb()
-    .prepare(`UPDATE incoming_replies SET status='new', replied_post_id=NULL, declined_at=NULL, decline_reason=NULL,
+    .prepare(`UPDATE incoming_replies SET status='new', replied_post_id=NULL, declined_at=NULL, decline_reason=NULL, skip_reason=NULL,
       is_spam=0, caution_reason=NULL, caution_cleared_at=${SQL_NOW} WHERE id=? AND status<>'responded'`)
     .run(replyId)
   return res.changes === 1

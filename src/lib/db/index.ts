@@ -361,6 +361,13 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'confirmed_variant_id', 'INTEGER REFERENCES media_variants(id)')
   },
+  // 42) 앱이 스스로 답하지 않기로 한 댓글의 이유 (2026-11-07). 사람이 고른 '응답 안 함' 과 칸을 나눈다.
+  //     지금까지 AI 가 생략한 것은 초안 요청 결과(skipped)에 이유가 남아 있어 그것으로 채운다.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'skip_reason', 'TEXT')
+    db.prepare(`UPDATE incoming_replies SET skip_reason=COALESCE(NULLIF(trim(draft_error),''),'추가 응답이 필요하지 않은 대화입니다.')
+      WHERE status='ignored' AND draft_outcome='skipped' AND declined_at IS NULL AND caution_reason IS NULL`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

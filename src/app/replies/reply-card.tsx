@@ -92,6 +92,8 @@ export type ReplyCardProps = {
   /** 답글 승인 큐에서 초안을 거절한 댓글 — 답글은 달지 않는다 */
   declined?: boolean
   declineReason?: string | null
+  /** 앱이 스스로 답하지 않기로 한 이유 (AI 판단·댓글 수정). 사람이 고른 응답 안 함에는 없다 */
+  skipReason?: string | null
   /** 이어쓰기에 달린 댓글이면 그 이어쓰기 본문 */
   selfThreadText?: string | null
   /** Threads 에서 직접 단 우리 답글 */
@@ -288,6 +290,7 @@ export function ReplyCard(props: ReplyCardProps) {
   const draftPublished = props.draftStatus === 'published'
   const blank = isBlankComment({ text: props.text, media_type: props.mediaType })
   const sharari = isSharari(props.text)
+  const skipped = status === 'ignored' && Boolean(props.skipReason)
   const canWrite = !props.own && !followUp && !caution && !blank && !responded && status !== 'ignored' && !isSpam && !hidden
   const canDraft = canWrite && !props.draftText
   // 승인과 게시를 한 번에. 초안 내용을 고치려면 '답글 고치기' 로 다시 저장한다.
@@ -310,7 +313,7 @@ export function ReplyCard(props: ReplyCardProps) {
         </span>
         <AuthorCount count={props.authorComments} />
         <Badge tone={responded ? 'success' : status === 'ignored' ? 'neutral' : 'info'}>
-          {REPLY_STATUS_LABEL[status] ?? status}
+          {status === 'ignored' && skipped ? 'AI 생략' : REPLY_STATUS_LABEL[status] ?? status}
         </Badge>
         {followUp ? <Badge>{replyToLabel(props.replyTo)}</Badge> : null}
         {caution ? <ThreadFlag kind="caution">주의 · {caution}</ThreadFlag> : null}
@@ -342,6 +345,8 @@ export function ReplyCard(props: ReplyCardProps) {
         <p className="mt-1.5 text-xs text-muted-foreground">
           답글 초안을 거절해 이 댓글에는 답글을 달지 않습니다.{props.declineReason ? ` 사유: ${props.declineReason}` : ''}
         </p>
+      ) : skipped ? (
+        <p className="mt-1.5 text-xs text-muted-foreground">AI 생략 이유: {props.skipReason}</p>
       ) : null}
 
       {isSpam && props.spamReason ? (
@@ -479,7 +484,7 @@ export function ReplyCard(props: ReplyCardProps) {
           대화 맥락을 확인하고 있습니다. 답변·감사·공감·대화 종료 또는 응답 생략을 선택합니다.
         </p>
       ) : null}
-      {!queued && props.draftNote ? <p className="mt-2 text-xs text-muted-foreground">마지막 초안 요청: {props.draftNote}</p> : null}
+      {!queued && props.draftNote && !(skipped && props.draftNote === props.skipReason) ?<p className="mt-2 text-xs text-muted-foreground">마지막 초안 요청: {props.draftNote}</p> : null}
       {!queued && props.publishError ? (
         <div className="mt-2"><Alert tone="warn" title="게시하지 못했습니다">{props.publishError}</Alert></div>
       ) : null}

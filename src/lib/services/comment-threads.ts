@@ -41,7 +41,7 @@ export type CommentGroup = {
   rootPublishedAt: string | null
   comments: CommentItem[]
   /** 필터와 무관한 이 글 전체의 수 — 접힌 상태에서도 남은 일을 보여 준다 */
-  counts: { total: number; replyWaiting: number; drafted: number; caution: number; blank: number; declined: number }
+  counts: { total: number; replyWaiting: number; drafted: number; caution: number; blank: number; declined: number; skipped: number }
   /** 아직 초안이 없는 생성 대기 댓글 — 필터와 무관하다. '이 글 답글 초안 만들기' 가 이 순서로 만든다 */
   draftTargets: number[]
   /** 이 글의 댓글을 가져온 상태 — 'never' 면 앱이 한 번도 확인하지 않았다 (댓글이 있어도 모른다) */
@@ -53,7 +53,7 @@ export type CommentGroup = {
 
 
 /** 댓글 하나가 들어가는 칸. 칸끼리 겹치지 않아서 합이 전체 댓글 수와 맞는다. 화면의 필터도 이 칸이다. */
-export type CommentBucket = 'reply' | 'drafted' | 'blank' | 'follow_up' | 'caution' | 'spam' | 'responded' | 'declined' | 'ignored'
+export type CommentBucket = 'reply' | 'drafted' | 'blank' | 'follow_up' | 'caution' | 'spam' | 'responded' | 'declined' | 'ignored' | 'skipped'
 export type CommentFilter = 'all' | CommentBucket
 
 type Row = ReplyView & { draft_permalink: string | null; draft_publish_error: string | null }
@@ -67,11 +67,12 @@ const blankOf = (c: Pick<Row, 'text' | 'media_type'>) => isBlankComment(c)
 
 export function bucketOf(c: CommentItem): CommentBucket {
   // A person's explicit dismissal wins over retained remote hide metadata.
-  if (c.status === 'ignored' && c.caution_cleared_at && !c.caution_reason && !c.is_spam) return 'ignored'
+  if (c.status === 'ignored' && c.caution_cleared_at && !c.caution_reason && !c.is_spam && !c.skip_reason) return 'ignored'
   if (c.caution_reason) return 'caution'
   if (c.is_spam || hiddenOf(c)) return 'caution'
   if (c.status === 'responded') return 'responded'
-  if (c.status === 'ignored') return 'ignored'
+  // 사람이 고른 '응답 안 함' 과 앱이 스스로 뺀 'AI 생략' 을 나눈다
+  if (c.status === 'ignored') return c.skip_reason ? 'skipped' : 'ignored'
   if (blankOf(c)) return 'blank'
   if (c.level === 'follow_up') return 'follow_up'
   if (c.status === 'drafted') return 'drafted'
@@ -184,7 +185,8 @@ function buildGroups(rootLimit: number): CommentGroup[] {
       drafted: all.filter(c => bucketOf(c) === 'drafted').length,
       caution: all.filter(c => bucketOf(c) === 'caution').length,
       blank: all.filter(c => bucketOf(c) === 'blank').length,
-       declined: all.filter(c => bucketOf(c) === 'ignored').length,
+      declined: all.filter(c => bucketOf(c) === 'ignored').length,
+      skipped: all.filter(c => bucketOf(c) === 'skipped').length,
     }
     // 오래된 댓글부터 — 먼저 단 사람이 먼저 답을 받는다
     // 이미 초안 대기열에 있는 것은 빼 다시 요청하지 않게 한다
@@ -222,7 +224,7 @@ export function replyDraftTargets(): number[] {
 }
 
 export function commentStats(): CommentStats {
-  const buckets: Record<CommentBucket, number> = { reply: 0, drafted: 0, blank: 0, follow_up: 0, caution: 0, spam: 0, responded: 0, declined: 0, ignored: 0 }
+  const buckets: Record<CommentBucket, number> = { reply: 0, drafted: 0, blank: 0, follow_up: 0, caution: 0, spam: 0, responded: 0, declined: 0, ignored: 0, skipped: 0 }
   let total = 0
   for (const group of buildGroups(-1)) {
     for (const c of group.comments.flatMap(c => [c, ...c.follow_ups])) {
