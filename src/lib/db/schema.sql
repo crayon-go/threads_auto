@@ -63,12 +63,33 @@ CREATE TABLE IF NOT EXISTS posts (
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
   publish_checked_at   TEXT,              -- 대기열에서 마지막으로 확인한 시각
   publish_dispatched_at TEXT,             -- 실제 전송 직전 기록. 대기열 확인 시각과 구분
+  kind                 TEXT,              -- 'coupang' 이면 쿠팡파트너스 상품글 (본글). 대가성 문구와 링크는 이어쓰기로 따로 단다
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_posts_status       ON posts(status);
 CREATE INDEX IF NOT EXISTS idx_posts_scheduled_at ON posts(scheduled_at);
 CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
+
+-- 쿠팡파트너스 상품글 — 본글(posts.kind='coupang') 하나에 고른 상품 하나. 링크 이어쓰기는 본글이 올라간 뒤 만든다
+CREATE TABLE IF NOT EXISTS coupang_posts (
+  post_id        INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  keyword        TEXT,                  -- 쿠팡 검색어
+  angle          TEXT,                  -- crew(승무원 경험) | daily(일상)
+  product_id     INTEGER,
+  item_id        INTEGER,
+  vendor_item_id INTEGER,
+  title          TEXT,                  -- 쿠팡 상품명
+  image          TEXT,                  -- 쿠팡 썸네일 주소 (관리 화면에서만 보여 준다)
+  sales_price    INTEGER,               -- 고를 때의 가격. 바뀔 수 있어 본문에는 쓰지 않는다
+  rating_average REAL,
+  rating_count   INTEGER,
+  url            TEXT,                  -- 쿠팡파트너스 단축 링크 https://link.coupang.com/a/…
+  reason         TEXT,                  -- 왜 이 상품인지 (AI)
+  link_post_id   INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 대가성 문구 + 링크 이어쓰기
+  created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_coupang_posts_product ON coupang_posts(product_id);
 
 -- 스타일 사전 — 같은 주제를 다른 스타일로 쓸 때 고른다. AI 가 새 스타일을 만들면 여기에 더한다 (source='ai')
 CREATE TABLE IF NOT EXISTS writing_styles (

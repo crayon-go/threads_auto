@@ -368,6 +368,17 @@ const migrations: Migration[] = [
     db.prepare(`UPDATE incoming_replies SET skip_reason=COALESCE(NULLIF(trim(draft_error),''),'추가 응답이 필요하지 않은 대화입니다.')
       WHERE status='ignored' AND draft_outcome='skipped' AND declined_at IS NULL AND caution_reason IS NULL`).run()
   },
+  // 43) 쿠팡파트너스 상품글 (2026-11-07). 본글에 kind='coupang' 을 달고, 고른 상품과 링크는 coupang_posts 에 둔다.
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'kind', 'TEXT')
+    db.exec(`CREATE TABLE IF NOT EXISTS coupang_posts (
+      post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+      keyword TEXT, angle TEXT, product_id INTEGER, item_id INTEGER, vendor_item_id INTEGER,
+      title TEXT, image TEXT, sales_price INTEGER, rating_average REAL, rating_count INTEGER,
+      url TEXT, reason TEXT, link_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))`)
+    db.exec('CREATE INDEX IF NOT EXISTS idx_coupang_posts_product ON coupang_posts(product_id)')
+  },
 ]
 
 function applySchema(db: Database.Database) {

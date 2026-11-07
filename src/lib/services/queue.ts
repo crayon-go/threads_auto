@@ -53,6 +53,8 @@ export type PostRow = {
   content_checked_at: string | null
   publish_checked_at: string | null
   publish_dispatched_at: string | null
+  /** 'coupang' 이면 쿠팡파트너스 상품글 (본글) */
+  kind?: string | null
   created_at: string
   updated_at: string
 }

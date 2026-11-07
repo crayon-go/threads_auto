@@ -116,7 +116,8 @@ export function QueueCard({
   // 답글은 댓글에 맞춰 새로 쓴다 — 말투 선택은 글에만 있다. 거절은 "이 댓글엔 답하지 않는다" 는 뜻이다.
   const isReply = post.type === 'reply'
   // 스타일 글은 사진을 첫 글이 들고 있어 따로 다시 쓰면 사진 없이 쓰게 된다 — 고친다면 '수정' 으로
-  const canRegenerate = (post.type === 'post' && !variant) || isReply
+  // 쿠팡글은 상품과 글이 한 벌이라 쿠팡 메뉴에서 '다른 상품으로' 로 다시 고른다
+  const canRegenerate = (post.type === 'post' && !variant && post.kind !== 'coupang') || isReply
 
   async function report(fn: () => Promise<ActionResult>) {
     let result: ActionResult

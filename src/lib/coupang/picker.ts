@@ -1,0 +1,232 @@
+/**
+ * 쿠팡글의 상품 고르기와 본문 쓰기.
+ *
+ * 쿠팡파트너스 화면에는 '많이 팔리는 상품 목록' 이 없고 검색만 된다 (naver_blog 실측). 그래서
+ * 1. AI 가 지금 계절·생활 흐름에 사람들이 많이 살 만한 검색어를 고른다 (가끔 승무원 시절 경험과 엮는다)
+ * 2. 쿠팡에서 검색해 품절·성인·리뷰 적음·평점 낮음·가격대 밖·효능을 말하게 되는 상품을 뺀다
+ * 3. 리뷰 수와 평점으로 많이 팔린 상품부터 줄 세워 AI 가 하나를 고르고 같은 호출에서 글을 쓴다
+ * 4. 고른 상품의 단축 링크를 만든다
+ *
+ * 사용자 결정 (2026-11-07)
+ * - 페르소나의 '제품명 먼저 언급 금지' 는 쿠팡글에는 적용하지 않는다 (대가성을 밝힌 상품 소개글이다).
+ * - 써 보지 않은 것을 써 봤다고 단정하지 않는다. 자동우산이 편하다는 것처럼 누구나 아는 장점은 말하되 살짝 모호하게.
+ * - 첫 글은 글만. 상품 사진은 이어쓰기 링크의 카드로 보인다.
+ */
+import { z } from 'zod'
+import { generateStructured, withRetry } from '@/lib/clients/claude'
+import { getDb } from '@/lib/db'
+import { getPersona, personaPrompt } from '@/lib/services/persona'
+import { seoulDateKey } from '@/lib/time'
+import type { CoupangClient, CoupangProduct } from './partners'
+
+export type CoupangAngle = 'crew' | 'daily'
+
+export type CoupangPick = {
+  keyword: string
+  product: CoupangProduct
+  url: string
+  /** 왜 이 상품인지 — 목록에서 사람이 본다 */
+  reason: string
+  angle: CoupangAngle
+  text: string
+}
+
+/** 효능·건강을 말하게 되거나 SNS 에 올리기 곤란한 상품. 제목에 있으면 뺀다. */
+const BLOCKED_TITLE = /건강기능|영양제|비타민|유산균|프로바이오|오메가|콜라겐|다이어트\s*(약|보조|식품)|체지방|의약|의료기기|약국|한약|홍삼|보충제|단백질\s*쉐이크|성인|19금|콘돔|담배|전자담배|주류|소주|맥주|와인|위스키|복권|도박|총기|칼날|중고|리퍼/
+
+export const PICK_RULES = {
+  minRatingCount: 100,
+  minRating: 4.3,
+  minPrice: 5_000,
+  maxPrice: 120_000,
+  /** 같은 상품을 다시 올리지 않는 기간 (일) */
+  repeatDays: 60,
+  /** AI 에게 보여 줄 후보 수 */
+  shortlist: 12,
+}
+
+/** 걸러 낸 뒤 남은 상품인지 — 품절·성인·리뷰 적음·평점 낮음·가격대 밖·금지 상품군이면 뺀다 */
+export function eligible(p: CoupangProduct, recentIds: Set<number>): boolean {
+  if (p.valid === false || p.isAdult || p.filtered || p.isSoldOut) return false
+  if (recentIds.has(p.productId)) return false
+  if ((p.ratingCount ?? 0) < PICK_RULES.minRatingCount) return false
+  if (p.ratingAverage !== undefined && p.ratingAverage < PICK_RULES.minRating) return false
+  const price = p.salesPrice ?? 0
+  if (price < PICK_RULES.minPrice || price > PICK_RULES.maxPrice) return false
+  return !BLOCKED_TITLE.test(p.title)
+}
+
+/** 많이 팔린 순서 — 리뷰 수가 판매량을 가장 잘 따라간다. 평점과 로켓배송은 조금 더 얹는다. */
+export function popularity(p: CoupangProduct): number {
+  const reviews = Math.log10(1 + (p.ratingCount ?? 0))
+  const rating = (p.ratingAverage ?? 4.5) / 5
+  const rocket = p.badges?.some((b) => /ROCKET/.test(b)) ? 0.15 : 0
+  return reviews * rating + rocket
+}
+
+type Recent = { keywords: string[]; titles: string[]; ids: Set<number> }
+
+function recentPicks(): Recent {
+  const rows = getDb().prepare(`SELECT keyword, title, product_id FROM coupang_posts
+    WHERE julianday(created_at) >= julianday('now', ?) ORDER BY created_at DESC`)
+    .all(`-${PICK_RULES.repeatDays} days`) as { keyword: string | null; title: string | null; product_id: number | null }[]
+  return {
+    keywords: [...new Set(rows.map((r) => r.keyword).filter((k): k is string => Boolean(k)))].slice(0, 30),
+    titles: rows.map((r) => r.title).filter((t): t is string => Boolean(t)).slice(0, 20),
+    ids: new Set(rows.map((r) => r.product_id).filter((id): id is number => id !== null)),
+  }
+}
+
+const KeywordPlan = z.object({
+  keywords: z.array(z.object({ keyword: z.string().min(1).max(30), why: z.string().max(200) })).min(3).max(8),
+})
+
+const KEYWORD_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    keywords: {
+      type: 'array',
+      minItems: 3,
+      maxItems: 8,
+      items: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', description: '쿠팡 검색창에 그대로 칠 짧은 검색어 (2~12자). 브랜드명 없이 상품 종류로' },
+          why: { type: 'string', description: '지금 이 검색어의 상품을 사람들이 살 만한 이유 한 줄' },
+        },
+        required: ['keyword', 'why'],
+      },
+    },
+  },
+  required: ['keywords'],
+}
+
+const ANGLE_GUIDE: Record<CoupangAngle, string> = {
+  crew: '이번 글은 승무원 시절 경험과 엮는다. 비행·출장·여행 준비, 기내 건조함, 오래 서 있기, 시차, 캐리어 정리처럼 ' +
+    '승무원이라 더 잘 아는 상황에서 쓸모 있는 생활용품을 고른다. 여행을 자주 가지 않는 사람도 일상에서 쓸 수 있으면 더 좋다.',
+  daily: '이번 글은 지금 계절과 생활 흐름에 맞춘 일상 생활용품이다. 인물의 관심사(홈트, 러닝, 아침 루틴, 카페 작업, 산책)와 ' +
+    '닿으면 좋지만, 관심사 밖이라도 지금 많은 사람이 찾는 물건이면 된다.',
+}
+
+async function planKeywords(angle: CoupangAngle, recent: Recent, now: Date): Promise<string[]> {
+  const prompt = [
+    `오늘은 ${seoulDateKey(now)} (한국) 이다.`,
+    'Threads 에 쿠팡파트너스 상품 소개글을 올린다. 사람들이 실제로 많이 사고, 보자마자 "오 이거 필요했는데" 할 만한 상품의 쿠팡 검색어를 고른다.',
+    '',
+    '## 고르는 기준',
+    '- 지금 시기(계절, 날씨, 명절, 시험, 쇼핑 행사, 새 학기 같은 생활 흐름)에 수요가 큰 것',
+    '- 1~5만원대에 망설임 없이 살 수 있는 실용 생활용품. 가격 비교를 오래 하는 고가 가전·가구는 피한다',
+    '- 사진만 봐도 쓰임새가 바로 이해되는 것',
+    '- 건강기능식품, 의약품, 의료기기, 다이어트 보조제, 화장품 효능처럼 효과를 말해야 팔리는 상품은 고르지 않는다',
+    '- 성인용품, 주류, 담배는 고르지 않는다',
+    '',
+    '## 이번 방향',
+    ANGLE_GUIDE[angle],
+    '',
+    recent.keywords.length ? `## 최근에 쓴 검색어 (겹치지 않게)\n${recent.keywords.join(', ')}` : '',
+    recent.titles.length ? `## 최근에 올린 상품 (비슷한 것 피하기)\n${recent.titles.map((t) => `- ${t}`).join('\n')}` : '',
+    '',
+    '가장 잘 팔릴 것 같은 순서로 5개 내외를 준다.',
+  ].filter((l) => l !== '').join('\n')
+  const plan = await withRetry(() => generateStructured(prompt, KEYWORD_SCHEMA, KeywordPlan, {
+    toolName: 'coupang_keywords',
+    system: `아래 인물의 Threads 계정이다.\n\n${personaPrompt(getPersona())}`,
+    maxTokens: 4096,
+  }), 3, { patient: true })
+  return plan.keywords.map((k) => k.keyword.trim()).filter(Boolean)
+}
+
+const Written = z.object({
+  pick: z.number().int().min(0),
+  reason: z.string().min(1).max(300),
+  text: z.string().min(20).max(450),
+})
+
+const WRITE_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    pick: { type: 'integer', description: '고른 상품의 번호 (후보 목록의 #)' },
+    reason: { type: 'string', description: '이 상품을 고른 이유 한두 문장 (관리 화면에서 사람이 본다)' },
+    text: { type: 'string', description: 'Threads 첫 글 본문' },
+  },
+  required: ['pick', 'reason', 'text'],
+}
+
+function describe(p: CoupangProduct, i: number): string {
+  const rocket = p.badges?.some((b) => /ROCKET/.test(b)) ? ' · 로켓배송' : ''
+  return `#${i} ${p.title} | ${p.salesPrice?.toLocaleString('ko-KR') ?? '?'}원${p.discountRate ? ` (${p.discountRate}% 할인)` : ''} | ` +
+    `평점 ${p.ratingAverage ?? '?'} · 리뷰 ${p.ratingCount?.toLocaleString('ko-KR') ?? 0}개${rocket}`
+}
+
+async function chooseAndWrite(candidates: { keyword: string; product: CoupangProduct }[], angle: CoupangAngle, now: Date) {
+  const persona = getPersona()
+  const system = [
+    '아래 인물로 한국어 Threads 글을 쓴다.',
+    '',
+    '## 인물',
+    personaPrompt(persona),
+    '',
+    '## 이번 글에 대한 예외',
+    '이 글은 쿠팡파트너스 상품 소개글이다. 대가성 문구와 링크는 이어쓰기 댓글에 따로 단다.',
+    "그래서 인물 지침의 '특정 제품·브랜드를 먼저 언급하지 않는다', '협찬이나 광고처럼 보이지 않게' 는 이 글에 적용하지 않는다.",
+    '과장하지 않는 담백한 말투, 홍보 말투 금지, 의학적 효능 금지는 그대로 지킨다.',
+  ].join('\n')
+  const prompt = [
+    `오늘은 ${seoulDateKey(now)} (한국) 이다.`,
+    '아래 쿠팡 상품 중 이 계정 팔로워가 가장 많이 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글을 쓴다.',
+    '리뷰가 많을수록 많이 팔린 상품이다. 지금 시기에 맞고, 쓰임새가 한눈에 이해되고, 가격 부담이 적은 것을 우선한다.',
+    '',
+    '## 방향',
+    ANGLE_GUIDE[angle],
+    '',
+    '## 후보',
+    ...candidates.map((c, i) => describe(c.product, i)),
+    '',
+    '## 글 쓰는 법',
+    '- 3~6줄. 첫 줄은 상황이나 계절 이야기로 시작해 "이런 게 있으면 좋겠다" 로 자연스럽게 잇는다.',
+    '- 상품의 장점 두세 가지를 짧게. 사진·상품명만 봐도 누구나 알 수 있는 장점 위주로.',
+    '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "한 달째 쓰는 중" 금지). 대신 "이거 편하겠더라", "이런 게 은근 필요함", "~라서 좋아 보임" 처럼 살짝 모호하게.',
+    angle === 'crew' ? '- 승무원 시절 이야기는 배경에 있는 사실(시차, 기내 건조함, 오래 서 있기, 캐리어 생활)만 쓴다. 구체적인 사건을 지어내지 않는다.' : '',
+    '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지).',
+    '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다.',
+    '- 마지막 줄은 링크가 댓글에 있다는 한마디로 끝낸다 (예: "링크는 댓글에 둘게요 👇", "궁금한 사람 댓글에 링크 둠"). 매번 같은 문장이 아니어도 된다.',
+    '- 해시태그 금지. 가운데점(·) 금지. 이모지는 0~2개.',
+    '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
+  ].filter(Boolean).join('\n')
+  const out = await withRetry(() => generateStructured(prompt, WRITE_SCHEMA, Written, {
+    toolName: 'coupang_post', system, maxTokens: 4096,
+  }), 3, { patient: true })
+  if (out.pick >= candidates.length) throw new Error(`AI 가 없는 후보 번호(${out.pick})를 골랐습니다.`)
+  return { ...candidates[out.pick], reason: out.reason.trim(), text: out.text.trim() }
+}
+
+/**
+ * 상품을 고르고 글을 쓰고 링크를 만든다.
+ * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
+ */
+export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; crewRatio?: number; now?: Date } = {}): Promise<CoupangPick> {
+  const now = opts.now ?? new Date()
+  const angle: CoupangAngle = opts.angle ?? (Math.random() < (opts.crewRatio ?? 0.3) ? 'crew' : 'daily')
+  const recent = recentPicks()
+  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, now)
+
+  const seen = new Set<number>()
+  const pool: { keyword: string; product: CoupangProduct }[] = []
+  const searched: string[] = []
+  for (const keyword of keywords.slice(0, 4)) {
+    const found = await client.search(keyword)
+    searched.push(`${keyword} ${found.length}개`)
+    for (const product of found) {
+      if (seen.has(product.productId) || !eligible(product, recent.ids)) continue
+      seen.add(product.productId)
+      pool.push({ keyword, product })
+    }
+    if (pool.length >= PICK_RULES.shortlist * 2) break
+  }
+  if (!pool.length) throw new Error(`조건에 맞는 상품을 찾지 못했습니다 (검색: ${searched.join(', ')}). 리뷰 ${PICK_RULES.minRatingCount}개 이상, 평점 ${PICK_RULES.minRating} 이상, ${PICK_RULES.minPrice.toLocaleString('ko-KR')}~${PICK_RULES.maxPrice.toLocaleString('ko-KR')}원만 고릅니다.`)
+
+  const shortlist = pool.sort((a, b) => popularity(b.product) - popularity(a.product)).slice(0, PICK_RULES.shortlist)
+  const chosen = await chooseAndWrite(shortlist, angle, now)
+  const url = await client.issue(chosen.product)
+  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, text: chosen.text }
+}

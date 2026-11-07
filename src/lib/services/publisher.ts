@@ -647,6 +647,11 @@ export async function publishPost(postId: number, expectedRevision?: number, opt
   } catch {
     logWarn('publisher', '게시는 성공했지만 후속 정리를 완료하지 못했습니다', { postId, mediaId })
   }
+  // 쿠팡글은 올라간 즉시 대가성 문구 + 링크 이어쓰기를 단다. 실패해도 게시 주기마다 다시 챙긴다
+  if (post.kind === 'coupang') {
+    await (await import('@/lib/coupang/posts')).ensureCoupangLinks()
+      .catch(() => logWarn('publisher', '쿠팡 링크 이어쓰기를 바로 만들지 못했습니다 — 다음 게시 주기에 다시 만듭니다', { postId }))
+  }
   return { ok: true, mediaId, permalink }
 }
 

@@ -24,6 +24,7 @@ const scheduleSchema = z
     // 화면에서는 퍼센트(0~100)로 받고 저장은 0~1 비율로 한다
     question_post_ratio: integer(0, 100),
     media_post_ratio: integer(0, 100),
+    coupang_posts_per_day: integer(0, 5),
     auto_publish: checkbox,
     image_variation_enabled: checkbox,
     image_variation_prompt: z.string().trim().max(4000),

@@ -1,4 +1,6 @@
 import { redirect } from 'next/navigation'
+import { coupangInfoFor } from '@/lib/coupang/posts'
+import { CoupangContext } from '../coupang/coupang-context'
 import { Inbox } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader } from '@/components/ui'
 import { postMediaViews } from '@/lib/media/post-preview'
@@ -42,6 +44,7 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
   const settings = getSettings()
   const canPublish = hasToken() || isMockMode()
   const etas = publishEtas()
+  const coupang = coupangInfoFor(posts.filter((p) => p.kind === 'coupang').map((p) => p.id))
   // 후보 묶음은 따로 모아 보여 준다. 아직 하나도 안 만들어진 묶음도 진행을 보여야 한다
   const styles = new Map(listStyles().map((st) => [st.id, st]))
   const loose = posts.filter((p) => p.candidate_batch === null || !batches.some((b) => b.id === p.candidate_batch))
@@ -166,6 +169,7 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
                     p.scheduled_at ? `예정 ${formatSeoul(p.scheduled_at)}` : '예약 시각 없음'
                   }
                   publishEta={etas.get(p.id) ?? null}
+                  context={p.kind === 'coupang' ? <CoupangContext info={coupang.get(p.id)} empty={!p.text} /> : undefined}
                 />
               </li>
             ))}

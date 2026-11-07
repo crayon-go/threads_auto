@@ -4,7 +4,8 @@ import { SERVER_ACTION_BODY_SIZE } from './src/lib/media/upload-rules'
 const nextConfig: NextConfig = {
   // better-sqlite3 / sharp는 네이티브 바이너리라 번들링하면 안 된다.
   // (better-sqlite3는 Next 기본 external 목록에도 있지만 의도를 명시해 둔다)
-  serverExternalPackages: ['better-sqlite3', 'sharp'],
+  // playwright 는 쿠팡파트너스 화면을 여는 데 쓴다 — 브라우저를 띄우는 패키지라 번들에 넣지 않는다.
+  serverExternalPackages: ['better-sqlite3', 'sharp', 'playwright', 'playwright-core'],
   // Keep visited dashboard routes warm during local use rather than disposing after one minute.
   onDemandEntries: { maxInactiveAge: 30 * 60 * 1000, pagesBufferLength: 12 },
 

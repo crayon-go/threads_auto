@@ -52,6 +52,8 @@ next-env.d.ts
 # (README 4절이 launchd 로그를 data/ 에 쓰도록 안내한다)
 /data/*.log
 *.log
+# 쿠팡파트너스 크롬 프로필·암호화한 로그인 정보
+/data/coupang/
 /media/inbox/*
 /media/inbox_person/*
 /media/uploads/*

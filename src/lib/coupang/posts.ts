@@ -1,0 +1,297 @@
+/**
+ * 쿠팡글 — 상품 이야기 본글 + 대가성 문구와 쿠팡 링크를 단 이어쓰기 (2026-11-07 사용자 결정).
+ *
+ * 흐름
+ * 1. 하루 계획(planner)이 일반글 사이 자리를 쿠팡글 슬롯(posts.kind='coupang')으로 정한다.
+ * 2. 예정 시각이 다가오면 fillCoupangSlot 이 상품을 고르고 본문을 쓴다 → 승인 큐 (사용자 결정: 승인을 거친다).
+ *    쿠팡에 들어가지 못하면 그 슬롯은 일반글로 채운다 — 하루 글 수를 잃지 않는다.
+ * 3. 본글이 올라가면 ensureCoupangLinks 가 이어쓰기(대가성 문구 + 링크)를 만들어 곧바로 올린다.
+ *    본글을 승인할 때 같이 본 문구라 따로 승인받지 않는다.
+ */
+import { logInfo, logWarn } from '@/lib/activity-log'
+import { getDb } from '@/lib/db'
+import { withAiContext } from '@/lib/services/ai-usage'
+import { beginGeneration, endGeneration, generationIsCurrent } from '@/lib/services/post-safety'
+import { createDraft } from '@/lib/services/composer'
+import { getPost, type PostRow } from '@/lib/services/queue'
+import { nowIso, SQL_NOW } from '@/lib/time'
+import { getCoupangCredentialStatus } from './credentials'
+import { openCoupangClient, type CoupangClient } from './partners'
+import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
+
+/** 쿠팡파트너스 링크 생성 화면 '활동 시 주의 사항' 의 필수 문구 그대로 (사용자 선택: 공식 문구) */
+export const COUPANG_DISCLOSURE = '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.'
+
+/** 승무원 경험과 엮는 글의 비율 — "가끔" (사용자) */
+export const CREW_RATIO = 0.3
+
+export const linkPostText = (url: string) => `${COUPANG_DISCLOSURE}\n\n${url}`
+
+/** 테스트가 가짜 쿠팡 창구를 꽂는다 */
+let openClient: () => Promise<CoupangClient> = openCoupangClient
+export function setCoupangClientFactory(fn: (() => Promise<CoupangClient>) | null): void {
+  openClient = fn ?? openCoupangClient
+}
+
+export function coupangReady(): boolean {
+  return getCoupangCredentialStatus().saved
+}
+
+async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle }): Promise<CoupangPick> {
+  const client = await openClient()
+  try {
+    return await pickCoupangProduct(client, { ...opts, crewRatio: CREW_RATIO })
+  } finally {
+    await client.close().catch(() => {})
+  }
+}
+
+function saveProduct(postId: number, pick: CoupangPick): void {
+  const p = pick.product
+  getDb().prepare(`INSERT INTO coupang_posts (post_id, keyword, angle, product_id, item_id, vendor_item_id, title, image,
+      sales_price, rating_average, rating_count, url, reason, link_post_id, created_at)
+    VALUES (@post_id, @keyword, @angle, @product_id, @item_id, @vendor_item_id, @title, @image,
+      @sales_price, @rating_average, @rating_count, @url, @reason, NULL, ${SQL_NOW})
+    ON CONFLICT(post_id) DO UPDATE SET keyword=excluded.keyword, angle=excluded.angle, product_id=excluded.product_id,
+      item_id=excluded.item_id, vendor_item_id=excluded.vendor_item_id, title=excluded.title, image=excluded.image,
+      sales_price=excluded.sales_price, rating_average=excluded.rating_average, rating_count=excluded.rating_count,
+      url=excluded.url, reason=excluded.reason, created_at=excluded.created_at`)
+    .run({
+      post_id: postId, keyword: pick.keyword, angle: pick.angle, product_id: p.productId, item_id: p.itemId,
+      vendor_item_id: p.vendorItemId, title: p.title, image: p.image ?? null, sales_price: p.salesPrice ?? null,
+      rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason,
+    })
+}
+
+/** 쿠팡글을 쓴 결과를 글에 담는다. 생성 차례를 쥔 채로만 쓴다 — 그 사이 사람이 고쳤으면 버린다. */
+function commit(postId: number, token: string, revision: number, pick: CoupangPick): boolean {
+  const db = getDb()
+  return db.transaction(() => {
+    if (!generationIsCurrent(postId, token, revision)) return false
+    const res = db.prepare(`UPDATE posts SET text=@text, kind='coupang', status='pending', generated_by='ai', error=NULL,
+        media_type='TEXT', link_attachment=NULL, topic_tag=NULL, point=@point, angle=NULL, voice=NULL,
+        content_revision=content_revision+1, content_checked_at=@now, generation_token=NULL, generation_started_at=NULL,
+        attempt_count=0, updated_at=${SQL_NOW}
+      WHERE id=@id AND generation_token=@token AND content_revision=@revision`)
+      .run({ text: pick.text, point: `쿠팡 · ${pick.product.title}`.slice(0, 200), now: nowIso(), id: postId, token, revision })
+    if (res.changes !== 1) return false
+    saveProduct(postId, pick)
+    return true
+  }).immediate()
+}
+
+/** 쿠팡글을 쓰지 못한 슬롯은 일반글로 돌린다 — 이어서 일반 생성기가 채운다. */
+function demoteSlot(postId: number, reason: string): void {
+  getDb().prepare(`UPDATE posts SET kind=NULL, error=NULL, updated_at=${SQL_NOW}
+    WHERE id=? AND kind='coupang' AND text='' AND status='draft' AND generation_token IS NULL`).run(postId)
+  logWarn('coupang', `쿠팡글 슬롯 #${postId} 을 일반글로 채웁니다: ${reason}`)
+  setLastError(reason)
+}
+
+/**
+ * 예약된 쿠팡글 슬롯을 채운다 (스케줄러).
+ * @returns ok 면 쿠팡글이 승인 큐에 들어갔다. 아니면 슬롯을 일반글로 돌렸으니 호출한 쪽이 일반글로 채운다.
+ */
+export async function fillCoupangSlot(slot: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!coupangReady()) {
+    const error = '쿠팡 로그인 정보가 없습니다. 쿠팡 메뉴에서 아이디와 비밀번호를 저장하세요.'
+    demoteSlot(slot.id, error)
+    return { ok: false, error }
+  }
+  const claim = beginGeneration(slot.id, slot.content_revision)
+  if (!claim.ok) return { ok: false, error: claim.error }
+  try {
+    const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({}))
+    if (!commit(slot.id, claim.token, claim.revision, pick)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
+    logInfo('coupang', `쿠팡글 #${slot.id}: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
+    setLastError(null)
+    return { ok: true }
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e)
+    endGeneration(slot.id, claim.token, claim.revision)
+    demoteSlot(slot.id, error)
+    return { ok: false, error }
+  } finally {
+    endGeneration(slot.id, claim.token, claim.revision)
+  }
+}
+
+/** 쿠팡 메뉴의 수동 생성 — 예약 없이 승인 큐에 넣는다. 승인 큐나 쿠팡 메뉴에서 '바로 게시' 로 올린다. */
+export async function createCoupangPost(opts: { keyword?: string; angle?: CoupangAngle } = {}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
+  if (!coupangReady()) return { ok: false, error: '쿠팡 로그인 정보가 없습니다. 위에서 아이디와 비밀번호를 저장하세요.' }
+  try {
+    const pick = await withAiContext({}, () => pickWithClient(opts))
+    const id = getDb().transaction(() => {
+      const draft = createDraft({ type: 'post', text: pick.text, media_type: 'TEXT', generated_by: 'ai' }, { forceStatus: 'pending' })
+      if (!draft.ok) throw new Error(draft.error)
+      getDb().prepare("UPDATE posts SET kind='coupang', point=? WHERE id=?").run(`쿠팡 · ${pick.product.title}`.slice(0, 200), draft.id)
+      saveProduct(draft.id, pick)
+      return draft.id
+    }).immediate()
+    logInfo('coupang', `쿠팡글 #${id} (수동): ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
+    setLastError(null)
+    return { ok: true, id }
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e)
+    setLastError(error)
+    return { ok: false, error }
+  }
+}
+
+/** 올리기 전의 쿠팡글을 다른 상품으로 다시 고른다. 다시 승인해야 올라간다. */
+export async function repickCoupangPost(postId: number, opts: { keyword?: string } = {}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const post = getPost(postId)
+  if (!post || post.kind !== 'coupang') return { ok: false, error: '쿠팡글을 찾을 수 없습니다.' }
+  if (!['pending', 'draft', 'approved', 'failed'].includes(post.status)) return { ok: false, error: '이미 올렸거나 올리는 중인 글은 바꿀 수 없습니다.' }
+  if (!coupangReady()) return { ok: false, error: '쿠팡 로그인 정보가 없습니다.' }
+  const claim = beginGeneration(postId, post.content_revision)
+  if (!claim.ok) return { ok: false, error: claim.error }
+  try {
+    const pick = await withAiContext({ postId }, () => pickWithClient(opts))
+    if (!commit(postId, claim.token, claim.revision, pick)) return { ok: false, error: '고르는 동안 글이 바뀌었습니다. 다시 확인하세요.' }
+    setLastError(null)
+    return { ok: true }
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e)
+    setLastError(error)
+    return { ok: false, error }
+  } finally {
+    endGeneration(postId, claim.token, claim.revision)
+  }
+}
+
+/**
+ * 올라간 쿠팡글에 대가성 문구 + 링크 이어쓰기를 만들어 올린다. 여러 번 불러도 한 번만 만든다.
+ * 본글이 올라간 직후(publisher)와 게시 주기마다(놓친 것 복구) 부른다.
+ */
+export async function ensureCoupangLinks(): Promise<number> {
+  const db = getDb()
+  const due = db.prepare(`SELECT p.id, p.threads_media_id, c.url FROM posts p JOIN coupang_posts c ON c.post_id=p.id
+    WHERE p.kind='coupang' AND p.status='published' AND p.threads_media_id IS NOT NULL AND p.publication_uncertain=0
+      AND c.link_post_id IS NULL AND c.url IS NOT NULL
+      AND julianday(p.published_at) >= julianday('now','-2 days')`).all() as { id: number; threads_media_id: string; url: string }[]
+  if (!due.length) return 0
+  const { requestPublish } = await import('@/lib/services/background-work')
+  let made = 0
+  for (const row of due) {
+    const child = db.transaction(() => {
+      const still = db.prepare('SELECT link_post_id FROM coupang_posts WHERE post_id=?').get(row.id) as { link_post_id: number | null } | undefined
+      if (!still || still.link_post_id !== null) return null
+      const draft = createDraft({
+        type: 'self_thread', text: linkPostText(row.url), media_type: 'TEXT', link_attachment: row.url,
+        reply_to_threads_id: row.threads_media_id, parent_post_id: row.id, generated_by: null,
+      }, { forceStatus: 'approved', immediate: true })
+      if (!draft.ok) throw new Error(draft.error)
+      db.prepare('UPDATE coupang_posts SET link_post_id=? WHERE post_id=?').run(draft.id, row.id)
+      return getPost(draft.id)
+    }).immediate()
+    if (!child) continue
+    requestPublish(child.id, child.content_revision)
+    made++
+    logInfo('coupang', `쿠팡글 #${row.id} 에 링크 이어쓰기 #${child.id} 를 올립니다`)
+  }
+  return made
+}
+
+/* ── 쿠팡 메뉴 화면 ──────────────────────────────────────── */
+
+export type CoupangListItem = {
+  id: number
+  status: PostRow['status']
+  text: string
+  scheduledAt: string | null
+  publishedAt: string | null
+  permalink: string | null
+  createdAt: string
+  revision: number
+  generating: boolean
+  publishQueued: boolean
+  error: string | null
+  publishError: string | null
+  keyword: string | null
+  angle: CoupangAngle | null
+  title: string | null
+  image: string | null
+  price: number | null
+  rating: number | null
+  reviews: number | null
+  url: string | null
+  reason: string | null
+  link: { id: number; status: PostRow['status']; permalink: string | null; error: string | null } | null
+}
+
+export function listCoupangPosts(limit = 100): CoupangListItem[] {
+  const rows = getDb().prepare(`SELECT p.id, p.status, p.text, p.scheduled_at, p.published_at, p.permalink, p.created_at,
+      p.content_revision, p.generation_token, p.publish_requested_at, p.error, p.publish_error,
+      c.keyword, c.angle, c.title, c.image, c.sales_price, c.rating_average, c.rating_count, c.url, c.reason,
+      l.id AS link_id, l.status AS link_status, l.permalink AS link_permalink, COALESCE(l.publish_error, l.error) AS link_error
+    FROM posts p LEFT JOIN coupang_posts c ON c.post_id=p.id LEFT JOIN posts l ON l.id=c.link_post_id
+    WHERE p.kind='coupang' AND p.type='post' AND p.status<>'rejected'
+    ORDER BY COALESCE(p.published_at, p.scheduled_at, p.created_at) DESC, p.id DESC LIMIT ?`).all(limit) as Record<string, unknown>[]
+  return rows.map((r) => ({
+    id: r.id as number,
+    status: r.status as PostRow['status'],
+    text: r.text as string,
+    scheduledAt: r.scheduled_at as string | null,
+    publishedAt: r.published_at as string | null,
+    permalink: r.permalink as string | null,
+    createdAt: r.created_at as string,
+    revision: r.content_revision as number,
+    generating: r.generation_token !== null,
+    publishQueued: r.publish_requested_at !== null,
+    error: r.error as string | null,
+    publishError: r.publish_error as string | null,
+    keyword: r.keyword as string | null,
+    angle: r.angle as CoupangAngle | null,
+    title: r.title as string | null,
+    image: r.image as string | null,
+    price: r.sales_price as number | null,
+    rating: r.rating_average as number | null,
+    reviews: r.rating_count as number | null,
+    url: r.url as string | null,
+    reason: r.reason as string | null,
+    link: r.link_id ? { id: r.link_id as number, status: r.link_status as PostRow['status'], permalink: r.link_permalink as string | null, error: r.link_error as string | null } : null,
+  }))
+}
+
+/** 승인 큐 카드가 함께 보여 줄 상품 정보 */
+export type CoupangCardInfo = { title: string | null; url: string | null; reason: string | null; price: number | null; reviews: number | null; rating: number | null }
+
+export function coupangInfoFor(postIds: number[]): Map<number, CoupangCardInfo> {
+  if (!postIds.length) return new Map()
+  const rows = getDb().prepare(`SELECT post_id, title, url, reason, sales_price, rating_count, rating_average FROM coupang_posts
+    WHERE post_id IN (${postIds.map(() => '?').join(',')})`).all(...postIds) as
+    { post_id: number; title: string | null; url: string | null; reason: string | null; sales_price: number | null; rating_count: number | null; rating_average: number | null }[]
+  return new Map(rows.map((r) => [r.post_id, { title: r.title, url: r.url, reason: r.reason, price: r.sales_price, reviews: r.rating_count, rating: r.rating_average }]))
+}
+
+/* ── 뒤에서 도는 수동 작업 (쿠팡 창을 열고 1~3분 걸린다) ──────── */
+
+type Work = { running: string | null; startedAt: string | null; lastError: string | null; lastMessage: string | null; lastDoneAt: string | null }
+const WORK_KEY = '__threadsCoupangWork__'
+function work(): Work {
+  const g = globalThis as unknown as Record<string, Work | undefined>
+  return (g[WORK_KEY] ??= { running: null, startedAt: null, lastError: null, lastMessage: null, lastDoneAt: null })
+}
+
+function setLastError(error: string | null): void {
+  work().lastError = error
+}
+
+export function coupangWork(): Readonly<Work> {
+  return { ...work() }
+}
+
+/** 하나씩만 돈다. 이미 돌고 있으면 false. */
+export function runCoupangWork(label: string, job: () => Promise<{ ok: boolean; error?: string; message?: string }>): boolean {
+  const w = work()
+  if (w.running) return false
+  w.running = label
+  w.startedAt = nowIso()
+  w.lastMessage = null
+  void job()
+    .then((r) => { w.lastError = r.ok ? null : (r.error ?? '실패했습니다.'); w.lastMessage = r.ok ? (r.message ?? `${label} 완료`) : null })
+    .catch((e) => { w.lastError = e instanceof Error ? e.message : String(e) })
+    .finally(() => { w.running = null; w.startedAt = null; w.lastDoneAt = nowIso() })
+  return true
+}

@@ -20,6 +20,7 @@ import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { isMockMode } from '@/lib/env'
 import { generateNewPost } from '@/lib/services/content-generator'
+import { ensureCoupangLinks, fillCoupangSlot } from '@/lib/coupang/posts'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
 import { GENERATION_WINDOW, generationSlotTiming } from '@/lib/scheduler/generation-window'
@@ -167,8 +168,17 @@ export async function generateDueSlots(): Promise<void> {
       if (timing !== 'future') dropSlot(current, timing === 'invalid' ? '예약 시각이 올바르지 않아 생성하지 않습니다.' : `예정 시각이 ${SLOT_STALE_MINUTES}분 넘게 지나 건너뜁니다.`)
       continue
     }
-    const result = await generateNewPost({ media: 'auto', slotPostId: slot.id,
-      schedulerSlot: { revision: slot.content_revision, scheduledAt: slot.scheduled_at } })
+    // 쿠팡글 자리면 상품을 골라 쓴다. 쿠팡에 들어가지 못하면 그 자리는 일반글로 돌아와 아래에서 채운다.
+    let target = current
+    if (current.kind === 'coupang') {
+      const coupang = await fillCoupangSlot(current)
+      if (coupang.ok) continue
+      const again = getPost(slot.id)
+      if (!again || again.kind || again.text || again.status !== 'draft' || again.generation_token) continue
+      target = again
+    }
+    const result = await generateNewPost({ media: 'auto', slotPostId: target.id,
+      schedulerSlot: { revision: target.content_revision, scheduledAt: target.scheduled_at } })
 
     if (result.ok || result.skipped) continue
     // The generator persisted a pending inspection row before releasing its lease.
@@ -177,7 +187,7 @@ export async function generateDueSlots(): Promise<void> {
       continue
     }
 
-    const attempts = slot.attempt_count + 1
+    const attempts = target.attempt_count + 1
     const giveUp = attempts >= MAX_GEN_ATTEMPTS
     getDb()
       .prepare(
@@ -185,7 +195,7 @@ export async function generateDueSlots(): Promise<void> {
           WHERE id=? AND status='draft' AND generation_token IS NULL AND publication_uncertain=0
             AND content_revision=?`,
       )
-      .run(attempts, result.error, giveUp ? 'rejected' : 'draft', slot.id, slot.content_revision + 1)
+      .run(attempts, result.error, giveUp ? 'rejected' : 'draft', slot.id, target.content_revision + 1)
 
     if (giveUp) {
       logError(
@@ -272,6 +282,8 @@ export async function publishDue(): Promise<void> {
   // 이 잡의 게시가 끝난 뒤에 넣는다 — 겹치면 대기열이 '다른 게시 진행 중' 으로 답글을 빼 버린다.
   // 그래도 빠진 답글은 승인 상태라 다음 주기에 다시 들어간다.
   for (const reply of toQueue) requestPublish(reply.id, reply.content_revision)
+  // 올라간 쿠팡글에 링크 이어쓰기가 빠졌으면 (게시 직후 처리가 끊긴 경우) 여기서 챙긴다
+  await ensureCoupangLinks().catch((error) => logError('coupang', '링크 이어쓰기를 만들지 못했습니다', { error }))
 }
 
 /* ── 4. media-scanner ─────────────────────────────────────── */

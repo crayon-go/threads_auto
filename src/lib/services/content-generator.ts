@@ -1097,7 +1097,7 @@ async function generateNewPostImpl(
       if (opts.candidateBatchId !== undefined) getDb().prepare('UPDATE posts SET candidate_batch=?,candidate_ready=0 WHERE id=?').run(opts.candidateBatchId, postId)
     } else {
       const slot = getPost(slotId)
-      if (!slot || slot.status !== 'draft' || slot.type !== 'post' || slot.text) {
+      if (!slot || slot.status !== 'draft' || slot.type !== 'post' || slot.text || slot.kind === 'coupang') {
         return { ok: false as const, error: '비어 있는 일반 글 초안 슬롯만 채울 수 있습니다.' }
       }
       const selected = opts.schedulerSlot
@@ -1313,6 +1313,9 @@ function beginMediaGeneration(postId: number, expectedRevision?: number) {
       if (!post) return { ok: false as const, error: '게시물을 찾을 수 없습니다.' }
       if (post.type !== 'post') {
         return { ok: false as const, error: '답글과 이어쓰기는 아직 다시 생성을 지원하지 않습니다. 직접 수정해 주세요.' }
+      }
+      if (post.kind === 'coupang') {
+        return { ok: false as const, error: "쿠팡글은 쿠팡 메뉴의 '다른 상품으로' 로 다시 고릅니다." }
       }
       const media = getPostMedia(postId)
       if (post.media_type !== 'TEXT' && !media.length) {

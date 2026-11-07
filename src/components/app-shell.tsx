@@ -15,6 +15,7 @@ import {
   MessageSquareText,
   ScrollText,
   Settings,
+  ShoppingBag,
   UserRound,
   Wand2,
   X,
@@ -51,6 +52,8 @@ const NAV: NavItem[] = [
   { href: '/queue', label: '메시지 승인 큐', icon: Inbox, badge: 'posts', children: [
     { href: '/queue/history', label: '생성 이력' }, { href: '/queue/feedback', label: '피드백 관리' },
   ] },
+  // 쿠팡파트너스 상품글 — 일반글 사이에 올라가는 글을 따로 모아 본다 (승인은 메시지 승인 큐에서도 된다)
+  { href: '/coupang', label: '쿠팡글', icon: ShoppingBag },
   // 내가 단 답글의 게시 현황. '메시지' 는 내가 올리는 글만 본다
   { href: '/my-replies', label: '내 답글', icon: MessageSquareText },
   { href: '/replies', label: '댓글 관리', icon: MessageCircle },
