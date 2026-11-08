@@ -102,12 +102,12 @@ export default function CoupangPage() {
   const settings = getSettings()
   const today = seoulDateKey()
   const todays = items.filter((i) => seoulDateKey(new Date(i.publishedAt ?? i.scheduledAt ?? i.createdAt)) === today)
-  const perDay = Math.min(settings.coupang_posts_per_day, Math.floor(settings.posts_per_day_max / 2))
+  const perDay = Math.min(settings.coupang_posts_per_day, settings.posts_per_day_max)
   const canPublish = hasToken() || isMockMode()
 
   return (
     <>
-      <PageHeader title="쿠팡글" />
+      <PageHeader title="쿠팡 파트너스" />
       <RefreshWhileRunning running={running} />
       <div className="flex flex-col gap-3">
         {running ? (

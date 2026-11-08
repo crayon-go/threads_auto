@@ -128,7 +128,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PageHeader
-        title="댓글 관리"
+        title="받은 댓글"
         action={
           <div className="flex flex-wrap items-start justify-end gap-2">
             <BulkDraftButton scope="all" ids={draftTargets} claudeReady={claudeReady} label="AI 답글 초안 모두 만들기" queued={queuedDrafts} batch={work.batch} />

@@ -15,17 +15,21 @@ vi.mock('@/lib/services/background-work', async (importOriginal) => ({
   requestPublish: mocks.requestPublish,
 }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
+vi.mock('@/lib/coupang/weather', () => ({ seoulWeather: async () => '서울 · 오늘 비, 3~9도, 비 올 확률 80%' }))
 
-const { assignCoupangSlots } = await import('@/lib/scheduler/planner')
+const { planToday } = await import('@/lib/scheduler/planner')
+const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
+const { seasonalNotes } = await import('@/lib/coupang/season')
+const { setSettings } = await import('@/lib/settings')
 const { eligible, pickCoupangProduct, popularity } = await import('@/lib/coupang/picker')
 const posts = await import('@/lib/coupang/posts')
 const { setCoupangCredentials, getCoupangCredentials, getCoupangCredentialStatus } = await import('@/lib/coupang/credentials')
 const { createDraft } = await import('@/lib/services/composer')
 const { getPost } = await import('@/lib/services/queue')
-const { seoulToUtc, toIso } = await import('@/lib/time')
 import type { CoupangClient, CoupangProduct } from '@/lib/coupang/partners'
 
 let stateDir: string
+const sharedStateDir = process.env.COUPANG_STATE_DIR
 beforeEach(() => {
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coupang-test-'))
   process.env.COUPANG_STATE_DIR = stateDir
@@ -34,7 +38,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   posts.setCoupangClientFactory(null)
-  delete process.env.COUPANG_STATE_DIR
+  process.env.COUPANG_STATE_DIR = sharedStateDir
   fs.rmSync(stateDir, { recursive: true, force: true })
 })
 
@@ -63,39 +67,46 @@ function aiAnswers(pick = 0) {
 }
 
 describe('daily plan', () => {
-  const day = '2026-01-15'
-  const at = (h: number) => toIso(seoulToUtc(day, h, 0))
-  const slot = (h: number) => {
-    const r = createDraft({ type: 'post', text: '', media_type: 'TEXT', scheduled_at: at(h) }, { forceStatus: 'draft', allowEmpty: true })
-    if (!r.ok) throw new Error(r.error)
-    return r.id
+  const minuteOf = (iso: string) => {
+    const d = new Date(new Date(iso).getTime() + 9 * 3_600_000)
+    return d.getUTCHours() * 60 + d.getUTCMinutes()
   }
-  const kinds = () => (db.prepare("SELECT kind FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { kind: string | null }[]).map((r) => r.kind)
-  const bounds = [seoulToUtc(day, 0, 0).getTime(), seoulToUtc(day, 24, 0).getTime()] as const
+  const plan = () => (db.prepare("SELECT kind, scheduled_at FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { kind: string | null; scheduled_at: string }[])
+    .map((r) => ({ kind: r.kind, minute: minuteOf(r.scheduled_at) }))
 
-  it('alternates normal and coupang posts, starting and ending with a normal one', () => {
-    const ids = [9, 11, 13, 15, 17].map(slot)
-    expect(assignCoupangSlots(...bounds, ids, 2)).toBe(2)
-    expect(kinds()).toEqual([null, 'coupang', null, 'coupang', null])
+  it('puts coupang posts in the hours people shop most and fills the rest with normal posts', async () => {
+    // 2026-01-15 목요일 00:05 KST
+    vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
+    setSettings({ posts_per_day_min: 5, posts_per_day_max: 5, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_posts_per_day: 2, last_planned_date: '' })
+    await planToday()
+    const rows = plan()
+    expect(rows).toHaveLength(5)
+    const coupang = rows.filter((r) => r.kind === 'coupang')
+    expect(coupang).toHaveLength(2)
+    // 가장 큰 두 창: 밤 9~11시, 퇴근 뒤 저녁
+    expect(coupang.every((r) => peakLabel(r.minute, false) !== null)).toBe(true)
+    expect(coupang.some((r) => r.minute >= 21 * 60)).toBe(true)
   })
 
-  it('never puts two coupang posts next to each other, even when asked for more', () => {
-    const ids = [9, 11, 13, 15].map(slot)
-    expect(assignCoupangSlots(...bounds, ids, 5)).toBe(2)
-    expect(kinds()).toEqual([null, 'coupang', null, 'coupang'])
+  it('can place two coupang posts back to back when the big windows are all that is left', () => {
+    const minutes = pickCoupangMinutes({
+      count: 3, weekend: false, earliest: 19 * 60, latest: 23 * 60 - 1, random: () => 0,
+      fits: (m, chosen) => chosen.every((c) => Math.abs(c - m) >= 30),
+    })
+    expect(minutes).toEqual([19 * 60 + 30, 21 * 60, 21 * 60 + 30])
   })
 
-  it('counts posts already placed today and leaves them alone', () => {
-    const done = createDraft({ type: 'post', text: '직접 올린 글', scheduled_at: at(8) }, { forceStatus: 'approved' })
-    if (!done.ok) throw new Error(done.error)
-    const ids = [10, 12].map(slot)
-    expect(assignCoupangSlots(...bounds, ids, 1)).toBe(1)
-    expect(kinds()).toEqual([null, 'coupang', null])
+  it('does nothing for coupang when switched off', async () => {
+    vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_posts_per_day: 0, last_planned_date: '' })
+    await planToday()
+    expect(plan().map((r) => r.kind)).toEqual([null, null, null])
   })
 
-  it('does nothing when switched off', () => {
-    expect(assignCoupangSlots(...bounds, [9, 11, 13].map(slot), 0)).toBe(0)
-    expect(kinds()).toEqual([null, null, null])
+  it('knows the season people are shopping for', () => {
+    expect(seasonalNotes('2026-11-20').join(' ')).toContain('김장철')
+    expect(seasonalNotes('2026-07-01').join(' ')).toContain('장마')
+    expect(seasonalNotes('2027-01-20').join(' ')).toContain('설 연휴')
   })
 })
 
@@ -126,6 +137,7 @@ describe('picking a product', () => {
     const writePrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
     expect(writePrompt).not.toContain('상품 3')
     expect(writePrompt).toContain('써봤는데')
+    expect(writePrompt).toContain('## 지금 상황')
     // 인물의 '제품명 먼저 언급 금지' 는 이 글에만 풀어 준다
     expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![3].system).toContain('적용하지 않는다')
   })
@@ -165,6 +177,7 @@ describe('coupang posts', () => {
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
     const slot = slotAt(20)
     expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
+    expect(mocks.structured.mock.calls[0][0]).toContain('오늘 비, 3~9도')
     expect(getPost(slot.id)).toMatchObject({ status: 'pending', kind: 'coupang', generation_token: null, scheduled_at: slot.scheduled_at })
     expect(getPost(slot.id)!.text).toContain('자동 장우산')
     expect(db.prepare('SELECT product_id, url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ product_id: 1, url: 'https://link.coupang.com/a/x1' })

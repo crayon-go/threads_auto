@@ -56,7 +56,7 @@ it('updates menu work badges through one status poll while retaining counts', as
   const nav = within(screen.getByRole('navigation', { name: '주요 메뉴' }))
   expect(nav.getByRole('link', { name: /답글 승인 큐.*작업 중.*3/ }).textContent).toContain('작업 중')
   expect(nav.getByRole('link', { name: /이미지 생성.*작업 중/ })).toBeDefined()
-  expect(nav.getByRole('link', { name: '메시지 승인 큐2' })).toBeDefined()
+  expect(nav.getByRole('link', { name: '승인 큐2' })).toBeDefined()
   await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
   expect(read).toHaveBeenCalledExactlyOnceWith('menu')
   expect(nav.queryByText('작업 중')).toBeNull()

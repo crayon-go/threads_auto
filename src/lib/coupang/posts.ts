@@ -2,10 +2,11 @@
  * 쿠팡글 — 상품 이야기 본글 + 대가성 문구와 쿠팡 링크를 단 이어쓰기 (2026-11-07 사용자 결정).
  *
  * 흐름
- * 1. 하루 계획(planner)이 일반글 사이 자리를 쿠팡글 슬롯(posts.kind='coupang')으로 정한다.
- * 2. 예정 시각이 다가오면 fillCoupangSlot 이 상품을 고르고 본문을 쓴다 → 승인 큐 (사용자 결정: 승인을 거친다).
+ * 1. 하루 계획(planner)이 사람들이 많이 보는 시간대(timing.ts)에 쿠팡글 슬롯(posts.kind='coupang')을 먼저 놓는다.
+ * 2. 상품은 날씨·시기·올라갈 시간대를 보고 고른다 (picker.ts, season.ts, weather.ts).
+ * 3. 예정 시각이 다가오면 fillCoupangSlot 이 상품을 고르고 본문을 쓴다 → 승인 큐 (사용자 결정: 승인을 거친다).
  *    쿠팡에 들어가지 못하면 그 슬롯은 일반글로 채운다 — 하루 글 수를 잃지 않는다.
- * 3. 본글이 올라가면 ensureCoupangLinks 가 이어쓰기(대가성 문구 + 링크)를 만들어 곧바로 올린다.
+ * 4. 본글이 올라가면 ensureCoupangLinks 가 이어쓰기(대가성 문구 + 링크)를 만들어 곧바로 올린다.
  *    본글을 승인할 때 같이 본 문구라 따로 승인받지 않는다.
  */
 import { logInfo, logWarn } from '@/lib/activity-log'
@@ -18,6 +19,7 @@ import { nowIso, SQL_NOW } from '@/lib/time'
 import { getCoupangCredentialStatus } from './credentials'
 import { openCoupangClient, type CoupangClient } from './partners'
 import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
+import { seoulWeather } from './weather'
 
 /** 쿠팡파트너스 링크 생성 화면 '활동 시 주의 사항' 의 필수 문구 그대로 (사용자 선택: 공식 문구) */
 export const COUPANG_DISCLOSURE = '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.'
@@ -37,10 +39,12 @@ export function coupangReady(): boolean {
   return getCoupangCredentialStatus().saved
 }
 
-async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle }): Promise<CoupangPick> {
+async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date }): Promise<CoupangPick> {
+  // 날씨는 쿠팡 창을 열기 전에 받는다 — 못 받으면 날씨 없이 고른다
+  const weather = await seoulWeather()
   const client = await openClient()
   try {
-    return await pickCoupangProduct(client, { ...opts, crewRatio: CREW_RATIO })
+    return await pickCoupangProduct(client, { ...opts, weather, crewRatio: CREW_RATIO })
   } finally {
     await client.close().catch(() => {})
   }
@@ -94,14 +98,15 @@ function demoteSlot(postId: number, reason: string): void {
  */
 export async function fillCoupangSlot(slot: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!coupangReady()) {
-    const error = '쿠팡 로그인 정보가 없습니다. 쿠팡 메뉴에서 아이디와 비밀번호를 저장하세요.'
+    const error = '쿠팡 로그인 정보가 없습니다. 쿠팡 파트너스 메뉴에서 아이디와 비밀번호를 저장하세요.'
     demoteSlot(slot.id, error)
     return { ok: false, error }
   }
   const claim = beginGeneration(slot.id, slot.content_revision)
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
-    const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({}))
+    const postAt = slot.scheduled_at ? new Date(slot.scheduled_at) : undefined
+    const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({ postAt }))
     if (!commit(slot.id, claim.token, claim.revision, pick)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
     logInfo('coupang', `쿠팡글 #${slot.id}: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
     setLastError(null)

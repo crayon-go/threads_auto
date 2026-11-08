@@ -65,7 +65,7 @@ export async function feedbackAction(postId: number, revision: number, kind: Fee
 export async function rewriteExpressionAction(postId: number, revision: number, kind: FeedbackKind, note = ''): Promise<ActionResult> {
   if (kind === 'topic_like') return { ok: false, message: '고칠 표현을 선택하세요.' }
   const { getPost } = await import('@/lib/services/queue')
-  if (getPost(postId)?.kind === 'coupang') return { ok: false, message: "쿠팡글은 '수정' 으로 고치거나 쿠팡 메뉴의 '다른 상품으로' 로 다시 고릅니다." }
+  if (getPost(postId)?.kind === 'coupang') return { ok: false, message: "쿠팡글은 '수정' 으로 고치거나 쿠팡 파트너스의 '다른 상품으로' 로 다시 고릅니다." }
   const saved = await feedbackAction(postId, revision, kind, note)
   if (!saved.ok) return saved
   const { prepareTopicRewrite } = await import('@/lib/services/post-candidates')

@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from 'next/navigation'
 import { Suspense, useEffect, useState, type ReactNode } from 'react'
 import {
   BarChart3,
+  CalendarClock,
   FileText,
   Images,
   Inbox,
@@ -46,38 +47,67 @@ type NavItem = {
 
 export type PendingCounts = { posts: number; replies: number }
 
-const NAV: NavItem[] = [
-  { href: '/', label: '홈', icon: LayoutDashboard },
-  { href: '/posts', label: '메시지', icon: FileText, children: [{ view: 'images', label: '사용한 이미지' }] },
-  { href: '/queue', label: '메시지 승인 큐', icon: Inbox, badge: 'posts', children: [
-    { href: '/queue/history', label: '생성 이력' }, { href: '/queue/feedback', label: '피드백 관리' },
-  ] },
-  // 쿠팡파트너스 상품글 — 일반글 사이에 올라가는 글을 따로 모아 본다 (승인은 메시지 승인 큐에서도 된다)
-  { href: '/coupang', label: '쿠팡글', icon: ShoppingBag },
-  // 내가 단 답글의 게시 현황. '메시지' 는 내가 올리는 글만 본다
-  { href: '/my-replies', label: '내 답글', icon: MessageSquareText },
-  { href: '/replies', label: '댓글 관리', icon: MessageCircle },
-  { href: '/reply-queue', label: '답글 승인 큐', icon: MessageSquareReply, badge: 'replies' },
+/**
+ * 메뉴는 하는 일별로 묶는다 (2026-11-08 사용자: "메시지관리, 댓글관리 등 크게 섹션을 구분").
+ * 글을 만들고 올리는 곳 → 댓글에 답하는 곳 → 사진 → 자동화 규칙 → 운영 순서다.
+ */
+const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
+  { items: [{ href: '/', label: '홈', icon: LayoutDashboard }] },
   {
-    href: '/media',
-    label: '미디어',
-    icon: Images,
-    count: 'total',
-    // 인물 유무는 게시할 때 갈라 쓰는 기준이라 카테고리보다 한 단계 위에 둔다
-    children: [
-      { view: 'scene', label: '인물 없음', count: 'scene' },
-      { view: 'person', label: '인물', count: 'person' },
-      { view: 'blocked', label: '격리', count: 'blocked' },
-      { view: 'aside', label: '보관한 사진', count: 'aside' },
-      { view: 'archived', label: '삭제함', count: 'archived' },
+    title: '메시지 관리',
+    items: [
+      { href: '/queue', label: '승인 큐', icon: Inbox, badge: 'posts', children: [
+        { href: '/queue/history', label: '생성 이력' }, { href: '/queue/feedback', label: '피드백 관리' },
+      ] },
+      { href: '/posts', label: '게시 기록', icon: FileText, children: [{ view: 'images', label: '사용한 이미지' }] },
+      { href: '/coupang', label: '쿠팡 파트너스', icon: ShoppingBag },
     ],
   },
-  { href: '/studio', label: '이미지 생성', icon: Wand2 },
-  { href: '/analytics', label: '분석', icon: BarChart3 },
-  { href: '/logs', label: '활동 로그', icon: ScrollText },
-  // 페르소나·설정은 둘 다 "한 번 정해 두는 값" 이라 붙여 둔다
-  { href: '/persona', label: '페르소나', icon: UserRound },
-  { href: '/settings', label: '설정', icon: Settings },
+  {
+    title: '댓글 관리',
+    items: [
+      { href: '/replies', label: '받은 댓글', icon: MessageCircle },
+      { href: '/reply-queue', label: '답글 승인 큐', icon: MessageSquareReply, badge: 'replies' },
+      // 내가 단 답글의 게시 현황. '게시 기록' 은 내가 올리는 글만 본다
+      { href: '/my-replies', label: '내 답글', icon: MessageSquareText },
+    ],
+  },
+  {
+    title: '미디어',
+    items: [
+      {
+        href: '/media',
+        label: '사진·영상',
+        icon: Images,
+        count: 'total',
+        // 인물 유무는 게시할 때 갈라 쓰는 기준이라 카테고리보다 한 단계 위에 둔다
+        children: [
+          { view: 'scene', label: '인물 없음', count: 'scene' },
+          { view: 'person', label: '인물', count: 'person' },
+          { view: 'blocked', label: '격리', count: 'blocked' },
+          { view: 'aside', label: '보관한 사진', count: 'aside' },
+          { view: 'archived', label: '삭제함', count: 'archived' },
+        ],
+      },
+      { href: '/studio', label: '이미지 생성', icon: Wand2 },
+    ],
+  },
+  {
+    title: '자동화',
+    items: [
+      // 글·쿠팡·댓글·사진 자동화 규칙과 오늘 계획을 한곳에서 본다
+      { href: '/schedule', label: '스케줄링 관리', icon: CalendarClock },
+      { href: '/persona', label: '페르소나', icon: UserRound },
+    ],
+  },
+  {
+    title: '운영',
+    items: [
+      { href: '/analytics', label: '분석', icon: BarChart3 },
+      { href: '/logs', label: '활동 로그', icon: ScrollText },
+      { href: '/settings', label: '설정', icon: Settings },
+    ],
+  },
 ]
 
 function isActive(pathname: string, href: string) {
@@ -203,7 +233,12 @@ function NavList({
   const work = useMenuWork()
   return (
     <nav aria-label="주요 메뉴" className="flex flex-col gap-0.5 p-2">
-      {NAV.map(({ href, label, icon: Icon, children, badge, count: countKey }) => {
+      {NAV_SECTIONS.map((section, si) => (
+        <div key={section.title ?? si} className={`flex flex-col gap-0.5 ${si > 0 ? 'mt-2.5' : ''}`}>
+          {section.title ? (
+            <p className="px-2.5 pb-0.5 text-xs font-semibold text-muted-foreground/80">{section.title}</p>
+          ) : null}
+      {section.items.map(({ href, label, icon: Icon, children, badge, count: countKey }) => {
         const active = isActive(pathname, href)
         const count = badge ? pendingCount[badge] : 0
         return (
@@ -264,6 +299,8 @@ function NavList({
           </div>
         )
       })}
+        </div>
+      ))}
     </nav>
   )
 }

@@ -9,7 +9,7 @@ export function CoupangContext({ info, empty }: { info: CoupangCardInfo | undefi
       <p className="mb-1 flex items-center gap-1.5 font-semibold text-foreground">
         <ShoppingBag size={14} aria-hidden />
         쿠팡글
-        <Link href="/coupang" className="ml-auto font-normal text-primary underline">쿠팡 메뉴</Link>
+        <Link href="/coupang" className="ml-auto font-normal text-primary underline">쿠팡 파트너스</Link>
       </p>
       {empty || !info ? (
         <p className="text-muted-foreground">예정 시각 30분 전에 상품을 고르고 글을 씁니다.</p>

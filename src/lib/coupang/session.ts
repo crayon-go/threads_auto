@@ -116,7 +116,7 @@ const captchaVisible = (page: Page) => page.locator('#login-captcha-input').firs
 /** 저장된 정보로 로그인한다. manualWaitMs 가 있으면 (직접 로그인 창) 사람이 캡차·추가 인증을 마칠 때까지 기다린다. */
 async function loginOnPage(page: Page, manualWaitMs = 0): Promise<void> {
   const creds = getCoupangCredentials()
-  if (!creds && !manualWaitMs) throw new CoupangLoginError('no-credentials', '쿠팡 로그인 정보가 없습니다. 쿠팡 메뉴에서 아이디·비밀번호를 저장하세요.')
+  if (!creds && !manualWaitMs) throw new CoupangLoginError('no-credentials', '쿠팡 로그인 정보가 없습니다. 쿠팡 파트너스 메뉴에서 아이디·비밀번호를 저장하세요.')
   await page.waitForSelector('#login-email-input', { timeout: 20_000 })
   if (creds) {
     await typeSlowly(page, '#login-email-input', creds.id)
@@ -138,7 +138,7 @@ async function loginOnPage(page: Page, manualWaitMs = 0): Promise<void> {
     // 아래에서 원인을 가린다
   }
   if (await captchaVisible(page)) {
-    throw new CoupangLoginError('captcha', "쿠팡 로그인에 자동입력 방지문자(캡차)가 떴습니다. 쿠팡 메뉴의 '직접 로그인'으로 한 번 로그인해 주세요.")
+    throw new CoupangLoginError('captcha', "쿠팡 로그인에 자동입력 방지문자(캡차)가 떴습니다. 쿠팡 파트너스 메뉴의 '직접 로그인'으로 한 번 로그인해 주세요.")
   }
   const messages = await page.locator(".member__message-area--error, .login__error, [class*='error']").allInnerTexts().catch(() => [] as string[])
   const text = messages.map((t) => t.trim()).filter(Boolean).join(' ').slice(0, 120)

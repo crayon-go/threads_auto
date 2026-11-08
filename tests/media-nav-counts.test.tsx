@@ -28,11 +28,11 @@ it('counts photos the way the media tabs do', () => {
 it('shows the counts next to 미디어 and each media tab in the sidebar', () => {
   render(<AppShell pendingCount={{ posts: 3, replies: 0 }} mediaCounts={{ total: 167, scene: 146, person: 21, blocked: 0, aside: 1, archived: 118 }} headerStatus={null}>x</AppShell>)
   const menu = within(screen.getAllByRole('navigation', { name: '주요 메뉴' })[0])
-  expect(menu.getByRole('link', { name: '미디어167' })).toBeDefined()
+  expect(menu.getByRole('link', { name: '사진·영상167' })).toBeDefined()
   expect(menu.getByRole('link', { name: '인물 없음146' }).getAttribute('aria-current')).toBe('page')
   expect(menu.getByRole('link', { name: '인물21' })).toBeDefined()
   expect(menu.getByRole('link', { name: '격리0' })).toBeDefined()
   expect(menu.getByRole('link', { name: '삭제함118' })).toBeDefined()
   // 승인 대기 배지는 그대로다
-  expect(menu.getByRole('link', { name: '메시지 승인 큐3' })).toBeDefined()
+  expect(menu.getByRole('link', { name: '승인 큐3' })).toBeDefined()
 })

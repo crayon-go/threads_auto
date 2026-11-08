@@ -259,7 +259,7 @@ export default function HomePage() {
           <NavCard
             href="/replies"
             icon={MessageCircle}
-            title="댓글 관리"
+            title="받은 댓글"
             description="내 글에 달린 댓글을 글별로 보고 답글을 챙깁니다"
           />
           <NavCard

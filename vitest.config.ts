@@ -39,6 +39,8 @@ export default defineConfig({
       { find: /^@\/lib\/services\/(media-manager|media-screener|variation-queue|content-generator|metrics-collector|reply-monitor|token-manager)$/, replacement: `${blocked}?services/$1` },
       { find: /^@\/lib\/scheduler(?:\/index)?$/, replacement: `${blocked}?scheduler` },
       { find: /^(node-cron|next\/cache)$/, replacement: `${blocked}?$1` },
+      // 쿠팡 브라우저 — 테스트가 실제 크롬을 띄우거나 쿠팡에 접속하지 못하게 막는다
+      { find: /^(playwright|playwright-core)$/, replacement: `${blocked}?$1` },
       { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
     ],
   },

@@ -108,6 +108,7 @@ export async function saveSchedule(
     gap: data.min_gap_minutes,
   })
   revalidatePath('/settings')
+  revalidatePath('/schedule')
   revalidatePath('/')
   return { ok: true, version, message: '저장했습니다. 게시 제한은 즉시 적용하고, 오늘의 기존 예약은 유지합니다. 새 하루 계획은 다음 날부터 적용합니다.' }
 }

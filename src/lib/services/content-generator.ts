@@ -1315,7 +1315,7 @@ function beginMediaGeneration(postId: number, expectedRevision?: number) {
         return { ok: false as const, error: '답글과 이어쓰기는 아직 다시 생성을 지원하지 않습니다. 직접 수정해 주세요.' }
       }
       if (post.kind === 'coupang') {
-        return { ok: false as const, error: "쿠팡글은 쿠팡 메뉴의 '다른 상품으로' 로 다시 고릅니다." }
+        return { ok: false as const, error: "쿠팡글은 쿠팡 파트너스 메뉴의 '다른 상품으로' 로 다시 고릅니다." }
       }
       const media = getPostMedia(postId)
       if (post.media_type !== 'TEXT' && !media.length) {

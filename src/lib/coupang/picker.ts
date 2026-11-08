@@ -16,8 +16,9 @@ import { z } from 'zod'
 import { generateStructured, withRetry } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { getPersona, personaPrompt } from '@/lib/services/persona'
-import { seoulDateKey } from '@/lib/time'
+import { seoulDateKey, seoulParts } from '@/lib/time'
 import type { CoupangClient, CoupangProduct } from './partners'
+import { seasonalNotes, timeOfDayNote } from './season'
 
 export type CoupangAngle = 'crew' | 'daily'
 
@@ -66,6 +67,23 @@ export function popularity(p: CoupangProduct): number {
 
 type Recent = { keywords: string[]; titles: string[]; ids: Set<number> }
 
+/** 상품을 고를 때 보는 지금 상황 — 날짜·시기, 날씨, 글이 올라갈 시간대 */
+export type PickContext = { postAt: Date; weather: string | null }
+
+export function situation(ctx: PickContext): string {
+  const dayKey = seoulDateKey(ctx.postAt)
+  const local = seoulParts(ctx.postAt)
+  const weekday = new Date(`${dayKey}T12:00:00+09:00`).getUTCDay()
+  const weekend = weekday === 0 || weekday === 6
+  const notes = seasonalNotes(dayKey)
+  return [
+    `## 지금 상황`,
+    `- 글이 올라가는 때: ${dayKey} (${'일월화수목금토'[weekday]}요일) ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')} — ${timeOfDayNote(local.hour * 60 + local.minute, weekend)}`,
+    ctx.weather ? `- 날씨: ${ctx.weather}` : '',
+    ...notes.map((n) => `- 시기: ${n}`),
+  ].filter(Boolean).join('\n')
+}
+
 function recentPicks(): Recent {
   const rows = getDb().prepare(`SELECT keyword, title, product_id FROM coupang_posts
     WHERE julianday(created_at) >= julianday('now', ?) ORDER BY created_at DESC`)
@@ -108,13 +126,16 @@ const ANGLE_GUIDE: Record<CoupangAngle, string> = {
     '닿으면 좋지만, 관심사 밖이라도 지금 많은 사람이 찾는 물건이면 된다.',
 }
 
-async function planKeywords(angle: CoupangAngle, recent: Recent, now: Date): Promise<string[]> {
+async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContext): Promise<string[]> {
   const prompt = [
-    `오늘은 ${seoulDateKey(now)} (한국) 이다.`,
     'Threads 에 쿠팡파트너스 상품 소개글을 올린다. 사람들이 실제로 많이 사고, 보자마자 "오 이거 필요했는데" 할 만한 상품의 쿠팡 검색어를 고른다.',
     '',
+    situation(ctx),
+    '',
     '## 고르는 기준',
-    '- 지금 시기(계절, 날씨, 명절, 시험, 쇼핑 행사, 새 학기 같은 생활 흐름)에 수요가 큰 것',
+    '- 위 상황에서 지금 당장 필요해지는 것이 1순위다. 내일 비가 오면 우산·제습, 갑자기 추워지면 방한, 김장철이면 김장 도구처럼',
+    '- 글이 올라가는 시간대에 그 사람이 하고 있을 일과 닿으면 더 좋다 (밤이면 잠자리·내일 준비, 점심이면 사무실·회사 생활)',
+    '- 지금 시기(계절, 명절, 시험, 쇼핑 행사, 새 학기 같은 생활 흐름)에 수요가 큰 것',
     '- 1~5만원대에 망설임 없이 살 수 있는 실용 생활용품. 가격 비교를 오래 하는 고가 가전·가구는 피한다',
     '- 사진만 봐도 쓰임새가 바로 이해되는 것',
     '- 건강기능식품, 의약품, 의료기기, 다이어트 보조제, 화장품 효능처럼 효과를 말해야 팔리는 상품은 고르지 않는다',
@@ -158,7 +179,7 @@ function describe(p: CoupangProduct, i: number): string {
     `평점 ${p.ratingAverage ?? '?'} · 리뷰 ${p.ratingCount?.toLocaleString('ko-KR') ?? 0}개${rocket}`
 }
 
-async function chooseAndWrite(candidates: { keyword: string; product: CoupangProduct }[], angle: CoupangAngle, now: Date) {
+async function chooseAndWrite(candidates: { keyword: string; product: CoupangProduct }[], angle: CoupangAngle, ctx: PickContext) {
   const persona = getPersona()
   const system = [
     '아래 인물로 한국어 Threads 글을 쓴다.',
@@ -172,8 +193,10 @@ async function chooseAndWrite(candidates: { keyword: string; product: CoupangPro
     '과장하지 않는 담백한 말투, 홍보 말투 금지, 의학적 효능 금지는 그대로 지킨다.',
   ].join('\n')
   const prompt = [
-    `오늘은 ${seoulDateKey(now)} (한국) 이다.`,
     '아래 쿠팡 상품 중 이 계정 팔로워가 가장 많이 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글을 쓴다.',
+    '',
+    situation(ctx),
+    '',
     '리뷰가 많을수록 많이 팔린 상품이다. 지금 시기에 맞고, 쓰임새가 한눈에 이해되고, 가격 부담이 적은 것을 우선한다.',
     '',
     '## 방향',
@@ -183,7 +206,7 @@ async function chooseAndWrite(candidates: { keyword: string; product: CoupangPro
     ...candidates.map((c, i) => describe(c.product, i)),
     '',
     '## 글 쓰는 법',
-    '- 3~6줄. 첫 줄은 상황이나 계절 이야기로 시작해 "이런 게 있으면 좋겠다" 로 자연스럽게 잇는다.',
+    '- 3~6줄. 첫 줄은 위 상황(날씨, 시기, 그 시간대에 하고 있을 일) 중 하나로 시작해 "이런 게 있으면 좋겠다" 로 자연스럽게 잇는다. 날씨는 예보에 있는 것만 말한다.',
     '- 상품의 장점 두세 가지를 짧게. 사진·상품명만 봐도 누구나 알 수 있는 장점 위주로.',
     '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "한 달째 쓰는 중" 금지). 대신 "이거 편하겠더라", "이런 게 은근 필요함", "~라서 좋아 보임" 처럼 살짝 모호하게.',
     angle === 'crew' ? '- 승무원 시절 이야기는 배경에 있는 사실(시차, 기내 건조함, 오래 서 있기, 캐리어 생활)만 쓴다. 구체적인 사건을 지어내지 않는다.' : '',
@@ -204,11 +227,11 @@ async function chooseAndWrite(candidates: { keyword: string; product: CoupangPro
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; crewRatio?: number; now?: Date } = {}): Promise<CoupangPick> {
-  const now = opts.now ?? new Date()
+export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; crewRatio?: number; postAt?: Date; weather?: string | null } = {}): Promise<CoupangPick> {
+  const ctx: PickContext = { postAt: opts.postAt ?? new Date(), weather: opts.weather ?? null }
   const angle: CoupangAngle = opts.angle ?? (Math.random() < (opts.crewRatio ?? 0.3) ? 'crew' : 'daily')
   const recent = recentPicks()
-  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, now)
+  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx)
 
   const seen = new Set<number>()
   const pool: { keyword: string; product: CoupangProduct }[] = []
@@ -226,7 +249,7 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   if (!pool.length) throw new Error(`조건에 맞는 상품을 찾지 못했습니다 (검색: ${searched.join(', ')}). 리뷰 ${PICK_RULES.minRatingCount}개 이상, 평점 ${PICK_RULES.minRating} 이상, ${PICK_RULES.minPrice.toLocaleString('ko-KR')}~${PICK_RULES.maxPrice.toLocaleString('ko-KR')}원만 고릅니다.`)
 
   const shortlist = pool.sort((a, b) => popularity(b.product) - popularity(a.product)).slice(0, PICK_RULES.shortlist)
-  const chosen = await chooseAndWrite(shortlist, angle, now)
+  const chosen = await chooseAndWrite(shortlist, angle, ctx)
   const url = await client.issue(chosen.product)
   return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, text: chosen.text }
 }

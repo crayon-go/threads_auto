@@ -60,7 +60,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
     <>
       <PageHeader
         title="답글 승인 큐"
-        action={<LinkButton href="/replies">댓글 관리</LinkButton>}
+        action={<LinkButton href="/replies">받은 댓글</LinkButton>}
       />
       <div className="flex flex-col gap-3">
         {draftsInFlight ? (
@@ -83,7 +83,7 @@ export default async function ReplyQueuePage({ searchParams }: { searchParams: P
             <EmptyState
               icon={MessageSquareReply}
               title="승인 대기 중인 답글이 없습니다"
-              description="댓글 관리에서 'AI 답글 초안 모두 만들기'나 글별·댓글별 초안 버튼을 누르면 여기에 쌓입니다."
+              description="받은 댓글에서 'AI 답글 초안 모두 만들기'나 글별·댓글별 초안 버튼을 누르면 여기에 쌓입니다."
             />
           </Card>
         ) : (

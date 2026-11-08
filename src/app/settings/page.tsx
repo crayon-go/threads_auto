@@ -1,11 +1,9 @@
-import { Ban, CheckCircle2, ChevronRight, Clock, Image as ImageIcon, KeyRound, MessageSquare, Plug, RefreshCw, Send, Timer, XCircle, type LucideIcon } from 'lucide-react'
+import Link from 'next/link'
+import { Ban, CalendarClock, ChevronRight, Clock, KeyRound, Plug, RefreshCw, XCircle } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle, PageHeader } from '@/components/ui'
-import { ScheduleForm } from './schedule-form'
-import { OperationPanel } from './operation-panel'
 import { TokenForm } from './token-form'
 import type { ActionResult } from './actions'
-import { getSettings, publicSettings } from '@/lib/settings'
-import { scheduleEditVersion } from '@/lib/services/edit-versions'
+import { getSettings } from '@/lib/settings'
 import { tokenStatus } from '@/lib/services/token-status'
 import { tokenAutoRefreshState } from '@/lib/services/token-autorefresh'
 import {
@@ -17,7 +15,6 @@ import {
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
-import type { JobGroup } from '@/lib/scheduler/jobs'
 import { apiBlockedAt, apiPause } from '@/lib/api-block'
 import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
@@ -62,7 +59,14 @@ export default async function SettingsPage({
       <PageHeader title="설정" />
 
       <div className="flex flex-col gap-3">
-        <OperationPanel schedulerOn={schedulerOn} />
+        {/* 스케줄러 스위치·게시 규칙·자동 작업은 스케줄링 관리로 옮겼다 (2026-11-08) */}
+        <Card as="section">
+          <Link href="/schedule" className="flex items-center gap-2 text-[15px] font-semibold text-primary">
+            <CalendarClock size={16} aria-hidden />
+            스케줄러 {schedulerOn ? '켜짐' : '꺼짐'} · 게시 규칙과 자동 작업은 스케줄링 관리에서
+            <ChevronRight size={16} aria-hidden className="ml-auto" />
+          </Link>
+        </Card>
 
         {/* 다 연결돼 있으면 보이지 않는다 — 빠진 것이 있을 때만 무엇을 채워야 하는지 알린다 */}
         {missing.length ? (
@@ -76,68 +80,6 @@ export default async function SettingsPage({
             </ul>
           </Alert>
         ) : null}
-
-        {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
-        <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />
-
-        <Card as="section">
-          <CardTitle
-            icon={Timer}
-            action={schedulerOn ? <Badge tone="success" icon={CheckCircle2}>실행 중</Badge> : <Badge tone="neutral" icon={XCircle}>꺼짐</Badge>}
-          >
-            자동 작업
-          </CardTitle>
-          {!schedulerOn ? (
-            <Alert tone="warn">
-              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 맨 위 스위치로 켜세요.
-            </Alert>
-          ) : null}
-          <div className="mt-3 grid gap-3 lg:grid-cols-2">
-            {JOB_GROUPS.map((group) => {
-              const items = jobs.filter((j) => j.group === group.key)
-              if (items.length === 0) return null
-              return (
-                <section
-                  key={group.key}
-                  className={`rounded-[var(--radius-md)] border border-border p-3 ${group.flow ? 'lg:col-span-2' : ''}`}
-                  style={{ borderLeft: `4px solid ${group.color}` }}
-                >
-                  <h3 className="mb-2 flex items-center gap-1.5 text-[15px] font-semibold">
-                    <group.icon size={15} aria-hidden style={{ color: group.color }} />
-                    {group.title}
-                    <span className="text-xs font-normal text-muted-foreground">{group.summary}</span>
-                  </h3>
-                  <ol className={`grid gap-2 ${group.flow ? 'md:grid-cols-3' : items.length > 1 ? 'sm:grid-cols-2' : ''}`}>
-                    {items.map((job, i) => (
-                      <li key={job.name} className="relative flex flex-col gap-1 rounded-[var(--radius-md)] bg-muted p-2.5">
-                        <span className="flex items-center gap-1.5 text-[15px] font-medium">
-                          {group.flow ? (
-                            <span className="tnum inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white" style={{ background: group.color }}>
-                              {i + 1}
-                            </span>
-                          ) : null}
-                          {job.label}
-                        </span>
-                        <span className="text-[13px] text-muted-foreground">{job.description}</span>
-                        <span className="tnum mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
-                          <span>{job.name === 'reply-monitor' ? `${settings.reply_check_interval_min}분마다` : job.every}</span>
-                          {job.nextRun ? (
-                            <Badge tone="info" icon={Clock}>다음 {formatSeoul(job.nextRun)}</Badge>
-                          ) : (
-                            <Badge tone="neutral" icon={XCircle}>정지</Badge>
-                          )}
-                        </span>
-                        {group.flow && i < items.length - 1 ? (
-                          <ChevronRight size={18} aria-hidden className="absolute top-1/2 -right-[17px] z-10 hidden -translate-y-1/2 text-muted-foreground md:block" />
-                        ) : null}
-                      </li>
-                    ))}
-                  </ol>
-                </section>
-              )
-            })}
-          </div>
-        </Card>
 
         <Card as="section">
           <CardTitle icon={KeyRound}>Threads 토큰</CardTitle>
@@ -230,14 +172,6 @@ export default async function SettingsPage({
     </>
   )
 }
-
-/** 역할별 묶음. flow 인 묶음은 번호와 화살표로 순서를 보여 준다. */
-const JOB_GROUPS: { key: JobGroup; title: string; summary: string; icon: LucideIcon; color: string; flow?: boolean }[] = [
-  { key: 'posting', title: '글 게시', summary: '계획 → 작성 → 게시', icon: Send, color: 'var(--chart-1)', flow: true },
-  { key: 'media', title: '사진 준비', summary: '등록 → 검사 → 변형', icon: ImageIcon, color: 'var(--chart-2)', flow: true },
-  { key: 'engagement', title: '댓글·성과', summary: '반응 모으기', icon: MessageSquare, color: 'var(--chart-4)' },
-  { key: 'account', title: '계정', summary: '연결 유지', icon: KeyRound, color: 'var(--chart-3)' },
-]
 
 function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (

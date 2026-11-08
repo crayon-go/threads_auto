@@ -39,6 +39,8 @@ beforeEach(() => {
     active_hours_start: 9,
     active_hours_end: 22,
     min_gap_minutes: 60,
+    // 이 파일은 일반글 배치를 본다. 쿠팡글 시간대 배치는 tests/coupang.test.ts 에서 본다
+    coupang_posts_per_day: 0,
   })
 })
 

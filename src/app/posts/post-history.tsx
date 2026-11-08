@@ -31,7 +31,7 @@ const NARROW_HIDE = 'hidden whitespace-nowrap xl:table-cell'
 const VIEWS: Record<QueueKind, { path: string; title: string; description: string; empty: string }> = {
   post: {
     path: '/posts',
-    title: '메시지',
+    title: '게시 기록',
     description: '',
     empty: '위에서 직접 작성하거나, 스케줄러가 생성한 글이 게시되면 여기에 이력이 남습니다.',
   },
@@ -39,7 +39,7 @@ const VIEWS: Record<QueueKind, { path: string; title: string; description: strin
     path: '/my-replies',
     title: '내 답글',
     description: '',
-    empty: '댓글 관리에서 답글을 승인하고 게시하면 여기에 이력이 남습니다.',
+    empty: '받은 댓글에서 답글을 승인하고 게시하면 여기에 이력이 남습니다.',
   },
 }
 
@@ -82,7 +82,7 @@ export async function PostHistory({ kind, query }: { kind: QueueKind; query: { p
           ))}
           {kind === 'post'
             ? <Link href="/queue" className="text-primary underline">메시지 승인 큐</Link>
-            : <><Link href="/reply-queue" className="text-primary underline">답글 승인 큐</Link><Link href="/replies" className="text-primary underline">댓글 관리</Link></>}
+            : <><Link href="/reply-queue" className="text-primary underline">답글 승인 큐</Link><Link href="/replies" className="text-primary underline">받은 댓글</Link></>}
         </nav>
         {query.post !== undefined ? <p className="text-xs text-muted-foreground">{postId ? `#${postId} 조회` : '올바른 ID가 아닙니다.'}</p> : null}
         {query.post === undefined && (posts.length > 0 || page > 1) ? (

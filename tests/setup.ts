@@ -1,5 +1,7 @@
 import Database from 'better-sqlite3'
-import { readFileSync } from 'node:fs'
+import fs, { readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import http from 'node:http'
 import https from 'node:https'
 import { URL as NodeURL } from 'node:url'
@@ -147,6 +149,9 @@ for (const client of [http, https]) {
 // Use Node's constructor so Vite does not rewrite this as a browser asset URL in jsdom.
 const schema = readFileSync(new NodeURL('../src/lib/db/schema.sql', import.meta.url), 'utf8')
 export let db: Database.Database
+
+// 쿠팡 로그인 상태는 실제 data/coupang 이 아니라 빈 임시 폴더에서 읽는다 — 저장된 실제 로그인 정보로 크롬을 열지 않게
+process.env.COUPANG_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'threads-test-coupang-'))
 
 beforeEach(() => {
   vi.clearAllMocks()
