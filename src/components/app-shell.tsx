@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   BarChart3,
   CalendarClock,
@@ -51,10 +51,12 @@ export type PendingCounts = { posts: number; replies: number }
  * 메뉴는 하는 일별로 묶는다 (2026-11-08 사용자: "메시지관리, 댓글관리 등 크게 섹션을 구분").
  * 글을 만들고 올리는 곳 → 댓글에 답하는 곳 → 사진 → 자동화 규칙 → 운영 순서다.
  */
-const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
+/** color: 섹션 머리·아이콘·선택 표시에 쓰는 색 (라이트·다크 둘 다 정의된 차트 색) */
+const NAV_SECTIONS: { title?: string; color?: string; items: NavItem[] }[] = [
   { items: [{ href: '/', label: '홈', icon: LayoutDashboard }] },
   {
     title: '메시지 관리',
+    color: 'var(--chart-1)',
     items: [
       { href: '/queue', label: '승인 큐', icon: Inbox, badge: 'posts', children: [
         { href: '/queue/history', label: '생성 이력' }, { href: '/queue/feedback', label: '피드백 관리' },
@@ -65,6 +67,7 @@ const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
   },
   {
     title: '댓글 관리',
+    color: 'var(--chart-4)',
     items: [
       { href: '/replies', label: '받은 댓글', icon: MessageCircle },
       { href: '/reply-queue', label: '답글 승인 큐', icon: MessageSquareReply, badge: 'replies' },
@@ -74,6 +77,7 @@ const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
   },
   {
     title: '미디어',
+    color: 'var(--chart-2)',
     items: [
       {
         href: '/media',
@@ -94,6 +98,7 @@ const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
   },
   {
     title: '자동화',
+    color: 'var(--chart-3)',
     items: [
       // 글·쿠팡·댓글·사진 자동화 규칙과 오늘 계획을 한곳에서 본다
       { href: '/schedule', label: '스케줄링 관리', icon: CalendarClock },
@@ -102,6 +107,7 @@ const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
   },
   {
     title: '운영',
+    color: 'var(--c-muted-foreground)',
     items: [
       { href: '/analytics', label: '분석', icon: BarChart3 },
       { href: '/logs', label: '활동 로그', icon: ScrollText },
@@ -234,9 +240,14 @@ function NavList({
   return (
     <nav aria-label="주요 메뉴" className="flex flex-col gap-0.5 p-2">
       {NAV_SECTIONS.map((section, si) => (
-        <div key={section.title ?? si} className={`flex flex-col gap-0.5 ${si > 0 ? 'mt-2.5' : ''}`}>
+        <div key={section.title ?? si}
+          className={`flex flex-col gap-0.5 ${si > 0 ? 'mt-3 border-t border-border pt-2.5' : ''}`}
+          style={{ '--sec': section.color ?? 'var(--c-primary)' } as CSSProperties}>
           {section.title ? (
-            <p className="px-2.5 pb-0.5 text-xs font-semibold text-muted-foreground/80">{section.title}</p>
+            <p className="flex items-center gap-1.5 px-2.5 pb-0.5 text-xs font-bold tracking-wide text-[var(--sec)]">
+              <span aria-hidden className="h-3 w-[3px] rounded-full bg-[var(--sec)]" />
+              {section.title}
+            </p>
           ) : null}
       {section.items.map(({ href, label, icon: Icon, children, badge, count: countKey }) => {
         const active = isActive(pathname, href)
@@ -246,13 +257,13 @@ function NavList({
             <Link
               href={href}
               aria-current={active ? 'page' : undefined}
-              className={`flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[15px] font-medium transition-colors duration-[180ms] md:min-h-[36px] ${
+              className={`relative flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[15px] font-medium transition-colors duration-[180ms] md:min-h-[36px] ${
                 active
-                  ? 'bg-muted text-primary'
-                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                  ? 'bg-[color-mix(in_srgb,var(--sec)_13%,transparent)] text-[var(--sec)] before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-[var(--sec)]'
+                  : 'text-muted-foreground hover:bg-[color-mix(in_srgb,var(--sec)_8%,transparent)] hover:text-foreground'
               }`}
             >
-              <Icon size={18} aria-hidden />
+              <Icon size={18} aria-hidden className="shrink-0 text-[var(--sec)]" />
                <span className="min-w-0 flex-1">
                  <span>{label}</span>
                  {work[href] ? (
@@ -286,8 +297,8 @@ function NavList({
                       aria-current={on ? 'page' : undefined}
                       className={`ml-[30px] flex min-h-[36px] cursor-pointer items-center rounded-[var(--radius-md)] px-2.5 text-[15px] transition-colors duration-[180ms] md:min-h-[30px] md:text-sm ${
                         on
-                          ? 'bg-muted font-semibold text-primary'
-                          : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                          ? 'bg-[color-mix(in_srgb,var(--sec)_10%,transparent)] font-semibold text-[var(--sec)]'
+                          : 'text-muted-foreground hover:bg-[color-mix(in_srgb,var(--sec)_8%,transparent)] hover:text-foreground'
                       }`}
                     >
                       <span className="flex-1">{sub.label}</span>
