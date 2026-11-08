@@ -15,8 +15,11 @@ export type Settings = {
   question_post_ratio: number
   /** 미디어를 붙일 확률 (0~1). inbox 에 사진이 없으면 자동으로 텍스트 전용이 된다 */
   media_post_ratio: number
-  /** 하루 쿠팡파트너스 상품글 수 (하루 글 수 안에서). 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts). 0 이면 끈다 */
-  coupang_posts_per_day: number
+  /**
+   * 쿠팡파트너스 상품글 비율 — 글 N개 중 1개 (0 이면 끈다). 하루 글 수가 적어도 최근 7일을 합쳐 이 비율을 맞춘다
+   * (2026-11-08 사용자: "1/3 또는 1/4"). 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts)
+   */
+  coupang_one_in: number
   image_variation_prompt: string
   image_variation_enabled: boolean
   /**
@@ -134,7 +137,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reply_check_interval_min: 60,
   question_post_ratio: 0.4, // 계정 활성화 단계에서는 답글을 부르는 질문글 비중을 높게 잡는다
   media_post_ratio: 0.6, // 사진이 있는 글이 노출에 유리하다. inbox 가 비면 자동으로 텍스트만
-  coupang_posts_per_day: 2, // 순서는 고정하지 않고 많이 보는 시간대에 (2026-11-08 사용자 결정)
+  coupang_one_in: 3, // 글 3개 중 1개
 
   image_variation_prompt:
     '이 사진의 인물, 구도, 배경을 그대로 유지하면서 색감과 빛만 자연스럽게 다듬어 주세요. ' +

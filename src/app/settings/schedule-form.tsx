@@ -70,7 +70,6 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
   const [end, setEnd] = useState(settings.active_hours_end)
   const [gap, setGap] = useState(settings.min_gap_minutes)
   const [max, setMax] = useState(settings.posts_per_day_max)
-  const [coupang, setCoupang] = useState(settings.coupang_posts_per_day)
 
   const windowMinutes = Math.max(0, (end - start) * 60 - 1)
   const feasibleMax = gap > 0 ? Math.floor(windowMinutes / gap) + 1 : max
@@ -96,7 +95,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         <CardTitle icon={CalendarClock} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>게시 스케줄</CardTitle>
         <div className="flex flex-col gap-3">
         <p className="rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
-          하루 <b className="tnum">{min}~{max}개</b>{coupang > 0 ? <> (쿠팡글 <b className="tnum">{Math.min(coupang, max)}개</b>)</> : null} · <b className="tnum">{hh(start)}–{hh(end)}</b> 사이 · 글 간격 최소{' '}
+          하루 <b className="tnum">{min}~{max}개</b>{settings.coupang_one_in ? <> (쿠팡글 <b className="tnum">{settings.coupang_one_in}개 중 1개</b>)</> : null} · <b className="tnum">{hh(start)}–{hh(end)}</b> 사이 · 글 간격 최소{' '}
           <b className="tnum">{gap}분</b>
         </p>
         <div className="grid gap-3 lg:grid-cols-2">
@@ -182,7 +181,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     defaultValue={Math.round(settings.question_post_ratio * 100)}
                   />
                 </Field>
-                <Field label="사진·영상 첨부 비율 (%)" htmlFor="media_post_ratio">
+                <Field label="사진·영상 첨부 비율 (%)" htmlFor="media_post_ratio" hint="일반글마다 이 확률로 붙입니다. 쿠팡글은 글만">
                   <Input
                     id="media_post_ratio"
                     name="media_post_ratio"
@@ -192,23 +191,13 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     defaultValue={Math.round(settings.media_post_ratio * 100)}
                   />
                 </Field>
-                <Field label="하루 쿠팡글 수" htmlFor="coupang_posts_per_day" hint="많이 보는 시간대(밤 9~11시, 퇴근 뒤, 점심)에 먼저 놓습니다. 0이면 끕니다">
-                  <Input
-                    id="coupang_posts_per_day"
-                    name="coupang_posts_per_day"
-                    type="number"
-                    min={0}
-                    max={5}
-                    value={coupang}
-                    onChange={(e) => setCoupang(Number(e.target.value))}
-                  />
+                <Field label="쿠팡글 비율" htmlFor="coupang_one_in" hint="최근 7일 합으로 맞춥니다. 많이 보는 시간대에 먼저 놓습니다">
+                  <Select id="coupang_one_in" name="coupang_one_in" defaultValue={String(settings.coupang_one_in)}>
+                    <option value="0">끔</option>
+                    {[2, 3, 4, 5].map((n) => <option key={n} value={n}>글 {n}개 중 1개</option>)}
+                  </Select>
                 </Field>
               </div>
-              {coupang > max ? (
-                <Alert tone="warn" title="쿠팡글이 하루 글 수보다 많습니다">
-                  하루 최대 {max}개 안에서 쿠팡글을 놓습니다. 쿠팡글은 최대 {max}개까지입니다.
-                </Alert>
-              ) : null}
             </Section>
 
             <Section icon={ShieldCheck} title="승인">

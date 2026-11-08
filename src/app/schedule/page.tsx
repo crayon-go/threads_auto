@@ -45,7 +45,6 @@ export default async function SchedulePage() {
   const planned = settings.last_planned_date === dayKey
   const weather = await seoulWeather()
   const notes = seasonalNotes(dayKey)
-  const coupangPerDay = Math.min(settings.coupang_posts_per_day, settings.posts_per_day_max)
 
   return (
     <>
@@ -99,7 +98,7 @@ export default async function SchedulePage() {
           </StrategyCard>
 
           <StrategyCard icon={ShoppingBag} title="쿠팡 파트너스" href="/coupang">
-            <Rule label="하루">{coupangPerDay ? `${coupangPerDay}개` : '꺼짐'}</Rule>
+            <Rule label="비율">{settings.coupang_one_in ? `글 ${settings.coupang_one_in}개 중 1개 (최근 7일 합으로 맞춤)` : '꺼짐'}</Rule>
             <Rule label="시간대">
               <span className="flex flex-col">
                 {peakWindows(weekend).map((w) => (

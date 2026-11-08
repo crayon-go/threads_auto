@@ -17,7 +17,7 @@ vi.mock('@/lib/services/background-work', async (importOriginal) => ({
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 vi.mock('@/lib/coupang/weather', () => ({ seoulWeather: async () => '서울 · 오늘 비, 3~9도, 비 올 확률 80%' }))
 
-const { planToday } = await import('@/lib/scheduler/planner')
+const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
@@ -74,18 +74,45 @@ describe('daily plan', () => {
   const plan = () => (db.prepare("SELECT kind, scheduled_at FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { kind: string | null; scheduled_at: string }[])
     .map((r) => ({ kind: r.kind, minute: minuteOf(r.scheduled_at) }))
 
-  it('puts coupang posts in the hours people shop most and fills the rest with normal posts', async () => {
-    // 2026-01-15 목요일 00:05 KST
+  it('puts the coupang share in the hours people shop most and fills the rest with normal posts', async () => {
+    // 2026-01-15 목요일 00:05 KST — 지난 기록 없음, 6개면 3개 중 1개 = 2개
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 5, posts_per_day_max: 5, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_posts_per_day: 2, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 3, last_planned_date: '' })
     await planToday()
     const rows = plan()
-    expect(rows).toHaveLength(5)
+    expect(rows).toHaveLength(6)
     const coupang = rows.filter((r) => r.kind === 'coupang')
     expect(coupang).toHaveLength(2)
     // 가장 큰 두 창: 밤 9~11시, 퇴근 뒤 저녁
     expect(coupang.every((r) => peakLabel(r.minute, false) !== null)).toBe(true)
     expect(coupang.some((r) => r.minute >= 21 * 60)).toBe(true)
+  })
+
+  describe('coupang share', () => {
+    const dayStart = Date.parse('2026-01-14T15:00:00Z')
+    const share = (todayTotal: number, oneIn = 3, todayCoupang = 0) => coupangShare({ oneIn, dayStart, todayTotal, todayCoupang, max: todayTotal })
+    const past = (daysAgo: number, kind: string | null) => {
+      const at = new Date(dayStart - daysAgo * 86_400_000 + 12 * 3_600_000).toISOString()
+      db.prepare("INSERT INTO posts(type,status,text,kind,published_at) VALUES ('post','published','지난 글',?,?)").run(kind, at)
+    }
+
+    it('keeps a one-post day normal and gives a four-post day one coupang post at 1/3 or 1/4', () => {
+      expect(share(1)).toBe(0)
+      expect(share(4, 3)).toBe(1)
+      expect(share(4, 4)).toBe(1)
+      expect(share(0)).toBe(0)
+      expect(share(5, 0)).toBe(0)
+    })
+
+    it('carries the leftover share over the last seven days', () => {
+      // 어제 5개 중 쿠팡 1개 (5/3 = 1.67 → 1). 오늘 5개면 합 10 → 3개여야 하니 오늘 2개
+      for (let i = 0; i < 4; i++) past(1, null)
+      past(1, 'coupang')
+      expect(share(5)).toBe(2)
+      // 일주일보다 오래된 글은 세지 않는다
+      for (let i = 0; i < 9; i++) past(8, null)
+      expect(share(5)).toBe(2)
+    })
   })
 
   it('can place two coupang posts back to back when the big windows are all that is left', () => {
@@ -98,7 +125,7 @@ describe('daily plan', () => {
 
   it('does nothing for coupang when switched off', async () => {
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_posts_per_day: 0, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 0, last_planned_date: '' })
     await planToday()
     expect(plan().map((r) => r.kind)).toEqual([null, null, null])
   })

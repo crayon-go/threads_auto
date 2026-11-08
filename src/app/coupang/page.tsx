@@ -102,7 +102,6 @@ export default function CoupangPage() {
   const settings = getSettings()
   const today = seoulDateKey()
   const todays = items.filter((i) => seoulDateKey(new Date(i.publishedAt ?? i.scheduledAt ?? i.createdAt)) === today)
-  const perDay = Math.min(settings.coupang_posts_per_day, settings.posts_per_day_max)
   const canPublish = hasToken() || isMockMode()
 
   return (
@@ -122,7 +121,7 @@ export default function CoupangPage() {
         {blocked ? <Alert tone="warn">{blocked}</Alert> : null}
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat label="오늘 쿠팡글" value={`${todays.length}/${perDay}`} sub={perDay ? undefined : '설정에서 꺼져 있음'} />
+          <Stat label="오늘 쿠팡글" value={todays.length} sub={settings.coupang_one_in ? `글 ${settings.coupang_one_in}개 중 1개` : '꺼져 있음'} />
           <Stat label="승인 대기" value={items.filter((i) => i.status === 'pending' && i.text).length} tone="accent" />
           <Stat label="게시됨" value={items.filter((i) => i.status === 'published').length} />
           <Stat label="링크 누락" value={items.filter((i) => i.status === 'published' && i.link?.status !== 'published').length}
