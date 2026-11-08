@@ -78,7 +78,7 @@ export default async function SchedulePage() {
 
           <StrategyCard icon={MessageCircle} title="댓글" href="/replies">
             <Rule label="수집">{settings.reply_check_interval_min}분마다, 게시 {settings.reply_lookback_days}일 안의 글</Rule>
-            <Rule label="초안">{settings.reply_auto_draft ? `자동 (한 번에 ${settings.reply_auto_draft_max}개까지)` : '버튼으로만'}</Rule>
+            <Rule label="초안">{settings.reply_auto_draft ? '확인할 때마다 새 댓글 전부, 오래된 순서로' : '버튼으로만'}</Rule>
             <Rule label="게시">{settings.reply_auto_publish ? `자동, ${settings.reply_gap_min_minutes}~${settings.reply_gap_max_minutes}분 간격` : '답글 승인 큐에서 승인'}</Rule>
           </StrategyCard>
         </div>

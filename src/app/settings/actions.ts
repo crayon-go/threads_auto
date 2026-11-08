@@ -32,7 +32,6 @@ const scheduleSchema = z
     media_screen_enabled: checkbox,
     media_screen_extra_rules: z.string().trim().max(2000),
     reply_auto_draft: checkbox,
-    reply_auto_draft_max: integer(1, 10),
     reply_auto_publish: checkbox,
     reply_lookback_days: integer(1, 60),
     reply_gap_min_minutes: integer(1, 30),

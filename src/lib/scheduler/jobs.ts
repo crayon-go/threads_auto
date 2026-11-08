@@ -34,7 +34,7 @@ import { requestPublish } from '@/lib/services/background-work'
 import { publicationGate } from '@/lib/services/publication-policy'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
-import { replyAutomation } from '@/lib/reply-settings'
+import { AUTO_DRAFT_SAFETY_CAP, replyAutomation } from '@/lib/reply-settings'
 import { refreshTokenIfNeeded } from '@/lib/services/token-autorefresh'
 import { getSettings, hasToken, setSetting } from '@/lib/settings'
 import {
@@ -371,12 +371,17 @@ export async function checkReplies(): Promise<void> {
 
   await fetchNewReplies()
 
-  // 설정 → 댓글 자동화. 끄면 초안은 댓글 관리 화면의 버튼으로만 만든다
+  // 설정 → 댓글 자동화. 끄면 초안은 받은 댓글 화면의 버튼으로만 만든다.
+  // 새 댓글 전부를 오래된 순서로 하나씩 만든다 (2026-11-08 사용자 결정 — 예전에는 확인 한 번에 5개까지였다).
+  // 자동 게시면 만든 초안이 승인 상태가 되고, 게시 잡이 2분마다 대기열에 넣어 수동 답글과 같은 무작위 간격으로
+  // 앞의 답글이 올라간 뒤에 다음 답글을 올린다 (background-work.ts claimPublish).
   const auto = replyAutomation()
   if (!auto.draft || apiPause('replies')) return
-  const drafts = await draftPendingReplies(auto.draftMax, { autoPublish: auto.publish })
+  const drafts = await draftPendingReplies(AUTO_DRAFT_SAFETY_CAP, { autoPublish: auto.publish })
   const made = drafts.filter((d) => d.ok).length
-  if (made) logInfo('replies', `답글 초안 자동 생성 ${made}개${auto.publish ? ' (자동 게시)' : ''}`)
+  const skipped = drafts.filter((d) => !d.ok && d.skipped).length
+  if (made || skipped) logInfo('replies', `답글 초안 자동 생성 ${made}개${skipped ? `, AI 생략 ${skipped}개` : ''}${auto.publish ? ' (자동 게시 — 순서대로 간격을 두고 올립니다)' : ' (답글 승인 큐)'}`)
+  if (drafts.length >= AUTO_DRAFT_SAFETY_CAP) logWarn('replies', `새 댓글이 많아 ${AUTO_DRAFT_SAFETY_CAP}개까지만 만들었습니다. 나머지는 다음 확인 때 이어서 만듭니다.`)
 }
 
 /* ── 9. metrics-collector ─────────────────────────────────── */

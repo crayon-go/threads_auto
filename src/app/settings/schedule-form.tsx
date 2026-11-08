@@ -248,7 +248,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
             </ol>
             <div className="grid gap-3 lg:grid-cols-3">
               <Section icon={Inbox} title="수집">
-                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min" hint="이 간격마다 새 댓글을 모으고 초안을 만듭니다">
+                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min" hint="이 간격마다 새 댓글을 모아 모두 초안을 만듭니다">
                   <Input
                     id="reply_check_interval_min"
                     name="reply_check_interval_min"
@@ -277,21 +277,10 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                 <Checkbox
                   name="reply_auto_draft"
                   label="초안 자동 생성"
-                  description="수집할 때마다 새 댓글에 초안을 만듭니다. 스팸·주의·대댓글은 빼고 만듭니다."
+                  description="확인할 때마다 새 댓글 전부에 오래된 순서로 초안을 만듭니다. 스팸·주의·대댓글은 빼고 만듭니다."
                   checked={autoDraft}
                   onCheckedChange={setAutoDraft}
                 />
-                <Field label="확인 한 번에 만들 초안 (개)" htmlFor="reply_auto_draft_max" hint="오래된 댓글부터. 남은 댓글은 다음 확인 때 이어서 만듭니다">
-                  <Input
-                    id="reply_auto_draft_max"
-                    name="reply_auto_draft_max"
-                    type="number"
-                    min={1}
-                    max={10}
-                    defaultValue={settings.reply_auto_draft_max}
-                    className="max-w-[160px]"
-                  />
-                </Field>
               </Section>
 
               <Section icon={Send} title="게시">
@@ -299,7 +288,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                   name="reply_auto_publish"
                   label="답글 자동 게시"
                   description={autoDraft
-                    ? '자동으로 만든 초안을 승인 없이 올립니다. 검토 경고가 붙은 초안은 승인 큐로 갑니다.'
+                    ? '자동으로 만든 초안을 승인 없이, 오래된 댓글 순서대로 하나씩 올립니다. 앞 답글이 올라간 뒤 아래 간격에서 무작위로 쉬고 다음 답글을 올립니다. 검토 경고가 붙은 초안은 승인 큐로 갑니다.'
                     : '초안 자동 생성을 켜야 동작합니다.'}
                   checked={autoPublish}
                   onCheckedChange={(on) => {

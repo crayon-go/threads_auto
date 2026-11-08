@@ -21,12 +21,17 @@ export function replyGapMs(): [number, number] {
   return [Math.min(min, max) * 60_000, Math.max(min, max) * 60_000]
 }
 
+/**
+ * 확인 한 번에 자동으로 만드는 초안의 안전 상한. 평소에는 새 댓글 전부를 만든다 (2026-11-08 사용자:
+ * "24개면 24개 다 처리하면 되지"). 글 하나가 크게 퍼져 댓글이 수백 개 쌓이는 날 비용이 한 번에 터지지 않게만 막는다.
+ */
+export const AUTO_DRAFT_SAFETY_CAP = 100
+
 /** 수집 뒤 자동으로 할 일. draft 가 꺼져 있으면 publish 는 의미가 없다. */
-export function replyAutomation(): { draft: boolean; draftMax: number; publish: boolean } {
+export function replyAutomation(): { draft: boolean; publish: boolean } {
   const s = getSettings()
   return {
     draft: s.reply_auto_draft,
-    draftMax: clamp(s.reply_auto_draft_max, 1, 10, DEFAULT_SETTINGS.reply_auto_draft_max),
     publish: s.reply_auto_draft && s.reply_auto_publish,
   }
 }

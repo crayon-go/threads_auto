@@ -43,7 +43,7 @@ import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
 import { replyLevel } from '@/lib/services/reply-level'
 import { commentMediaLabel, hasCommentMedia, isBlankComment } from '@/lib/comment-media'
-import { replyLookbackDays } from '@/lib/reply-settings'
+import { replyLookbackDays, AUTO_DRAFT_SAFETY_CAP } from '@/lib/reply-settings'
 
 export type IncomingReplyRow = {
   id: number
@@ -1050,7 +1050,7 @@ export function regenerateReplyDraft(postId: number, expectedRevision: number): 
  * 승인 큐가 초안으로 뒤덮여 사람이 검토를 포기하게 된다.
  */
 export async function draftPendingReplies(limit = 5, opts: { autoPublish?: boolean } = {}): Promise<DraftReplyResult[]> {
-  limit = Math.max(0, Math.min(10, Math.trunc(limit) || 0))
+  limit = Math.max(0, Math.min(AUTO_DRAFT_SAFETY_CAP, Math.trunc(limit) || 0))
   const targets = getDb()
     .prepare(
       `SELECT * FROM incoming_replies i

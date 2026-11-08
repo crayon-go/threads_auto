@@ -529,7 +529,7 @@ it('schedule form rejects two slots 60 minutes apart in [08:00,09:00), but accep
     min_gap_minutes: '60', reply_check_interval_min: '60', question_post_ratio: '25', media_post_ratio: '50', coupang_one_in: '4',
     auto_publish: 'off', image_variation_enabled: 'on', image_variation_prompt: 'Synthetic variation instruction',
     media_screen_enabled: 'on', media_screen_extra_rules: 'Synthetic screening instruction',
-    reply_auto_draft: 'on', reply_auto_draft_max: '3', reply_auto_publish: 'off', reply_lookback_days: '7',
+    reply_auto_draft: 'on', reply_auto_publish: 'off', reply_lookback_days: '7',
     reply_gap_min_minutes: '2', reply_gap_max_minutes: '4',
   })) form.set(key, value)
   const before = db.prepare('SELECT * FROM settings ORDER BY key').all()
@@ -542,7 +542,7 @@ it('schedule form rejects two slots 60 minutes apart in [08:00,09:00), but accep
     min_gap_minutes: 59, reply_check_interval_min: 60, question_post_ratio: 0.25, media_post_ratio: 0.5, coupang_one_in: 4,
     auto_publish: false, image_variation_enabled: true, image_variation_prompt: 'Synthetic variation instruction',
     media_screen_enabled: true, media_screen_extra_rules: 'Synthetic screening instruction',
-    reply_auto_draft: true, reply_auto_draft_max: 3, reply_auto_publish: false, reply_lookback_days: 7,
+    reply_auto_draft: true, reply_auto_publish: false, reply_lookback_days: 7,
     reply_gap_min_minutes: 2, reply_gap_max_minutes: 4,
   })
   expectNoApi()

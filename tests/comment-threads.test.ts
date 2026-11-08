@@ -297,6 +297,28 @@ describe('grouped comment view', () => {
   })
 })
 
+describe('automatic drafting after a check', () => {
+  it('drafts every new comment in one check, oldest first, and approves them for the paced queue', async () => {
+    const { AUTO_DRAFT_SAFETY_CAP } = await import('@/lib/reply-settings')
+    mocks.claude.mockReturnValue(true)
+    const rootId = root()
+    // 최근 댓글 판정은 SQLite 의 실제 시각을 본다 — 한 시간 전부터 1분 간격으로 달렸다고 둔다
+    const ids = Array.from({ length: 24 }, (_, i) => {
+      const id = comment(rootId, `c${i}`, 'root', { text: `댓글 ${i} 오늘 글 잘 봤어요` })
+      db.prepare(`UPDATE incoming_replies SET timestamp=strftime('%Y-%m-%dT%H:%M:%S+0000','now','-${60 - i} minutes') WHERE id=?`).run(id)
+      return id
+    })
+    const results = await draftPendingReplies(AUTO_DRAFT_SAFETY_CAP, { autoPublish: true })
+    expect(results).toHaveLength(24)
+    expect(results.every((r) => r.ok)).toBe(true)
+    const drafts = db.prepare(`SELECT p.status, i.id AS replyId FROM posts p JOIN incoming_replies i ON i.replied_post_id=p.id
+      WHERE p.type='reply' ORDER BY p.id`).all() as { status: string; replyId: number }[]
+    // 오래된 댓글 순서대로 만들고, 게시 대기열이 이 순서로 하나씩 간격을 두고 올린다
+    expect(drafts.map((d) => d.replyId)).toEqual(ids)
+    expect(drafts.every((d) => d.status === 'approved')).toBe(true)
+  })
+})
+
 describe('drafting on request', () => {
   const TEXT = '오늘 글 너무 좋았어요 저도 비슷한 경험이 있어서 공감했어요'
   function unscored(rootId: number, id: string, opts: { at?: string } = {}) {
