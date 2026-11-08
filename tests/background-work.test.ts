@@ -222,6 +222,24 @@ describe('pacing replies like a person', () => {
     expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([a.id])
   })
 
+  it('posts only replies when the post automation is off and only the reply automation is on', async () => {
+    const env = await import('@/lib/env')
+    vi.mocked(env.isPostAutomationEnabled).mockReturnValue(false)
+    try {
+      setSettings({ active_hours_start: 0, active_hours_end: 24 })
+      const post = createDraft({ type: 'post', text: '승인된 일반글' }, { forceStatus: 'approved' })
+      if (!post.ok) throw new Error(post.error)
+      const reply = approved('only-reply')
+      const { publishDue } = await import('../src/lib/scheduler/jobs')
+      await publishDue()
+      await settleBackgroundWork()
+      expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([reply.id])
+      expect(getPost(post.id)).toMatchObject({ status: 'approved' })
+    } finally {
+      vi.mocked(env.isPostAutomationEnabled).mockReturnValue(true)
+    }
+  })
+
   it('leaves an approved reply outside the posting hours out of the queue', async () => {
     const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
     // A one-hour window that excludes the current Seoul hour.

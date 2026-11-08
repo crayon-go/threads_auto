@@ -14,7 +14,10 @@ const mocks = vi.hoisted(() => ({
   limit: vi.fn(), clearToken: vi.fn(), saveToken: vi.fn(), refreshTokenNow: vi.fn(),
   refreshProfileInfo: vi.fn(), revalidate: vi.fn(), schedulerRunning: vi.fn(() => false),
 }))
-vi.mock('@/lib/scheduler', () => ({ isSchedulerRunning: mocks.schedulerRunning }))
+vi.mock('@/lib/scheduler', () => ({
+  isSchedulerRunning: mocks.schedulerRunning,
+  automationRunning: () => ({ posts: mocks.schedulerRunning(), replies: false }),
+}))
 vi.mock('@/lib/settings', () => ({ getSettings: mocks.settings, hasToken: () => true }))
 vi.mock('@/lib/env', () => ({
   isMockMode: mocks.mock,
@@ -55,10 +58,11 @@ afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 it('shows whether the scheduler is actually running and counts only publications inside the Seoul day', () => {
   mocks.schedulerRunning.mockReturnValue(true)
   const header = render(<HeaderStatus />)
-  expect(screen.getByText('스케줄러 켜짐')).toBeDefined()
+  expect(screen.getByText('게시글 자동화 켜짐')).toBeDefined()
+  expect(screen.getByText('댓글 자동화 꺼짐')).toBeDefined()
   mocks.schedulerRunning.mockReturnValue(false)
   header.rerender(<HeaderStatus />)
-  expect(screen.getByText('스케줄러 꺼짐')).toBeDefined()
+  expect(screen.getByText('게시글 자동화 꺼짐')).toBeDefined()
   header.unmount()
 
   // The test clock is Jan 15 in Seoul; start is Jan 14 at 15:00 UTC.

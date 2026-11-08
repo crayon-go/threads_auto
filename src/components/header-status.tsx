@@ -1,7 +1,7 @@
 import { AlertTriangle, Ban, CircleDot, FlaskConical, PauseCircle, PlayCircle } from 'lucide-react'
 import { getSettings } from '@/lib/settings'
 import { isMockMode } from '@/lib/env'
-import { isSchedulerRunning } from '@/lib/scheduler'
+import { automationRunning } from '@/lib/scheduler'
 import { tokenStatus } from '@/lib/services/token-status'
 import { apiPause } from '@/lib/api-block'
 
@@ -13,7 +13,7 @@ import { apiPause } from '@/lib/api-block'
 export function HeaderStatus() {
   const settings = getSettings()
   const token = tokenStatus(settings)
-  const schedulerOn = isSchedulerRunning()
+  const automation = automationRunning()
   const mock = isMockMode()
   // 차단 중에는 토큰 칩이 "D-53" 으로 초록불이라 모든 게 정상인 것처럼 보인다.
   // 자동 요청이 중단된 상태를 별도 칩으로 알린다.
@@ -28,9 +28,15 @@ export function HeaderStatus() {
       />
       <Chip
         icon={CircleDot}
-        color={schedulerOn ? 'var(--c-primary)' : 'var(--c-muted-foreground)'}
-        label={schedulerOn ? '스케줄러 켜짐' : '스케줄러 꺼짐'}
-        title="설정 화면에서 켜고 끕니다."
+        color={automation.posts ? 'var(--chart-1)' : 'var(--c-muted-foreground)'}
+        label={automation.posts ? '게시글 자동화 켜짐' : '게시글 자동화 꺼짐'}
+        title="스케줄링 관리에서 켜고 끕니다."
+      />
+      <Chip
+        icon={CircleDot}
+        color={automation.replies ? 'var(--chart-4)' : 'var(--c-muted-foreground)'}
+        label={automation.replies ? '댓글 자동화 켜짐' : '댓글 자동화 꺼짐'}
+        title="스케줄링 관리에서 켜고 끕니다."
       />
       {mock ? (
         <Chip icon={FlaskConical} color="var(--c-primary)" label="모의 모드" />

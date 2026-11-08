@@ -20,8 +20,19 @@ export function isMockMode(): boolean {
   return setting('threads_mock')
 }
 
-export function isSchedulerEnabled(): boolean {
+/** 게시글 자동화 — 하루 계획·글쓰기·게시·사진 준비 */
+export function isPostAutomationEnabled(): boolean {
   return setting('scheduler_enabled')
+}
+
+/** 댓글 자동화 — 댓글 수집·답글 초안·자동 게시 */
+export function isReplyAutomationEnabled(): boolean {
+  return setting('reply_scheduler_enabled')
+}
+
+/** 스케줄러를 돌릴지 — 두 자동화 중 하나라도 켜져 있으면 돈다 */
+export function isSchedulerEnabled(): boolean {
+  return isPostAutomationEnabled() || isReplyAutomationEnabled()
 }
 
 export function mediaHost(): 'r2' | 'tunnel' {

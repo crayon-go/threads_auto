@@ -18,7 +18,7 @@ import { apiPause } from '@/lib/api-block'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
-import { isMockMode } from '@/lib/env'
+import { isMockMode, isPostAutomationEnabled } from '@/lib/env'
 import { generateNewPost } from '@/lib/services/content-generator'
 import { ensureCoupangLinks, fillCoupangSlot } from '@/lib/coupang/posts'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
@@ -56,6 +56,8 @@ export type JobDef = {
   description: string
   /** 설정 화면에서 묶어 보여 줄 역할 그룹 */
   group: JobGroup
+  /** 어느 스위치가 켜져 있어야 도는지 — posts: 게시글 자동화, replies: 댓글 자동화, any: 둘 중 하나 */
+  needs: 'posts' | 'replies' | 'any'
   run: () => Promise<void>
 }
 
@@ -262,10 +264,12 @@ export async function publishDue(): Promise<void> {
   if (apiPause('publish')) return
 
   const now = new Date()
+  // 게시글 자동화가 꺼져 있으면 승인된 답글만 올린다 (댓글 자동화만 켠 경우)
+  const postsOn = isPostAutomationEnabled()
   const toQueue = dueForPublish(now.toISOString(), 50).filter((post) => post.type === 'reply' && !publicationGate(post, now))
   const queued = new Set(toQueue.map((post) => post.id))
-  const due = dueForPublish(now.toISOString(), MAX_PUBLISH_PER_CYCLE + queued.size)
-    .filter((post) => !queued.has(post.id)).slice(0, MAX_PUBLISH_PER_CYCLE)
+  const due = dueForPublish(now.toISOString(), MAX_PUBLISH_PER_CYCLE + queued.size + (postsOn ? 0 : 50))
+    .filter((post) => !queued.has(post.id) && (postsOn || post.type === 'reply')).slice(0, MAX_PUBLISH_PER_CYCLE)
 
   for (const post of due) {
     if (apiPause('publish')) break
@@ -395,6 +399,7 @@ export async function collectMetricsJob(): Promise<void> {
 export const JOBS: JobDef[] = [
   {
     name: 'daily-planner',
+    needs: 'posts',
     label: '하루 계획',
     cron: '5 0 * * *',
     every: '매일 00:05',
@@ -404,6 +409,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'content-generator',
+    needs: 'posts',
     label: '본문 생성',
     cron: '*/5 * * * *',
     every: '5분마다',
@@ -413,6 +419,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'publisher',
+    needs: 'any',
     label: '게시',
     cron: '*/2 * * * *',
     every: '2분마다',
@@ -422,6 +429,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'media-scanner',
+    needs: 'posts',
     label: '미디어 스캔',
     cron: '*/10 * * * *',
     every: '10분마다',
@@ -431,6 +439,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'media-screener',
+    needs: 'posts',
     label: '사진 검사',
     // 새벽에 몰아서 — 낮에 게시할 사진은 이미 판정이 끝나 있어야 한다
     cron: '40 3 * * *',
@@ -441,6 +450,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'variation-maker',
+    needs: 'posts',
     label: '사진 변형',
     cron: '*/30 * * * *',
     every: '30분마다',
@@ -450,6 +460,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'token-refresher',
+    needs: 'any',
     label: '토큰 갱신',
     cron: '0 9 * * *',
     every: '매일 09:00',
@@ -459,6 +470,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'reply-monitor',
+    needs: 'replies',
     label: '답글 확인',
     // 10분마다 깨어나되 실제 실행 여부는 reply_check_interval_min 설정을 보고 잡이 정한다
     cron: '*/10 * * * *',
@@ -469,6 +481,7 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'metrics-collector',
+    needs: 'any',
     label: '지표 수집',
     // 정시를 피해 10분 지연 — 다른 정시 잡과 겹쳐 API 호출이 몰리지 않게
     cron: '10 */6 * * *',

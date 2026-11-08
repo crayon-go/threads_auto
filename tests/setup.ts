@@ -106,7 +106,13 @@ const media = vi.hoisted(() => {
 export { api, media, sqlite }
 
 vi.mock('@/lib/db', () => ({ getDb: () => db }))
-vi.mock('@/lib/env', () => ({ isMockMode: () => false }))
+vi.mock('@/lib/env', () => ({
+  isMockMode: () => false,
+  // 두 자동화 스위치 — 기본은 켜짐. 끈 경우를 보는 테스트는 vi.mocked(...).mockReturnValue(false) 로 바꾼다
+  isPostAutomationEnabled: vi.fn(() => true),
+  isReplyAutomationEnabled: vi.fn(() => true),
+  isSchedulerEnabled: vi.fn(() => true),
+}))
 vi.mock('@/lib/clients/threads', () => api)
 vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: () => boundary.deny('Azure AI') }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => boundary.deny('Claude AI') }))

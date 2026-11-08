@@ -14,7 +14,7 @@ import {
 } from '@/lib/env'
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image'
-import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
+import { automationRunning, schedulerStatus } from '@/lib/scheduler'
 import { apiBlockedAt, apiPause } from '@/lib/api-block'
 import { ACCESS_BLOCKED_INFO } from '@/lib/services/threads-error'
 
@@ -39,7 +39,7 @@ export default async function SettingsPage({
   // 이 프로세스에서 실제로 등록됐는지 — 저장된 스위치 값과 다를 수 있다
   // (설정 직후 재시작 전, 또는 등록 실패). 실제 상태를 보여 주는 쪽이 유용하다.
   const jobs = schedulerStatus()
-  const schedulerOn = isSchedulerRunning()
+  const automation = automationRunning()
   const blockedAt = apiBlockedAt()
   const pause = isMockMode() ? null : apiPause()
   // 토큰 카드에서 자동 갱신 시점을 함께 보여 준다 — 잡 목록까지 스크롤하지 않아도 되게
@@ -63,7 +63,7 @@ export default async function SettingsPage({
         <Card as="section">
           <Link href="/schedule" className="flex items-center gap-2 text-[15px] font-semibold text-primary">
             <CalendarClock size={16} aria-hidden />
-            스케줄러 {schedulerOn ? '켜짐' : '꺼짐'} · 게시 규칙과 자동 작업은 스케줄링 관리에서
+            게시글 자동화 {automation.posts ? '켜짐' : '꺼짐'} · 댓글 자동화 {automation.replies ? '켜짐' : '꺼짐'} — 스위치와 규칙은 스케줄링 관리에서
             <ChevronRight size={16} aria-hidden className="ml-auto" />
           </Link>
         </Card>

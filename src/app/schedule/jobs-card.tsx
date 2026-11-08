@@ -13,6 +13,8 @@ const JOB_GROUPS: { key: JobGroup; title: string; summary: string; icon: LucideI
 ]
 
 /** 스케줄러가 돌리는 자동 작업과 다음 실행 시각 */
+const NEEDS_LABEL = { posts: '게시글 자동화', replies: '댓글 자동화', any: '자동화' } as const
+
 export function JobsCard({ jobs, schedulerOn, replyIntervalMin }: { jobs: JobStatus[]; schedulerOn: boolean; replyIntervalMin: number }) {
   const settings = { reply_check_interval_min: replyIntervalMin }
   return (
@@ -25,7 +27,7 @@ export function JobsCard({ jobs, schedulerOn, replyIntervalMin }: { jobs: JobSta
           </CardTitle>
           {!schedulerOn ? (
             <Alert tone="warn">
-              스케줄러가 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 맨 위 스위치로 켜세요.
+              게시글·댓글 자동화가 모두 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 위 스위치로 켜세요.
             </Alert>
           ) : null}
           <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -60,7 +62,7 @@ export function JobsCard({ jobs, schedulerOn, replyIntervalMin }: { jobs: JobSta
                           {job.nextRun ? (
                             <Badge tone="info" icon={Clock}>다음 {formatSeoul(job.nextRun)}</Badge>
                           ) : (
-                            <Badge tone="neutral" icon={XCircle}>정지</Badge>
+                            <Badge tone="neutral" icon={XCircle}>{job.enabled ? '정지' : `${NEEDS_LABEL[job.needs]} 꺼짐`}</Badge>
                           )}
                         </span>
                         {group.flow && i < items.length - 1 ? (

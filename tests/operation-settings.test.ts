@@ -12,6 +12,16 @@ const scheduler = vi.hoisted(() => {
   }
 })
 vi.mock('@/lib/scheduler', () => scheduler)
+// 스위치는 실제 설정을 읽는다 — 둘 중 하나라도 켜져 있으면 스케줄러가 돈다
+vi.mock('@/lib/env', async () => {
+  const { getSettings } = await import('@/lib/settings')
+  return {
+    isMockMode: () => false,
+    isPostAutomationEnabled: () => getSettings().scheduler_enabled,
+    isReplyAutomationEnabled: () => getSettings().reply_scheduler_enabled,
+    isSchedulerEnabled: () => getSettings().scheduler_enabled || getSettings().reply_scheduler_enabled,
+  }
+})
 
 beforeEach(() => {
   scheduler.reset()
@@ -21,7 +31,7 @@ beforeEach(() => {
 
 it('starts and stops the scheduler immediately and remembers the choice', async () => {
   expect(getSettings().scheduler_enabled).toBe(false)
-  expect(await updateOperationAction({ scheduler_enabled: true })).toMatchObject({ ok: true, message: '스케줄러를 켰습니다.' })
+  expect(await updateOperationAction({ scheduler_enabled: true })).toMatchObject({ ok: true, message: '게시글 자동화를 켰습니다.' })
   expect(scheduler.startScheduler).toHaveBeenCalledOnce()
   expect(getSettings().scheduler_enabled).toBe(true)
   // Turning it on again does not register the jobs twice.
@@ -31,6 +41,18 @@ it('starts and stops the scheduler immediately and remembers the choice', async 
   expect(await updateOperationAction({ scheduler_enabled: false })).toMatchObject({ ok: true })
   expect(scheduler.stopScheduler).toHaveBeenCalledOnce()
   expect(getSettings().scheduler_enabled).toBe(false)
+})
+
+it('keeps the scheduler running while either automation is on', async () => {
+  await updateOperationAction({ scheduler_enabled: true })
+  expect(await updateOperationAction({ reply_scheduler_enabled: true })).toMatchObject({ ok: true, message: '댓글 자동화를 켰습니다.' })
+  expect(scheduler.startScheduler).toHaveBeenCalledOnce()
+  // 게시글만 꺼도 댓글 자동화가 켜져 있으니 멈추지 않는다
+  await updateOperationAction({ scheduler_enabled: false })
+  expect(scheduler.stopScheduler).not.toHaveBeenCalled()
+  expect(getSettings()).toMatchObject({ scheduler_enabled: false, reply_scheduler_enabled: true })
+  await updateOperationAction({ reply_scheduler_enabled: false })
+  expect(scheduler.stopScheduler).toHaveBeenCalledOnce()
 })
 
 it('saves the other switches without touching the scheduler', async () => {

@@ -379,6 +379,11 @@ const migrations: Migration[] = [
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))`)
     db.exec('CREATE INDEX IF NOT EXISTS idx_coupang_posts_product ON coupang_posts(product_id)')
   },
+  // 44) 댓글 자동화를 게시글 자동화와 따로 켠다 (2026-11-08). 지금까지는 스케줄러 하나가 둘 다 돌렸으니 같은 값으로 시작한다.
+  (db) => {
+    db.prepare(`INSERT OR IGNORE INTO settings(key, value)
+      SELECT 'reply_scheduler_enabled', value FROM settings WHERE key='scheduler_enabled'`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

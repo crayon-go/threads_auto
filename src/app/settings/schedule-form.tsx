@@ -248,7 +248,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
             </ol>
             <div className="grid gap-3 lg:grid-cols-3">
               <Section icon={Inbox} title="수집">
-                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min">
+                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min" hint="이 간격마다 새 댓글을 모으고 초안을 만듭니다">
                   <Input
                     id="reply_check_interval_min"
                     name="reply_check_interval_min"
@@ -281,7 +281,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                   checked={autoDraft}
                   onCheckedChange={setAutoDraft}
                 />
-                <Field label="한 번에 최대 (개)" htmlFor="reply_auto_draft_max">
+                <Field label="확인 한 번에 만들 초안 (개)" htmlFor="reply_auto_draft_max" hint="오래된 댓글부터. 남은 댓글은 다음 확인 때 이어서 만듭니다">
                   <Input
                     id="reply_auto_draft_max"
                     name="reply_auto_draft_max"

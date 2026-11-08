@@ -81,6 +81,8 @@ export async function saveSchedule(
     }
   }
 
+  // 입력할 때마다 자동 저장하므로, 경고는 값이 실제로 바뀐 저장에서만 남긴다 (매번 남기면 활동 기록을 덮는다)
+  const before = getSettings()
   const version = getDb().transaction(() => {
     if (scheduleEditVersion(getSettings({ strict: true })) !== formData.get('version')) return null
     // 퍼센트로 받은 두 값만 0~1 비율로 바꿔 저장한다
@@ -94,13 +96,13 @@ export async function saveSchedule(
   if (!version) {
     return { ok: false, message: '다른 곳에서 게시 설정을 변경했습니다. 입력은 유지했습니다. 입력을 보관한 뒤 페이지를 다시 열어 최신 설정과 비교하세요.' }
   }
-  if (data.auto_publish) {
+  if (data.auto_publish && !before.auto_publish) {
     logWarn('settings', '자동 게시 모드가 켜졌습니다. 이후 생성된 글은 승인 없이 게시됩니다.')
   }
-  if (data.reply_auto_publish) {
+  if (data.reply_auto_publish && !before.reply_auto_publish) {
     logWarn('settings', '답글 자동 게시가 켜졌습니다. 자동으로 만든 답글 초안은 승인 없이 올라갑니다.')
   }
-  if (!data.media_screen_enabled) {
+  if (!data.media_screen_enabled && before.media_screen_enabled) {
     logWarn('settings', '사진 검사가 꺼졌습니다. 이후 넣는 사진은 검사 없이 게시에 쓰입니다.')
   }
   logInfo('settings', '게시 설정 저장', {
@@ -120,6 +122,7 @@ export async function saveSchedule(
 
 const operationSchema = z.object({
   scheduler_enabled: z.boolean(),
+  reply_scheduler_enabled: z.boolean(),
   threads_mock: z.boolean(),
   media_host: z.enum(['r2', 'tunnel']),
   // 비우면 터널을 쓸 수 없다. 자격증명·쿼리가 붙은 주소는 받지 않는다
@@ -147,11 +150,15 @@ export async function updateOperationAction(patch: OperationPatch): Promise<Acti
   logInfo('settings', '운영 설정 변경', data)
 
   let message = '저장했습니다.'
-  if (data.scheduler_enabled !== undefined) {
+  if (data.scheduler_enabled !== undefined || data.reply_scheduler_enabled !== undefined) {
+    // 둘 중 하나라도 켜져 있으면 스케줄러를 돌리고, 각 잡은 돌 때마다 자기 스위치를 본다
     const scheduler = await import('@/lib/scheduler')
-    if (data.scheduler_enabled && !scheduler.isSchedulerRunning()) scheduler.startScheduler()
-    if (!data.scheduler_enabled && scheduler.isSchedulerRunning()) await scheduler.stopScheduler()
-    message = data.scheduler_enabled ? '스케줄러를 켰습니다.' : '스케줄러를 껐습니다. 이미 돌던 작업은 끝까지 마칩니다.'
+    const { isSchedulerEnabled } = await import('@/lib/env')
+    if (isSchedulerEnabled() && !scheduler.isSchedulerRunning()) scheduler.startScheduler()
+    if (!isSchedulerEnabled() && scheduler.isSchedulerRunning()) await scheduler.stopScheduler()
+    const name = data.scheduler_enabled !== undefined ? '게시글 자동화' : '댓글 자동화'
+    const on = data.scheduler_enabled ?? data.reply_scheduler_enabled
+    message = on ? `${name}를 켰습니다.` : `${name}를 껐습니다. 이미 돌던 작업은 끝까지 마칩니다.`
   }
   revalidatePath('/', 'layout')
   return { ok: true, message }

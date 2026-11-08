@@ -14,6 +14,7 @@
 import cron, { type ScheduledTask } from 'node-cron'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { TZ } from '@/lib/time'
+import { isPostAutomationEnabled, isReplyAutomationEnabled } from '@/lib/env'
 import { JOBS, planToday, recoverStuckPublishing, type JobDef } from './jobs'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 
@@ -32,9 +33,12 @@ export type JobStatus = {
   every: string
   description: string
   group: JobDef['group']
-  /** 다음 실행 시각 (UTC ISO). 계산 불가하면 null */
+  /** 다음 실행 시각 (UTC ISO). 계산 불가하거나 스위치가 꺼져 있으면 null */
   nextRun: string | null
   running: boolean
+  needs: JobDef['needs']
+  /** 이 잡의 스위치가 켜져 있는지 */
+  enabled: boolean
 }
 
 /**
@@ -43,8 +47,16 @@ export type JobStatus = {
  * 잡이 던지면 node-cron 은 'execution:failed' 를 낼 뿐이고, 처리하지 않으면 원인이
  * 어디에도 남지 않는다. 여기서 반드시 activity_log 에 남겨 대시보드에서 보이게 한다.
  */
+/** 이 잡의 스위치가 지금 켜져 있는지 — 스위치는 실행할 때마다 본다 (껐다 켜도 잡을 다시 등록하지 않는다) */
+export function jobEnabled(job: Pick<JobDef, 'needs'>): boolean {
+  const posts = isPostAutomationEnabled()
+  const replies = isReplyAutomationEnabled()
+  return job.needs === 'posts' ? posts : job.needs === 'replies' ? replies : posts || replies
+}
+
 function guard(job: JobDef): () => Promise<void> {
   return async () => {
+    if (!jobEnabled(job)) return
     const started = Date.now()
     try {
       await job.run()
@@ -114,7 +126,7 @@ export function startScheduler(): void {
  */
 async function catchUp(): Promise<void> {
   // One recovery failure must not silently skip the other local recovery steps.
-  for (const run of [recoverStuckPublishing, recoverStuckGeneration, planToday]) {
+  for (const run of [recoverStuckPublishing, recoverStuckGeneration, ...(isPostAutomationEnabled() ? [planToday] : [])]) {
     try {
       await run()
     } catch (err) {
@@ -153,14 +165,17 @@ export function schedulerStatus(): JobStatus[] {
     } catch {
       nextRun = null
     }
+    const enabled = jobEnabled(job)
     return {
       name: job.name,
       label: job.label,
       every: job.every,
       description: job.description,
       group: job.group,
-      nextRun,
+      nextRun: enabled ? nextRun : null,
       running: Boolean(task),
+      needs: job.needs,
+      enabled,
     }
   })
 }
@@ -168,4 +183,10 @@ export function schedulerStatus(): JobStatus[] {
 /** 스케줄러가 이 프로세스에서 실제로 돌고 있는지 (ENABLE_SCHEDULER 설정값과 별개) */
 export function isSchedulerRunning(): boolean {
   return Boolean(globalThis.__threadsAutoSchedulerStarted)
+}
+
+/** 두 자동화가 지금 실제로 돌고 있는지 — 스위치가 켜져 있고 스케줄러가 이 프로세스에서 돌 때 */
+export function automationRunning(): { posts: boolean; replies: boolean } {
+  const on = isSchedulerRunning()
+  return { posts: on && isPostAutomationEnabled(), replies: on && isReplyAutomationEnabled() }
 }

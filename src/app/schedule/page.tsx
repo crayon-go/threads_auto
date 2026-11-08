@@ -6,7 +6,7 @@ import { PICK_RULES } from '@/lib/coupang/picker'
 import { seasonalNotes } from '@/lib/coupang/season'
 import { peakWindows } from '@/lib/coupang/timing'
 import { seoulWeather } from '@/lib/coupang/weather'
-import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
+import { automationRunning, isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
 import { isWeekend } from '@/lib/scheduler/planner'
 import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { getSettings, publicSettings } from '@/lib/settings'
@@ -38,6 +38,7 @@ const Rule = ({ label, children }: { label: string; children: ReactNode }) => (
 export default async function SchedulePage() {
   const settings = getSettings()
   const schedulerOn = isSchedulerRunning()
+  const automation = automationRunning()
   const dayKey = seoulDateKey()
   const weekend = isWeekend(dayKey)
   const weather = await seoulWeather()
@@ -48,8 +49,8 @@ export default async function SchedulePage() {
       <PageHeader title="스케줄링 관리" />
       <AutoRefresh seconds={20} />
       <div className="flex flex-col gap-3">
-        <LiveStatus o={scheduleOverview()} schedulerOn={schedulerOn} startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
-        <OperationPanel schedulerOn={schedulerOn} />
+        <LiveStatus o={scheduleOverview()} automation={automation} startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
+        <OperationPanel postsOn={settings.scheduler_enabled} repliesOn={settings.reply_scheduler_enabled} />
 
         <div className="grid gap-3 lg:grid-cols-3">
           <StrategyCard icon={FileText} title="일반글" href="/queue">

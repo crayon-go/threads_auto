@@ -36,7 +36,7 @@ function Tile({ label, value, sub, tone, href }: { label: string; value: string 
 }
 
 /** 오늘 하루를 가로 막대로 — 위 줄은 글, 아래 줄은 답글과 다음 댓글 확인. 빨간 선이 지금 */
-function Timeline({ o, startHour, endHour, now }: { o: ScheduleOverview; startHour: number; endHour: number; now: Date }) {
+function Timeline({ o, startHour, endHour, now, repliesOn }: { o: ScheduleOverview; startHour: number; endHour: number; now: Date; repliesOn: boolean }) {
   const from = Math.min(startHour, ...o.posts.map((p) => Math.floor(minuteOf(p.at) / 60))) * 60
   const to = Math.max(endHour, ...o.posts.map((p) => Math.ceil(minuteOf(p.at) / 60))) * 60
   const pos = (minute: number) => `${Math.min(100, Math.max(0, ((minute - from) / (to - from)) * 100))}%`
@@ -60,7 +60,7 @@ function Timeline({ o, startHour, endHour, now }: { o: ScheduleOverview; startHo
             <span key={r.id} title={`${hhmm(r.at)} 답글 · ${r.reply}`} className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
               style={{ left: pos(minuteOf(r.at)), background: 'var(--chart-4)' }} />
           ))}
-          {o.nextReplyCheck && minuteOf(o.nextReplyCheck) <= to && parseDbTime(o.nextReplyCheck)!.getTime() - now.getTime() < 86_400_000 ? (
+          {repliesOn && o.nextReplyCheck && minuteOf(o.nextReplyCheck) <= to && parseDbTime(o.nextReplyCheck)!.getTime() - now.getTime() < 86_400_000 ? (
             <span title={`다음 댓글 확인 ${hhmm(o.nextReplyCheck)}`} className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 border-2 bg-card"
               style={{ left: pos(minuteOf(o.nextReplyCheck)), borderColor: 'var(--chart-4)' }} />
           ) : null}
@@ -101,9 +101,10 @@ const NowLine = ({ left }: { left: string }) => (
   <span aria-hidden className="absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-[var(--status-failed)]" style={{ left }} />
 )
 
-export function LiveStatus({ o, schedulerOn, startHour, endHour, now = new Date() }: {
-  o: ScheduleOverview; schedulerOn: boolean; startHour: number; endHour: number; now?: Date
+export function LiveStatus({ o, automation, startHour, endHour, now = new Date() }: {
+  o: ScheduleOverview; automation: { posts: boolean; replies: boolean }; startHour: number; endHour: number; now?: Date
 }) {
+  const schedulerOn = automation.posts || automation.replies
   const published = o.posts.filter((p) => p.status === 'published').length
   const remaining = o.posts.filter((p) => p.status !== 'published')
   const coupangCount = o.posts.filter((p) => p.coupang).length
@@ -112,9 +113,11 @@ export function LiveStatus({ o, schedulerOn, startHour, endHour, now = new Date(
 
   // 지금 한 줄 — 하고 있는 일, 없으면 다음 일
   const headline = !schedulerOn
-    ? { tone: 'var(--status-draft)', text: '스케줄러가 꺼져 있어 아무것도 자동으로 돌지 않습니다', sub: '아래 스위치로 켜세요' }
+    ? { tone: 'var(--status-draft)', text: '게시글·댓글 자동화가 모두 꺼져 있어 아무것도 자동으로 돌지 않습니다', sub: '아래 스위치로 켜세요' }
     : o.running.length
       ? { tone: 'var(--status-publishing)', text: `지금 ${o.running.join(' · ')}`, sub: null }
+      : !automation.posts
+        ? { tone: 'var(--chart-4)', text: '댓글만 자동으로 챙기는 중 — 게시글 자동화는 꺼져 있습니다', sub: o.nextReplyCheck ? `다음 댓글 확인 ${hhmm(o.nextReplyCheck)}` : null }
       : next
         ? { tone: 'var(--status-published)', text: `대기 중 — 다음은 ${hhmm(next.at)} ${next.coupang ? '쿠팡글' : '일반글'} #${next.id}`, sub: postStage(next, now).label }
         : { tone: 'var(--status-published)', text: '대기 중 — 오늘 올릴 글은 다 처리했습니다', sub: o.nextReplyCheck ? `다음 댓글 확인 ${hhmm(o.nextReplyCheck)}` : null }
@@ -131,7 +134,8 @@ export function LiveStatus({ o, schedulerOn, startHour, endHour, now = new Date(
           {headline.sub ? <p className="text-xs text-muted-foreground">{headline.sub}</p> : null}
         </div>
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Badge tone={schedulerOn ? 'success' : 'neutral'} icon={Activity}>{schedulerOn ? '스케줄러 켜짐' : '스케줄러 꺼짐'}</Badge>
+          <Badge tone={automation.posts ? 'success' : 'neutral'} icon={Activity}>게시글 {automation.posts ? '켜짐' : '꺼짐'}</Badge>
+          <Badge tone={automation.replies ? 'success' : 'neutral'} icon={Activity}>댓글 {automation.replies ? '켜짐' : '꺼짐'}</Badge>
           {formatSeoul(now.toISOString())} 기준 · 20초마다 새로 읽음
         </span>
       </div>
@@ -143,7 +147,8 @@ export function LiveStatus({ o, schedulerOn, startHour, endHour, now = new Date(
         <Tile label="승인 대기 글" value={o.waiting.posts} tone={o.waiting.posts ? 'var(--status-pending)' : undefined} href="/queue" sub="승인해야 올라감" />
         <Tile label="승인 대기 답글" value={o.waiting.replies} tone={o.waiting.replies ? 'var(--status-pending)' : undefined} href="/reply-queue" />
         <Tile label="오늘 단 답글" value={o.replies.length} tone="var(--chart-4)" href="/my-replies" />
-        <Tile label="다음 댓글 확인" value={hhmm(o.nextReplyCheck)} sub={o.lastReplyCheck ? `마지막 ${timeAgo(o.lastReplyCheck)}` : '아직 확인 안 함'} />
+        <Tile label="다음 댓글 확인" value={automation.replies ? hhmm(o.nextReplyCheck) : '꺼짐'}
+          sub={o.lastReplyCheck ? `마지막 ${timeAgo(o.lastReplyCheck)}` : '아직 확인 안 함'} />
       </div>
 
       {done ? (
@@ -154,7 +159,7 @@ export function LiveStatus({ o, schedulerOn, startHour, endHour, now = new Date(
         </p>
       ) : null}
 
-      <Timeline o={o} startHour={startHour} endHour={endHour} now={now} />
+      <Timeline o={o} startHour={startHour} endHour={endHour} now={now} repliesOn={automation.replies} />
 
       <div className="mt-4 grid gap-3 lg:grid-cols-3">
         <section className="flex flex-col gap-1.5">

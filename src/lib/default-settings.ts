@@ -84,6 +84,11 @@ export type Settings = {
    */
   /** 스케줄러를 돌릴지. 바꾸면 서버 재시작 없이 즉시 잡을 등록·해제한다 */
   scheduler_enabled: boolean
+  /**
+   * 댓글 자동화 스위치 — 댓글 수집·답글 초안·자동 게시 (2026-11-08 사용자: 게시글 자동화와 따로 켜고 끈다).
+   * scheduler_enabled 는 이제 '게시글 자동화' (계획·글쓰기·게시·사진 준비) 스위치다. 둘 중 하나라도 켜져 있으면 스케줄러가 돈다
+   */
+  reply_scheduler_enabled: boolean
   /** true 면 Threads API 를 부르지 않고 가짜 응답으로 동작한다 */
   threads_mock: boolean
   /** 사진 공개 URL 을 만드는 방식: 'r2' (Cloudflare R2) | 'tunnel' (cloudflared quick tunnel) */
@@ -165,6 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
   api_pause_state: '',
   api_blocked_at: '', // 비어 있으면 차단이 관측되지 않은 상태
   scheduler_enabled: false, // 켜기 전에는 예약·생성·게시가 자동으로 돌지 않는다
+  reply_scheduler_enabled: false, // 켜기 전에는 댓글을 자동으로 모으지 않는다
   threads_mock: false,
   media_host: 'r2',
   public_base_url: '',
