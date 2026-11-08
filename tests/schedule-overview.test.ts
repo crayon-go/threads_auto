@@ -1,0 +1,40 @@
+import { describe, expect, it, vi } from 'vitest'
+import { db } from './setup'
+
+vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
+
+const { postStage, scheduleOverview } = await import('@/lib/services/schedule-overview')
+const { setSettings } = await import('@/lib/settings')
+
+// setup 의 가짜 시각: 2026-01-15T12:00:00Z = 한국 21:00
+const insert = (fields: Record<string, unknown>) => {
+  const keys = Object.keys(fields)
+  return Number(db.prepare(`INSERT INTO posts(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(fields)).lastInsertRowid)
+}
+
+describe('schedule overview', () => {
+  it('shows today’s target, what went up, what waits and what the next step is', () => {
+    setSettings({ last_planned_date: '2026-01-15', last_planned_target: 3, reply_check_interval_min: 60, last_reply_check_at: '2026-01-15T11:30:00Z' })
+    const done = insert({ type: 'post', status: 'published', text: '아침 글', published_at: '2026-01-15T00:00:00Z' })
+    const waiting = insert({ type: 'post', status: 'pending', text: '승인 기다리는 글', scheduled_at: '2026-01-15T12:30:00Z' })
+    const slot = insert({ type: 'post', status: 'draft', text: '', kind: 'coupang', scheduled_at: '2026-01-15T13:30:00Z' })
+    insert({ type: 'post', status: 'published', text: '어제 글', published_at: '2026-01-14T10:00:00Z' })
+    db.prepare("INSERT INTO incoming_replies(threads_reply_id,root_post_id,text,author_username,is_reply_owned_by_me) VALUES ('c1',?,'좋아요','kim',0)").run(done)
+    insert({ type: 'reply', status: 'published', text: '고마워요', reply_to_threads_id: 'c1', published_at: '2026-01-15T05:00:00Z' })
+
+    const o = scheduleOverview()
+    expect(o).toMatchObject({ planned: true, target: 3, waiting: { posts: 1, replies: 0, publishQueue: 0 } })
+    expect(o.posts.map((p) => [p.id, p.coupang])).toEqual([[done, false], [waiting, false], [slot, true]])
+    expect(o.replies).toEqual([expect.objectContaining({ author: 'kim', comment: '좋아요', reply: '고마워요' })])
+    expect(o.nextReplyCheck).toBe('2026-01-15T12:30:00.000Z')
+    expect(o.posts.map((p) => postStage(p).label)).toEqual(['게시됨', '승인 대기 — 승인해야 올라갑니다', '30분 전에 상품을 고르고 글을 씁니다'])
+  })
+
+  it('reads the target from the planner log for a plan made before the target was saved', () => {
+    setSettings({ last_planned_date: '2026-01-15', last_planned_target: -1 })
+    db.prepare("INSERT INTO activity_log(level,category,message) VALUES ('info','scheduler','오늘(2026-01-15) 게시 계획 4개: 기존 0개, 새 예약 4개')").run()
+    expect(scheduleOverview().target).toBe(4)
+    setSettings({ last_planned_date: '2026-01-14' })
+    expect(scheduleOverview()).toMatchObject({ planned: false, target: null })
+  })
+})

@@ -46,6 +46,8 @@ export type Settings = {
    * 서버를 재시작할 때마다 하루 개수를 다시 추첨하지 않기 위한 멱등 키다.
    */
   last_planned_date: string
+  /** 그날 뽑은 하루 글 수 (최소~최대 사이 무작위). 스케줄링 관리의 진행 현황이 '오늘 목표' 로 보여 준다. -1 이면 기록 없음 */
+  last_planned_target: number
   /**
    * reply-monitor 가 마지막으로 답글을 확인한 시각 (ISO UTC).
    *
@@ -150,6 +152,7 @@ export const DEFAULT_SETTINGS: Settings = {
   generate_media: 'none',
   media_signing_secret: '', // 비어 있으면 media-host 가 랜덤 생성해 저장한다
   last_planned_date: '', // 비어 있으면 첫 부팅 시 오늘 계획을 세운다
+  last_planned_target: -1,
   last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다
   threads_access_token: '',
   threads_user_id: '',

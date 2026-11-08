@@ -165,5 +165,6 @@ export async function planToday(): Promise<void> {
     }
     logInfo('scheduler', `오늘(${dayKey}) 게시 계획 ${target}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}`, { times })
     setSetting('last_planned_date', dayKey)
+    setSetting('last_planned_target', target)
   }).immediate()
 }

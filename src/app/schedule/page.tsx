@@ -1,22 +1,22 @@
 import Link from 'next/link'
-import { CalendarDays, CloudSun, FileText, MessageCircle, ShoppingBag, type LucideIcon } from 'lucide-react'
+import { CloudSun, FileText, MessageCircle, ShoppingBag, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Badge, Card, CardTitle, PageHeader, StatusBadge } from '@/components/ui'
-import { coupangInfoFor } from '@/lib/coupang/posts'
+import { Card, CardTitle, PageHeader } from '@/components/ui'
 import { PICK_RULES } from '@/lib/coupang/picker'
 import { seasonalNotes } from '@/lib/coupang/season'
-import { peakLabel, peakWindows } from '@/lib/coupang/timing'
+import { peakWindows } from '@/lib/coupang/timing'
 import { seoulWeather } from '@/lib/coupang/weather'
 import { isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
-import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { isWeekend } from '@/lib/scheduler/planner'
 import { scheduleEditVersion } from '@/lib/services/edit-versions'
-import { todaysSchedule } from '@/lib/services/queue'
 import { getSettings, publicSettings } from '@/lib/settings'
-import { parseDbTime, seoulDateKey, seoulParts, seoulToUtc, toIso } from '@/lib/time'
+import { seoulDateKey } from '@/lib/time'
 import { OperationPanel } from '../settings/operation-panel'
 import { ScheduleForm } from '../settings/schedule-form'
 import { JobsCard } from './jobs-card'
+import { AutoRefresh } from './auto-refresh'
+import { LiveStatus } from './live-status'
+import { scheduleOverview } from '@/lib/services/schedule-overview'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,54 +40,16 @@ export default async function SchedulePage() {
   const schedulerOn = isSchedulerRunning()
   const dayKey = seoulDateKey()
   const weekend = isWeekend(dayKey)
-  const today = todaysSchedule(toIso(seoulToUtc(dayKey, 0, 0)), toIso(seoulToUtc(dayKey, 24, 0))).filter((p) => p.type === 'post' && p.status !== 'rejected')
-  const coupang = coupangInfoFor(today.filter((p) => p.kind === 'coupang').map((p) => p.id))
-  const planned = settings.last_planned_date === dayKey
   const weather = await seoulWeather()
   const notes = seasonalNotes(dayKey)
 
   return (
     <>
       <PageHeader title="스케줄링 관리" />
+      <AutoRefresh seconds={20} />
       <div className="flex flex-col gap-3">
+        <LiveStatus o={scheduleOverview()} schedulerOn={schedulerOn} startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
         <OperationPanel schedulerOn={schedulerOn} />
-
-        <Card as="section">
-          <CardTitle icon={CalendarDays} action={<span className="text-xs text-muted-foreground">{dayKey} {weekend ? '주말' : '평일'}</span>}>오늘 계획</CardTitle>
-          {today.length === 0 ? (
-            <p className="text-[15px] text-muted-foreground">{planned ? '오늘 올릴 글이 없습니다.' : '아직 오늘 계획이 없습니다. 스케줄러가 켜지면 세웁니다.'}</p>
-          ) : (
-            <ol className="flex flex-col">
-              {today.map((p) => {
-                const at = p.published_at ?? p.scheduled_at
-                const local = at ? seoulParts(parseDbTime(at) ?? new Date(at)) : null
-                const minute = local ? local.hour * 60 + local.minute : null
-                const isCoupang = p.kind === 'coupang'
-                const info = coupang.get(p.id)
-                return (
-                  <li key={p.id} className="flex items-start gap-3 border-b border-border py-2 last:border-b-0">
-                    <span className="tnum w-12 shrink-0 font-mono text-[15px] font-semibold">{minute !== null ? hhmm(minute) : '—'}</span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        {isCoupang ? <Badge tone="warn" icon={ShoppingBag}>쿠팡</Badge> : <Badge icon={FileText}>일반</Badge>}
-                        <StatusBadge status={p.status} />
-                        {isCoupang && minute !== null && peakLabel(minute, weekend) ? (
-                          <span className="text-xs text-muted-foreground">{peakLabel(minute, weekend)}</span>
-                        ) : null}
-                      </span>
-                      <span className="line-clamp-1 text-[15px] text-muted-foreground">
-                        {p.text ? (info?.title ? `${info.title} · ` : '') + p.text.split('\n')[0] : `예정 ${GENERATION_WINDOW.leadMinutes}분 전에 ${isCoupang ? '상품을 고르고 ' : ''}글을 씁니다`}
-                      </span>
-                    </span>
-                    <Link href={p.status === 'published' ? `/posts?post=${p.id}#post-${p.id}` : `/queue?post=${p.id}#post-${p.id}`} className="shrink-0 text-xs text-primary underline">
-                      #{p.id}
-                    </Link>
-                  </li>
-                )
-              })}
-            </ol>
-          )}
-        </Card>
 
         <div className="grid gap-3 lg:grid-cols-3">
           <StrategyCard icon={FileText} title="일반글" href="/queue">
