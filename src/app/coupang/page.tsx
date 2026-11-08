@@ -95,6 +95,8 @@ export default function CoupangPage() {
   const creds = getCoupangCredentialStatus()
   const work = coupangWork()
   const running = Boolean(work.running) || coupangBusy()
+  // 마지막 작업 결과는 한 시간만 보여 준다 — 지난 실패가 계속 떠 있으면 지금도 문제인 것처럼 보인다
+  const recent = work.lastDoneAt !== null && Date.now() - Date.parse(work.lastDoneAt) < 60 * 60_000
   const blocked = coupangLoginBlockReason()
   const items = listCoupangPosts()
   const settings = getSettings()
@@ -112,9 +114,9 @@ export default function CoupangPage() {
           <Alert tone="info" title={`${work.running ?? '쿠팡 작업'} 진행 중`}>
             {work.startedAt ? `${timeAgo(work.startedAt)} 시작 · ` : ''}쿠팡 창을 화면 밖에 열어 작업합니다.
           </Alert>
-        ) : work.lastError ? (
+        ) : recent && work.lastError ? (
           <Alert tone="danger" title="마지막 쿠팡 작업이 실패했습니다">{work.lastError}</Alert>
-        ) : work.lastMessage ? (
+        ) : recent && work.lastMessage ? (
           <Alert tone="success">{work.lastMessage}</Alert>
         ) : null}
         {blocked ? <Alert tone="warn">{blocked}</Alert> : null}

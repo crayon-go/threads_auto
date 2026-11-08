@@ -11,6 +11,10 @@ export type CoupangActionResult = { ok: boolean; message: string }
 
 const BUSY: CoupangActionResult = { ok: false, message: '쿠팡 작업이 진행 중입니다. 끝난 뒤 다시 누르세요.' }
 
+/**
+ * 버튼을 누른 요청 안에서만 부른다. 뒤에서 도는 작업이 끝날 때 부르면 Next 가 '렌더 중 revalidatePath' 로 막는다
+ * (2026-11-08 — 쿠팡글은 잘 만들어졌는데 이 오류가 '실패' 로 보였다). 작업 중에는 화면이 3초마다 스스로 새로 읽는다.
+ */
 function refresh() {
   revalidatePath('/coupang')
   revalidatePath('/queue')
@@ -63,7 +67,6 @@ export async function createCoupangPostAction(_prev: CoupangActionResult | null,
   if (coupangBusy()) return BUSY
   const started = runCoupangWork('쿠팡글 만들기', async () => {
     const r = await createCoupangPost({ keyword: keyword || undefined, angle: angle === 'auto' ? undefined : angle })
-    refresh()
     return r.ok ? { ok: true, message: `쿠팡글 #${r.id} 을 승인 큐에 넣었습니다.` } : { ok: false, error: r.error }
   })
   if (!started) return BUSY
@@ -78,7 +81,6 @@ export async function repickCoupangPostAction(postId: number, keyword: string): 
   if (coupangBusy()) return BUSY
   const started = runCoupangWork(`쿠팡글 #${postId} 다른 상품으로`, async () => {
     const r = await repickCoupangPost(postId, { keyword: keyword.trim() || undefined })
-    refresh()
     return r.ok ? { ok: true, message: `쿠팡글 #${postId} 의 상품을 바꿨습니다. 승인 큐에서 다시 확인하세요.` } : { ok: false, error: r.error }
   })
   if (!started) return BUSY
