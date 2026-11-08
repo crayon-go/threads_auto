@@ -173,6 +173,22 @@ const WRITE_SCHEMA = {
   required: ['pick', 'reason', 'text'],
 }
 
+/** 쿠팡글에 넣을 이모지 수 (마지막 줄의 👇 는 세지 않는다) — 사용자 요청 2026-11-08 */
+const MIN_EMOJI = 2
+
+export function emojiCount(text: string): number {
+  // 🏃‍♀️ 처럼 여러 글자로 된 이모지도 하나로 센다
+  const graphemes = [...new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(text.replace(/👇/gu, ''))]
+  return graphemes.filter((g) => /\p{Extended_Pictographic}/u.test(g.segment)).length
+}
+
+const Emojified = z.object({ text: z.string().min(20).max(500) })
+const EMOJI_SCHEMA = {
+  type: 'object' as const,
+  properties: { text: { type: 'string', description: '이모지를 더한 글 전체' } },
+  required: ['text'],
+}
+
 function describe(p: CoupangProduct, i: number): string {
   const rocket = p.badges?.some((b) => /ROCKET/.test(b)) ? ' · 로켓배송' : ''
   return `#${i} ${p.title} | ${p.salesPrice?.toLocaleString('ko-KR') ?? '?'}원${p.discountRate ? ` (${p.discountRate}% 할인)` : ''} | ` +
@@ -191,6 +207,7 @@ async function chooseAndWrite(candidates: { keyword: string; product: CoupangPro
     '이 글은 쿠팡파트너스 상품 소개글이다. 대가성 문구와 링크는 이어쓰기 댓글에 따로 단다.',
     "그래서 인물 지침의 '특정 제품·브랜드를 먼저 언급하지 않는다', '협찬이나 광고처럼 보이지 않게' 는 이 글에 적용하지 않는다.",
     '과장하지 않는 담백한 말투, 홍보 말투 금지, 의학적 효능 금지는 그대로 지킨다.',
+    '이모지는 일반글보다 많이 쓴다 — 쿠팡글은 이모지 2~4개가 들어가야 한다 (사용자 요청). 인물의 말투 지침보다 이 규칙이 우선이다.',
   ].join('\n')
   const prompt = [
     '아래 쿠팡 상품 중 이 계정 팔로워가 가장 많이 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글을 쓴다.',
@@ -213,14 +230,28 @@ async function chooseAndWrite(candidates: { keyword: string; product: CoupangPro
     '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지).',
     '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다.',
     '- 마지막 줄은 링크가 댓글에 있다는 한마디로 끝낸다 (예: "링크는 댓글에 둘게요 👇", "궁금한 사람 댓글에 링크 둠"). 매번 같은 문장이 아니어도 된다.',
-    '- 해시태그 금지. 가운데점(·) 금지. 이모지는 0~2개.',
+    '- 해시태그 금지. 가운데점(·) 금지.',
+    // 사용자 요청 (2026-11-08): 쿠팡글은 이모지가 조금 더 있었으면 — 일반글보다 많이, 상품·상황에 맞는 것으로
+    '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 날씨·상황·상품에 맞는 것(예: ☔ ❄️ 🧤 💧 🔥 🏃‍♀️ ✈️ 🛒 😮‍💨 🥹)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다.',
     '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
   ].filter(Boolean).join('\n')
   const out = await withRetry(() => generateStructured(prompt, WRITE_SCHEMA, Written, {
     toolName: 'coupang_post', system, maxTokens: 4096,
   }), 3, { patient: true })
   if (out.pick >= candidates.length) throw new Error(`AI 가 없는 후보 번호(${out.pick})를 골랐습니다.`)
-  return { ...candidates[out.pick], reason: out.reason.trim(), text: out.text.trim() }
+  let text = out.text.trim()
+  // 지시만으로는 인물의 담백한 말투에 밀려 👇 하나만 넣기도 했다 (2026-11-08 실측) — 모자라면 한 번 고쳐 쓰게 한다
+  const count = emojiCount(text)
+  if (count < MIN_EMOJI) {
+    const fixed = await withRetry(() => generateStructured([
+      `아래 Threads 글에 이모지가 ${count}개뿐이다 (마지막 줄의 👇 제외). 내용과 문장은 그대로 두고 이모지만 더해 ${MIN_EMOJI}~4개가 되게 고친다.`,
+      '날씨·상황·상품에 맞는 것을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
+      '',
+      text,
+    ].join('\n'), EMOJI_SCHEMA, Emojified, { toolName: 'coupang_emoji', system, maxTokens: 2048 }), 3, { patient: true })
+    if (emojiCount(fixed.text) > count) text = fixed.text.trim()
+  }
+  return { ...candidates[out.pick], reason: out.reason.trim(), text }
 }
 
 /**

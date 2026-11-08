@@ -21,7 +21,7 @@ const { planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
-const { eligible, pickCoupangProduct, popularity } = await import('@/lib/coupang/picker')
+const { eligible, emojiCount, pickCoupangProduct, popularity } = await import('@/lib/coupang/picker')
 const posts = await import('@/lib/coupang/posts')
 const { setCoupangCredentials, getCoupangCredentials, getCoupangCredentialStatus } = await import('@/lib/coupang/credentials')
 const { createDraft } = await import('@/lib/services/composer')
@@ -63,7 +63,7 @@ function aiAnswers(pick = 0) {
   mocks.structured.mockImplementation(async (_prompt: string, _schema: unknown, _zod: unknown, opts: { toolName?: string }) =>
     opts.toolName === 'coupang_keywords'
       ? { keywords: [{ keyword: '자동 장우산', why: '장마' }, { keyword: '휴대용 가습기', why: '건조' }, { keyword: '압축팩', why: '여행' }] }
-      : { pick, reason: '리뷰가 많고 지금 필요한 물건', text: '비 오는 날 우산 펴기 귀찮을 때 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산\n링크는 댓글에 둘게요 👇' })
+      : { pick, reason: '리뷰가 많고 지금 필요한 물건', text: '비 오는 날 우산 펴기 귀찮을 때 ☔ 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n링크는 댓글에 둘게요 👇' })
 }
 
 describe('daily plan', () => {
@@ -140,6 +140,20 @@ describe('picking a product', () => {
     expect(writePrompt).toContain('## 지금 상황')
     // 인물의 '제품명 먼저 언급 금지' 는 이 글에만 풀어 준다
     expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![3].system).toContain('적용하지 않는다')
+  })
+
+  it('counts emoji the way a reader sees them, leaving out the link pointer', () => {
+    expect(emojiCount('비 오는 날 ☔ 러닝 🏃‍♀️\n링크는 댓글에 👇')).toBe(2)
+  })
+
+  it('asks once more for emoji when the post came back too plain', async () => {
+    mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { toolName?: string }) =>
+      opts.toolName === 'coupang_emoji'
+        ? { text: '비 오는 날 우산 펴기 귀찮을 때 ☔ 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n링크는 댓글에 둘게요 👇' }
+        : { pick: 0, reason: '이유', text: '비 오는 날 우산 펴기 귀찮을 때 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산\n링크는 댓글에 둘게요 👇' })
+    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '우산', angle: 'daily' })
+    expect(emojiCount(pick.text)).toBe(2)
+    expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post', 'coupang_emoji'])
   })
 
   it('searches only the given keyword when a person types one', async () => {
