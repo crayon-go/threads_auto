@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ArrowUpRight, KeyRound, ListChecks, ShoppingBag, Sparkles } from 'lucide-react'
+import { ArrowUpRight, BarChart3, KeyRound, ListChecks, ShoppingBag, Sparkles } from 'lucide-react'
 import { Alert, Badge, Card, CardTitle, EmptyState, PageHeader, Stat, StatusBadge } from '@/components/ui'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getCoupangCredentialStatus } from '@/lib/coupang/credentials'
@@ -8,7 +8,8 @@ import { coupangBusy, coupangLoginBlockReason } from '@/lib/coupang/session'
 import { isMockMode } from '@/lib/env'
 import { getSettings, hasToken } from '@/lib/settings'
 import { formatSeoul, seoulDateKey, timeAgo } from '@/lib/time'
-import { CoupangCreateForm, CoupangLoginForm, CoupangRowActions, RefreshWhileRunning } from './coupang-controls'
+import { CoupangCreateForm, CoupangLoginForm, CoupangRowActions, RefreshReportButton, RefreshWhileRunning } from './coupang-controls'
+import { coupangPerformance, type CoupangPerformance } from '@/lib/coupang/report'
 
 export const dynamic = 'force-dynamic'
 
@@ -91,6 +92,58 @@ function Row({ item, running, canPublish }: { item: CoupangListItem; running: bo
   )
 }
 
+
+const won = (n: number) => `${n.toLocaleString('ko-KR')}원`
+
+/** 최근 30일 실적 — 막대는 날짜별 클릭, 막대 위 점은 그날 올린 쿠팡글 */
+function PerformanceCard({ p, running, ready }: { p: CoupangPerformance; running: boolean; ready: boolean }) {
+  const max = Math.max(1, ...p.days.map((d) => d.clicks))
+  return (
+    <Card as="section">
+      <CardTitle icon={BarChart3} action={<RefreshReportButton running={running} ready={ready} />}>
+        쿠팡 실적 (최근 30일)
+      </CardTitle>
+      {p.days.length === 0 ? (
+        <p className="text-[15px] text-muted-foreground">아직 받은 실적이 없습니다. 매일 09:30 에 받아 옵니다.</p>
+      ) : (
+        <>
+          <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <Stat label="클릭" value={p.totals.clicks} />
+            <Stat label="주문" value={p.totals.orders} tone={p.totals.orders ? 'accent' : 'default'} />
+            <Stat label="수익" value={won(p.totals.commission)} tone={p.totals.commission ? 'accent' : 'default'} />
+            <Stat label="매출" value={won(p.totals.gmv)} />
+          </div>
+          <div className="flex h-24 items-end gap-[3px]" aria-label="날짜별 클릭">
+            {p.days.map((d) => (
+              <div key={d.day} className="relative flex h-full min-w-0 flex-1 flex-col justify-end"
+                title={`${d.day} · 클릭 ${d.clicks} · 주문 ${d.orders}${d.posts ? ` · 쿠팡글 ${d.posts}개 게시` : ''}`}>
+                {d.posts ? <span className="absolute top-0 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-[var(--status-pending)]" /> : null}
+                <div className="rounded-t-[2px]" style={{ height: `${Math.max(2, (d.clicks / max) * 80)}%`, background: d.orders ? 'var(--status-published)' : 'var(--chart-1)' }} />
+              </div>
+            ))}
+          </div>
+          <p className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{p.days[0]?.day}</span><span>{p.days.at(-1)?.day}</span></p>
+          <p className="mt-2 text-xs text-muted-foreground">
+            주황 점은 쿠팡글을 올린 날, 초록 막대는 주문이 난 날입니다. 네이버 블로그와 같은 쿠팡 계정이라 합계에 블로그 실적도 들어갑니다.
+            {p.fetchedAt ? ` · ${timeAgo(p.fetchedAt)} 받음` : ''}
+          </p>
+          {p.products.length ? (
+            <ul className="mt-2 flex flex-col gap-1 text-xs">
+              {p.products.map((r) => (
+                <li key={r.productId} className="flex flex-wrap gap-2">
+                  <span className="min-w-0 flex-1 truncate">{r.title ?? `상품 ${r.productId}`}</span>
+                  <span className="tnum">주문 {r.orders} · {won(r.commission)}</span>
+                  {r.postId ? <a href={`#coupang-${r.postId}`} className="text-primary underline">쿠팡글 #{r.postId}</a> : <span className="text-muted-foreground">블로그</span>}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      )}
+    </Card>
+  )
+}
+
 export default function CoupangPage() {
   const creds = getCoupangCredentialStatus()
   const work = coupangWork()
@@ -127,6 +180,8 @@ export default function CoupangPage() {
           <Stat label="링크 누락" value={items.filter((i) => i.status === 'published' && i.link?.status !== 'published').length}
             tone={items.some((i) => i.status === 'published' && i.link?.status === 'failed') ? 'danger' : 'default'} />
         </div>
+
+        <PerformanceCard p={coupangPerformance()} running={running} ready={creds.saved} />
 
         <div className="grid gap-3 lg:grid-cols-2">
           <Card as="section">

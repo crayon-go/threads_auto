@@ -395,6 +395,12 @@ export async function checkReplies(): Promise<void> {
  * 그 구간의 성장 폭을 영구히 알 수 없다. 그래서 실패해도 잡을 멈추지 않고 다음 주기에
  * 다시 시도하며, 여기서 별도 로그를 남기지 않는다 (collectMetrics 가 이미 남긴다).
  */
+/** 쿠팡파트너스 실적 — 하루 한 번. 쿠팡 창을 연다 */
+export async function coupangReportJob(): Promise<void> {
+  const { fetchCoupangReportIfDue } = await import('@/lib/coupang/report')
+  await fetchCoupangReportIfDue()
+}
+
 export async function collectMetricsJob(): Promise<void> {
   // 앱이 켜져 있으면 스케줄러와 따로 도는 수집(metrics-autorun)이 있다 — 같은 6시간 판정을 써서 두 번 모으지 않는다
   await collectMetricsIfDue()
@@ -485,6 +491,16 @@ export const JOBS: JobDef[] = [
     description: '댓글을 모으고, 켜 두면 답글 초안을 만든다',
     group: 'engagement',
     run: checkReplies,
+  },
+  {
+    name: 'coupang-report',
+    needs: 'posts',
+    label: '쿠팡 실적',
+    cron: '30 9 * * *',
+    every: '매일 09:30',
+    description: '쿠팡파트너스의 클릭·주문·수익을 받아 온다',
+    group: 'engagement',
+    run: coupangReportJob,
   },
   {
     name: 'metrics-collector',

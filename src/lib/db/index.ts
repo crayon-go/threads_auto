@@ -398,6 +398,14 @@ const migrations: Migration[] = [
     db.prepare(`UPDATE media_assets SET screen_state='pending'
       WHERE screen_state='passed' AND status='inbox' AND deleted_at IS NULL AND used_by_post_id IS NULL`).run()
   },
+  // 48) 쿠팡파트너스 실적 (2026-11-09). 날짜별 클릭·주문·수익과 상품별 실적을 받아 둔다.
+  (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS coupang_daily_report (day TEXT PRIMARY KEY, clicks INTEGER NOT NULL DEFAULT 0,
+      orders INTEGER NOT NULL DEFAULT 0, gmv INTEGER NOT NULL DEFAULT 0, commission INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL)`)
+    db.exec(`CREATE TABLE IF NOT EXISTS coupang_product_report (product_id INTEGER NOT NULL, title TEXT, clicks INTEGER,
+      orders INTEGER NOT NULL DEFAULT 0, gmv INTEGER NOT NULL DEFAULT 0, commission INTEGER NOT NULL DEFAULT 0,
+      period_start TEXT, period_end TEXT, fetched_at TEXT NOT NULL)`)
+  },
 ]
 
 function applySchema(db: Database.Database) {

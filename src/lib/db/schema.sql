@@ -93,6 +93,29 @@ CREATE TABLE IF NOT EXISTS coupang_posts (
 );
 CREATE INDEX IF NOT EXISTS idx_coupang_posts_product ON coupang_posts(product_id);
 
+-- 쿠팡파트너스 기간별 리포트 — 날짜별 클릭·주문·매출·수익. 네이버 블로그와 같은 계정이라 블로그 실적도 들어간다
+CREATE TABLE IF NOT EXISTS coupang_daily_report (
+  day        TEXT PRIMARY KEY,          -- YYYY-MM-DD (쿠팡 기준 날짜)
+  clicks     INTEGER NOT NULL DEFAULT 0,
+  orders     INTEGER NOT NULL DEFAULT 0,
+  gmv        INTEGER NOT NULL DEFAULT 0, -- 매출 (원)
+  commission INTEGER NOT NULL DEFAULT 0, -- 수익 (원)
+  fetched_at TEXT NOT NULL
+);
+
+-- 쿠팡파트너스 상품별 실적 (최근 30일, 받을 때마다 통째로 바꾼다). 주문이 난 상품만 나온다
+CREATE TABLE IF NOT EXISTS coupang_product_report (
+  product_id   INTEGER NOT NULL,
+  title        TEXT,
+  clicks       INTEGER,
+  orders       INTEGER NOT NULL DEFAULT 0,
+  gmv          INTEGER NOT NULL DEFAULT 0,
+  commission   INTEGER NOT NULL DEFAULT 0,
+  period_start TEXT,
+  period_end   TEXT,
+  fetched_at   TEXT NOT NULL
+);
+
 -- 스타일 사전 — 같은 주제를 다른 스타일로 쓸 때 고른다. AI 가 새 스타일을 만들면 여기에 더한다 (source='ai')
 CREATE TABLE IF NOT EXISTS writing_styles (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

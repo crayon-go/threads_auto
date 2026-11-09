@@ -74,6 +74,19 @@ export async function createCoupangPostAction(_prev: CoupangActionResult | null,
   return { ok: true, message: '상품을 고르고 있습니다. 1~3분 걸립니다.' }
 }
 
+/** 쿠팡 실적(최근 30일)을 지금 받아 온다 */
+export async function refreshCoupangReportAction(): Promise<CoupangActionResult> {
+  if (coupangBusy()) return BUSY
+  const started = runCoupangWork('쿠팡 실적 받기', async () => {
+    const { fetchCoupangReport } = await import('@/lib/coupang/report')
+    const r = await fetchCoupangReport()
+    return r.ok ? { ok: true, message: `쿠팡 실적을 받았습니다 (${r.days}일).` } : { ok: false, error: r.error }
+  })
+  if (!started) return BUSY
+  refresh()
+  return { ok: true, message: '쿠팡 실적을 받아 오는 중입니다. 1분 안팎 걸립니다.' }
+}
+
 /** 올리기 전의 쿠팡글을 다른 상품으로 다시 고른다. */
 export async function repickCoupangPostAction(postId: number, keyword: string): Promise<CoupangActionResult> {
   if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }

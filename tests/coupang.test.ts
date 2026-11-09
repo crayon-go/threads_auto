@@ -23,6 +23,7 @@ const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
 const { eligible, emojiCount, pickCoupangProduct, popularity } = await import('@/lib/coupang/picker')
 const posts = await import('@/lib/coupang/posts')
+const report = await import('@/lib/coupang/report')
 const { setCoupangCredentials, getCoupangCredentials, getCoupangCredentialStatus } = await import('@/lib/coupang/credentials')
 const { createDraft } = await import('@/lib/services/composer')
 const { getPost } = await import('@/lib/services/queue')
@@ -264,5 +265,31 @@ describe('coupang posts', () => {
     if (!r.ok) throw new Error(r.error)
     db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(r.id)
     expect(await regeneratePost(r.id)).toMatchObject({ ok: false, error: expect.stringContaining('다른 상품으로') })
+  })
+})
+
+describe('coupang performance report', () => {
+  it('reads the daily report the partners screen shows and keeps only real days', () => {
+    expect(report.parseDaily({ rCode: '0', data: { units: [
+      { key: '2026-11-06', clickCount: 2, orderCount: 1, gmv: 19900, commission: 597 },
+      { key: 'total', clickCount: 99 },
+    ] } })).toEqual([{ day: '2026-11-06', clicks: 2, orders: 1, gmv: 19900, commission: 597 }])
+    expect(() => report.parseDaily({ data: {} })).toThrow('응답 모양')
+    expect(report.parseProductRow({ productId: 7, productName: '우산', orderCount: 2, gmv: 39800, commission: 1194 }))
+      .toEqual({ productId: 7, title: '우산', clicks: null, orders: 2, gmv: 39800, commission: 1194 })
+    expect(report.parseProductRow({ title: '번호 없음' })).toBeNull()
+  })
+
+  it('lines up clicks with the days our coupang posts went up and matches ordered products to posts', () => {
+    db.prepare("INSERT INTO coupang_daily_report(day,clicks,orders,gmv,commission,fetched_at) VALUES ('2026-11-06',2,0,0,0,'2026-11-09T00:00:00Z'),('2026-11-07',5,1,19900,597,'2026-11-09T00:00:00Z')").run()
+    const post = createDraft({ type: 'post', text: '우산 글' }, { forceStatus: 'pending' })
+    if (!post.ok) throw new Error(post.error)
+    db.prepare("UPDATE posts SET kind='coupang', status='published', published_at='2026-11-07T03:00:00Z' WHERE id=?").run(post.id)
+    db.prepare("INSERT INTO coupang_posts(post_id, product_id, title) VALUES (?, 7, '우산')").run(post.id)
+    db.prepare("INSERT INTO coupang_product_report(product_id,title,orders,gmv,commission,fetched_at) VALUES (7,'우산',1,19900,597,'x'),(8,'블로그 상품',1,1000,30,'x')").run()
+    const p = report.coupangPerformance()
+    expect(p.days.map((d) => [d.day, d.clicks, d.posts])).toEqual([['2026-11-06', 2, 0], ['2026-11-07', 5, 1]])
+    expect(p.totals).toEqual({ clicks: 7, orders: 1, gmv: 19900, commission: 597 })
+    expect(p.products.map((r) => [r.productId, r.postId])).toEqual([[7, post.id], [8, null]])
   })
 })

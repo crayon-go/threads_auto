@@ -11,6 +11,7 @@ import {
   checkCoupangLoginAction,
   clearCoupangCredentialsAction,
   createCoupangPostAction,
+  refreshCoupangReportAction,
   repickCoupangPostAction,
   saveCoupangCredentialsAction,
   type CoupangActionResult,
@@ -135,5 +136,20 @@ export function CoupangRowActions({ id, revision, canPublish, canRepick, running
       ) : null}
       {result && !result.ok ? <Alert tone="danger">{result.message}</Alert> : <Notice result={result} />}
     </div>
+  )
+}
+
+export function RefreshReportButton({ running, ready }: { running: boolean; ready: boolean }) {
+  const [result, setResult] = useState<CoupangActionResult | null>(null)
+  const [pending, start] = useTransition()
+  return (
+    <span className="flex items-center gap-2">
+      {result && !result.ok ? <span className="text-xs text-destructive">{result.message}</span> : null}
+      <Button size="sm" icon={RefreshCw} loading={pending} disabled={running || !ready}
+        title="쿠팡파트너스 리포트에서 최근 30일 실적을 받아 옵니다. 매일 09:30 에도 자동으로 받습니다"
+        onClick={() => start(async () => setResult(await refreshCoupangReportAction()))}>
+        실적 새로 받기
+      </Button>
+    </span>
   )
 }
