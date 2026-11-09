@@ -15,6 +15,8 @@ export type Settings = {
   question_post_ratio: number
   /** 미디어를 붙일 확률 (0~1). inbox 에 사진이 없으면 자동으로 텍스트 전용이 된다 */
   media_post_ratio: number
+  /** 일반글 중 승무원 시절 소재로 쓰는 비율 (0~1). 이 계정의 반응 좋은 글은 대부분 승무원 정체성 글이다 (2026-11-09 검토) */
+  crew_post_ratio: number
   /**
    * 쿠팡파트너스 상품글 비율 — 글 N개 중 1개 (0 이면 끈다). 하루 글 수가 적어도 최근 7일을 합쳐 이 비율을 맞춘다
    * (2026-11-08 사용자: "1/3 또는 1/4"). 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts)
@@ -141,6 +143,7 @@ export const DEFAULT_SETTINGS: Settings = {
   min_gap_minutes: 90, // 게시 간 최소 간격 — 연달아 올려 스팸처럼 보이는 것을 막는다
   reply_check_interval_min: 60,
   question_post_ratio: 0.4, // 계정 활성화 단계에서는 답글을 부르는 질문글 비중을 높게 잡는다
+  crew_post_ratio: 0.3,
   media_post_ratio: 0.6, // 사진이 있는 글이 노출에 유리하다. inbox 가 비면 자동으로 텍스트만
   coupang_one_in: 3, // 글 3개 중 1개
 

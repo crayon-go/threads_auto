@@ -24,6 +24,7 @@ const scheduleSchema = z
     // 화면에서는 퍼센트(0~100)로 받고 저장은 0~1 비율로 한다
     question_post_ratio: integer(0, 100),
     media_post_ratio: integer(0, 100),
+    crew_post_ratio: integer(0, 100),
     // 0 = 끔, 2~5 = 글 N개 중 1개
     coupang_one_in: z.enum(['0', '2', '3', '4', '5']).transform(Number),
     auto_publish: checkbox,
@@ -89,6 +90,7 @@ export async function saveSchedule(
       ...data,
       question_post_ratio: data.question_post_ratio / 100,
       media_post_ratio: data.media_post_ratio / 100,
+      crew_post_ratio: data.crew_post_ratio / 100,
     })
     return scheduleEditVersion(getSettings({ strict: true }))
   }).immediate()

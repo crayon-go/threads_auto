@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS posts (
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
   publish_checked_at   TEXT,              -- 대기열에서 마지막으로 확인한 시각
   publish_dispatched_at TEXT,             -- 실제 전송 직전 기록. 대기열 확인 시각과 구분
+  theme                TEXT,              -- 'crew' 면 승무원 시절 소재로 쓰게 한 글 (승무원 소재 비율·성과 비교용)
   kind                 TEXT,              -- 'coupang' 이면 쿠팡파트너스 상품글 (본글). 대가성 문구와 링크는 이어쓰기로 따로 단다
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))

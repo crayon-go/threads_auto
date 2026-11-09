@@ -389,6 +389,10 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'posts', 'publish_request_auto', 'INTEGER NOT NULL DEFAULT 0')
   },
+  // 46) 승무원 시절 소재로 쓰게 한 글 표시 (2026-11-09 검토: 반응이 가장 좋았던 글이 모두 승무원 정체성 글이었다)
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'theme', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

@@ -146,6 +146,35 @@ it.each([false, true])('keeps valid drafts with a long review reason (styled=%s)
   expect(fake.ai).toHaveBeenCalledTimes(1)
 })
 
+describe('crew topics and learning from what worked', () => {
+  beforeEach(() => fake.ai.mockResolvedValue(generated))
+
+  it('writes a crew-life post on its turn and shows the best-performing posts as reference', async () => {
+    setSetting('crew_post_ratio', 1)
+    const won = createDraft({ text: '점프싯이라고 이착륙 때 승무원 앉는 자리야' }, { forceStatus: 'pending' })
+    if (!won.ok) throw new Error(won.error)
+    db.prepare("UPDATE posts SET status='published', published_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days') WHERE id=?").run(won.id)
+    db.prepare('INSERT INTO post_metrics(post_id, views, replies) VALUES (?, 72228, 190)').run(won.id)
+    const result = await generateDraftText({})
+    const prompt = fake.ai.mock.calls[0][0] as string
+    expect(prompt).toContain('## 이번 소재 방향: 승무원 시절')
+    expect(prompt).toContain('[조회 72,228, 댓글 190] 점프싯이라고')
+    expect(result.theme).toBe('crew')
+  })
+
+  it('leaves crew topics out when switched off, when a topic was given, or after two crew posts in a row', async () => {
+    setSetting('crew_post_ratio', 0)
+    expect((await generateDraftText({})).theme).toBeNull()
+    setSetting('crew_post_ratio', 1)
+    expect((await generateDraftText({ extraInstruction: '스하리 1000명 프로젝트' })).theme).toBeNull()
+    for (const text of ['승무원 때 시차 적응', '비행 끝나고 먹던 것']) {
+      const r = createDraft({ text }, { forceStatus: 'pending' })
+      if (!r.ok) throw new Error(r.error)
+    }
+    expect((await generateDraftText({})).theme).toBeNull()
+  })
+})
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (error: Error) => void

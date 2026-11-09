@@ -43,6 +43,7 @@ import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
+import { winningPosts } from '@/lib/services/winning-posts'
 import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
 import { recentPostTopics } from './recent-post-topics'
 import { topicCalendar, type TopicBrief } from './topic-context'
@@ -377,6 +378,19 @@ function excerpt(text: string, head = 90, tail = 60): string {
   return `${chars.slice(0, head).join('')} … ${chars.slice(-tail).join('')}`
 }
 
+/**
+ * 승무원 소재 차례에 넣는 지시 (2026-11-09 검토). 반응이 가장 좋았던 두 글(점프싯 설명 조회 72,000, 자기소개 댓글 71)이
+ * 모두 승무원 정체성 글이었고, 11월 일반글 6개에는 승무원 소재가 하나도 없었다.
+ */
+const CREW_TURN = [
+  '## 이번 소재 방향: 승무원 시절',
+  '4년 동안 객실 승무원으로 일하며 알게 된, 승무원이 아니면 잘 모르는 것 하나를 골라 구체적으로 풀어 쓴다.',
+  '예: 기내 장비나 좌석(점프싯처럼), 비행 전후 루틴, 손님은 모르는 기내의 작은 규칙과 이유, 체류지에서 보낸 시간, 그만둔 뒤에도 남은 습관.',
+  '예전에 반응이 가장 좋았던 글은 점프싯이 뭔지 설명한 글이었다 — 사람들이 궁금했지만 몰랐던 디테일 하나가 핵심이다. 회상·감상보다 정보와 장면 하나.',
+  '인물 지침의 "모든 소재를 과거 직업이나 루틴에 연결하지 않는다" 는 이번 글에 적용하지 않는다.',
+  '실제 항공사의 보안 절차나 내부 규정을 단정해 공개하지 않는다. 특정 승객이나 동료를 깎아내리지 않는다.',
+]
+
 function userPrompt(opts: {
   angle: PostAngle
   recent: string[]
@@ -391,6 +405,10 @@ function userPrompt(opts: {
   avoidPast?: boolean
   /** 사람이 지운 AI 글의 소재 (한 줄 요약) */
   discarded?: string[]
+  /** 이번 글은 승무원 시절 소재로 쓴다 (승무원 소재 비율, 2026-11-09) */
+  crewTurn?: boolean
+  /** 반응이 좋았던 내 글 — 무엇이 먹혔는지 참고 */
+  winners?: { text: string; views: number; replies: number | null }[]
 }): string {
   const parts: string[] = []
   parts.push(`## 게시 기준 시각 (한국 시간): ${topicCalendar(opts.publicationAt)}`,
@@ -403,8 +421,9 @@ function userPrompt(opts: {
     '기획이나 이번 사용자 요청에 직접 없는 과거 직업·퇴사 회상을 배경 설명으로 덧붙이지 않는다. 인물 배경은 사실의 모순을 확인하기 위한 정보이지 모든 글에 끼워 넣는 에피소드가 아니다. 기획한 소재 자체의 생각과 감정으로 쓴다.',
     '기획은 실제 경험일 수도, 해봤을 법한 일이나 상상일 수도 있다. 경험 근거가 없다는 이유로 버리지 않는다. 사진·인물 고정 사실과 모순되면 조정하고, 관심사로 억지로 되돌리지 않는다.')
   else if (opts.topic) parts.push(`## 이번 소재: ${opts.topic}`, '이 소재를 중심으로 이야기를 고른다. 사진이 있으면 사진과 자연스럽게 이어지는 범위에서 고른다.')
+  else if (opts.crewTurn) parts.push(...CREW_TURN)
   else parts.push('## 열린 소재 선택', '관심사 목록 밖에서도 소재를 고른다. 최근 글과 다른 대상·논점으로 나가며, 시간·장소·말투만 바꾸는 식으로 반복하지 않는다.')
-  if (opts.avoidPast) {
+  if (opts.avoidPast && !opts.crewTurn) {
     // 인물 배경이 승무원 시절·퇴사라 그쪽으로만 모인다 — 최근에 이미 썼으면 이번엔 막는다 (이모지 빈도처럼 코드가 정한다)
     parts.push('## 이번 글에서 쓰지 않는 소재', '승무원 시절, 비행, 유니폼, 퇴사, 회사를 그만둔 일. 최근 글에 이미 여러 번 나왔다. 지금의 하루에서 고른다.')
   }
@@ -438,6 +457,15 @@ function userPrompt(opts: {
       '위 글들과 **다른 소재**를 골라라. 같은 소재라면 전혀 다른 각도로 접근해라.',
       '끝맺음도 겹치지 않게 해라 — 최근 글들이 같은 형태의 질문이나 같은 문장 구조로 ' +
         '끝나고 있으면 이번 글은 다르게 닫아라.',
+    )
+  }
+
+  if (opts.winners?.length) {
+    parts.push(
+      '',
+      '## 반응이 좋았던 내 글 (조회 많은 순 — 무엇이 먹혔는지 참고만)',
+      ...opts.winners.map((w, i) => `${i + 1}. [조회 ${w.views.toLocaleString('ko-KR')}${w.replies ? `, 댓글 ${w.replies}` : ''}] ${excerpt(w.text)}`),
+      '사람들이 몰랐던 구체적인 디테일, 첫 줄에서 바로 보이는 상황, 이 사람만 할 수 있는 이야기가 반응을 끌었다. 소재와 문장은 반복하지 말고 이런 점만 가져온다.',
     )
   }
 
@@ -643,6 +671,8 @@ export type GenerateTextResult = {
   reviewReasons?: string[]
   /** 스타일을 바꿔 여러 개 썼을 때 — 첫째가 text 와 같다 */
   variants?: StyledVariant[]
+  /** 'crew' 면 승무원 시절 소재 차례로 쓴 글 */
+  theme?: string | null
 }
 
 /** 같은 주제·사실을 스타일만 바꿔 쓴 글 하나 */
@@ -750,6 +780,10 @@ export async function generateDraftText(opts: {
   const topic = opts.topic ?? null
   const avoidPast = dwellsOnPast(recent)
   const discarded = recentDiscardedTopics()
+  // 승무원 소재 차례 — 정한 소재·사진이 없는 글에서, 바로 앞 두 글이 모두 승무원 이야기가 아닐 때 비율만큼
+  const crewTurn = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
+    Math.random() < Math.min(1, Math.max(0, settings.crew_post_ratio))
+  const winners = winningPosts(4)
   if (opts.styles) {
     return generateStyledText({ ...opts, styles: opts.styles }, {
       angle, voice, images, recent, rejected, persona, publicationAt, scheduled, topic, hasMedia, assets, assertCurrent, avoidPast, discarded,
@@ -774,6 +808,8 @@ export async function generateDraftText(opts: {
           topicBrief: opts.topicBrief,
           avoidPast,
           discarded,
+          crewTurn,
+          winners,
         }),
         schema,
         DraftResult,
@@ -834,6 +870,7 @@ export async function generateDraftText(opts: {
     voice,
     mocked: false,
     reviewReasons,
+    theme: crewTurn ? 'crew' : null,
   }
 }
 
@@ -1193,7 +1230,7 @@ async function generateNewPostImpl(
         .prepare(
           `UPDATE posts
             SET text=@text, topic_tag=@topic_tag, media_type=@media_type,
-                angle=@angle, voice=@voice, point=@point,
+                angle=@angle, voice=@voice, point=@point, theme=@theme,
                 generated_by=@generated_by, status=@status, attempt_count=0, content_revision=content_revision+1,
                 threads_container_id=NULL, container_fingerprint=NULL,
                 generation_token=NULL, generation_started_at=NULL,
@@ -1213,6 +1250,7 @@ async function generateNewPostImpl(
           media_type: mediaType,
           angle: gen.angle,
           voice: gen.voice,
+          theme: gen.theme ?? null,
           point: gen.point,
           generated_by: gen.mocked ? 'mock' : 'ai',
           status,
@@ -1447,6 +1485,7 @@ async function regeneratePostImpl(
           topic_tag: gen.topic_tag,
           angle: gen.angle,
           voice: gen.voice,
+          theme: gen.theme ?? null,
           point: gen.point,
           generated_by: gen.mocked ? 'mock' : 'ai',
         })

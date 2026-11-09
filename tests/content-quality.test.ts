@@ -49,8 +49,8 @@ it('flags drafts that go out of their way to say the animal is someone else\'s',
 })
 
 it('notices when recent posts keep going back to the flight attendant days', () => {
-  expect(dwellsOnPast(['승무원 시절 사진', '오늘 러닝', '퇴사하고 처음'])).toBe(true)
-  expect(dwellsOnPast(['승무원 시절 사진', '오늘 러닝', '크루아상 맛집'])).toBe(false)
-  // 오래전 글은 세지 않는다
-  expect(dwellsOnPast([...Array(8).fill('러닝'), '승무원', '퇴사'])).toBe(false)
+  // 바로 앞 두 글이 모두 승무원 이야기일 때만 막는다 (2026-11-09 — 8개 중 2개 기준은 너무 자주 막았다)
+  expect(dwellsOnPast(['승무원 시절 사진', '퇴사하고 처음', '오늘 러닝'])).toBe(true)
+  expect(dwellsOnPast(['승무원 시절 사진', '오늘 러닝', '퇴사하고 처음'])).toBe(false)
+  expect(dwellsOnPast(['승무원'])).toBe(false)
 })

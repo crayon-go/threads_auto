@@ -55,6 +55,8 @@ export type PostRow = {
   content_checked_at: string | null
   publish_checked_at: string | null
   publish_dispatched_at: string | null
+  /** 'crew' 면 승무원 시절 소재로 쓰게 한 글 */
+  theme?: string | null
   /** 'coupang' 이면 쿠팡파트너스 상품글 (본글) */
   kind?: string | null
   created_at: string

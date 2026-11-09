@@ -56,7 +56,8 @@ export default async function SchedulePage() {
           <StrategyCard icon={FileText} title="일반글" href="/queue">
             <Rule label="하루">{settings.posts_per_day_min}~{settings.posts_per_day_max}개 (쿠팡글 포함)</Rule>
             <Rule label="시간대">{hhmm(settings.active_hours_start * 60)}~{hhmm(settings.active_hours_end * 60)}, 글 간격 {settings.min_gap_minutes}분 이상</Rule>
-            <Rule label="구성">질문글 {Math.round(settings.question_post_ratio * 100)}% · 사진 {Math.round(settings.media_post_ratio * 100)}%</Rule>
+            <Rule label="구성">질문글 {Math.round(settings.question_post_ratio * 100)}% · 승무원 소재 {Math.round(settings.crew_post_ratio * 100)}% · 사진 {Math.round(settings.media_post_ratio * 100)}%</Rule>
+            <Rule label="학습">반응이 좋았던 내 글 4개를 참고로 보고 씁니다</Rule>
             <Rule label="승인">{settings.auto_publish ? '자동 게시' : '승인 큐에서 승인해야 올라감'}</Rule>
           </StrategyCard>
 

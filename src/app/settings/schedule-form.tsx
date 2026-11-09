@@ -191,6 +191,16 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     defaultValue={Math.round(settings.media_post_ratio * 100)}
                   />
                 </Field>
+                <Field label="승무원 소재 비율 (%)" htmlFor="crew_post_ratio" hint="일반글 중 승무원 시절 이야기로 쓰는 비율. 반응이 가장 좋은 소재입니다">
+                  <Input
+                    id="crew_post_ratio"
+                    name="crew_post_ratio"
+                    type="number"
+                    min={0}
+                    max={100}
+                    defaultValue={Math.round(settings.crew_post_ratio * 100)}
+                  />
+                </Field>
                 <Field label="쿠팡글 비율" htmlFor="coupang_one_in" hint="최근 7일 합으로 맞춥니다. 많이 보는 시간대에 먼저 놓습니다">
                   <Select id="coupang_one_in" name="coupang_one_in" defaultValue={String(settings.coupang_one_in)}>
                     <option value="0">끔</option>
