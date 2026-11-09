@@ -393,6 +393,11 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'posts', 'theme', 'TEXT')
   },
+  // 47) 사진 검사에 'AI 티' 항목을 더하고 올라갈 변형본까지 본다 (2026-11-09). 통과했던 대기 사진은 다시 검사한다.
+  (db) => {
+    db.prepare(`UPDATE media_assets SET screen_state='pending'
+      WHERE screen_state='passed' AND status='inbox' AND deleted_at IS NULL AND used_by_post_id IS NULL`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

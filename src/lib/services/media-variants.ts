@@ -6,7 +6,7 @@ import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
 import { GENERATED_DIR, isInsideMedia } from '@/lib/media/paths'
-import { refinePrompt } from '@/lib/media/refine'
+import { refinePrompt, withRealismGuard } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
 import type { MediaAssetRow } from '@/lib/services/media-manager'
@@ -221,7 +221,7 @@ export async function ensureVariation(
       if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
       assertCurrent()
       const edited = await editImage({ imagePath: prepped.path,
-        prompt: refine ? refinePrompt(refine.guide) : settings.image_variation_prompt,
+        prompt: withRealismGuard(refine ? refinePrompt(refine.guide) : settings.image_variation_prompt),
         outDir: staging, outBasename: 'result', signal,
         onWorkSettled: (work) => { azureWork = work.catch(() => {}) },
       })

@@ -44,6 +44,8 @@ export const USABLE_SCREEN_SQL = `screen_state IN ('passed','skipped')`
 export const SCREEN_FLAGS = {
   uniform: '대한항공이 아닌 항공사 승무복·식별 요소',
   name: '본인이 아닌 이름이 읽힘',
+  /** 2026-11-09 검토: 변형본의 깨진 글자·비현실적인 꽃에 'AI 사진' 댓글이 줄줄이 달리고 글을 지웠다 */
+  ai_look: 'AI 생성·합성 티가 남',
   /** 모델이 아니라 코드가 붙인다 (파일을 열 수 없는 경우) */
   unreadable: '파일을 읽을 수 없음',
 } as const
@@ -51,7 +53,7 @@ export const SCREEN_FLAGS = {
 export type ScreenFlag = keyof typeof SCREEN_FLAGS
 
 /** 모델이 고를 수 있는 항목 — unreadable 은 코드 전용이라 제외한다. */
-const MODEL_FLAGS: ScreenFlag[] = ['uniform', 'name']
+const MODEL_FLAGS: ScreenFlag[] = ['uniform', 'name', 'ai_look']
 
 /** DB 에 넣어 둔 flags JSON 을 화면용 한글 라벨로 바꾼다. 모르는 키는 버린다. */
 export function screenFlagLabels(json: string | null): string[] {
@@ -139,18 +141,21 @@ async function toVisionInput(filePath: string, width = 1400): Promise<ImageInput
   }
 }
 
-function screenPrompt(extraRules: string): string {
+function screenPrompt(extraRules: string, withVariant: boolean): string {
   const persona = getPersona()
   return [
     `이 사진이 "${persona.name}" 본인이 찍은 사진으로 통할 수 있는지만 본다.`,
-    '검사 범위는 **딱 두 가지**다. 그 외에는 무엇이 찍혀 있든 pass 다.',
+    withVariant
+      ? '사진이 두 장이다. 첫째는 원본, **둘째가 실제로 올라갈 사진**(원본을 AI 로 조금 바꾼 변형본)이다. 판정은 둘째 사진 기준이다.'
+      : '',
+    '검사 범위는 **딱 세 가지**다. 그 외에는 무엇이 찍혀 있든 pass 다.',
     '',
     '## 화자 (판정에 필요한 것만)',
     `이름: ${persona.name}`,
     persona.job ? `이력: ${persona.job}` : null,
     '이 두 줄 밖의 것은 판정 근거가 아니다.',
     '',
-    '## block 할 것 — 이 둘뿐이다',
+    '## block 할 것 — 이 셋뿐이다',
     '1. **대한항공이 아닌 항공사의 승무원 유니폼·식별 요소** (flag: uniform)',
     '   화자는 대한항공 승무원이었다. 다른 항공사 승무복이 찍혀 있으면 이력과 모순된다.',
     '   승무복은 재킷·스카프·앞치마·윙 배지가 세트다 — 옷걸이에 걸려 있거나 배경에 있어도 block.',
@@ -161,6 +166,14 @@ function screenPrompt(extraRules: string): string {
     `   글자가 실제로 읽혀야 하고, "${persona.name}" 본인 이름이면 pass.`,
     '   **영문 단어를 계정 아이디로 추측하지 마라.** 가게 상호, 브랜드, 제품명, 케이크·컵에 적힌',
     '   장식 문구는 사람 이름이 아니다. 실제로 사람 이름인지 확실하지 않으면 pass 다.',
+    `3. **AI 로 만들거나 합성한 티가 나는 것** (flag: ai_look)${withVariant ? ' — 둘째 사진에서 본다' : ''}`,
+    '   보는 사람이 "AI 사진이네" 하고 알아챌 만한 흔적이 **하나라도 또렷하면** block. 실제로 겪은 일: 꽃 사진에',
+    '   "AI티 너무 나", "AI 사진 아냐?" 댓글이 8개 달려 글을 지웠고, 기내 사진에는 "사진에 글자 다 깨져있고" 가 달렸다.',
+    '   - 뭉개지거나 뜻 없는 글자: 간판·라벨·표지판·화면·종이의 글자가 녹거나 이상한 기호가 됨',
+    '   - 손·손가락·팔 모양이 이상함, 물건이 몸이나 다른 물건과 녹아 붙음, 경계가 어색하게 번짐',
+    '   - 꽃잎·나뭇잎·음식이 비현실적으로 매끈하거나 같은 모양이 반복됨, 존재하기 어려운 색·형태',
+    '   - 피부가 플라스틱처럼 매끈함, 조명·그림자 방향이 서로 맞지 않음',
+    '   원래 흐릿한 배경, 필터·보정, 사진이 예쁜 것 자체는 사유가 아니다. 흔적이 확실할 때만 block 한다.',
     '',
     '## 어디를 보나',
     '주제만 보지 말고 배경도 훑어라. 실제로 놓친 사례: 책상 위 기념품이 주제인 사진이었지만',
@@ -176,7 +189,7 @@ function screenPrompt(extraRules: string): string {
     '- **얼굴.** 본인이든 옆 사람이든 얼굴은 block 사유가 아니다.',
     '- 흐림·잘림 같은 화질. 사진 고르기의 문제이고, 검사의 문제가 아니다.',
     '',
-    '위 두 가지에 확실히 해당할 때만 block 한다. 애매하면 pass 다.',
+    '위 세 가지에 확실히 해당할 때만 block 한다. 애매하면 pass 다.',
     '**사진에 실제로 보이는 것만 근거로 삼는다.** 파일명이나 사진의 출처를 짐작해서 판단하지 마라.',
     'reason 은 사진에서 실제로 본 것을 한 문장으로 쓴다 ("왼쪽 옷걸이에 아시아나 승무복이 걸려 있다" 처럼).',
     '',
@@ -211,11 +224,19 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
   if (!image) {
     return finish(asset, 'blocked', '이미지를 열 수 없어 검사하지 못했습니다.', ['unreadable'])
   }
+  // 실제로 올라가는 것은 변형본이다 — AI 티는 변형본에서 생긴다 (2026-11-09 검토 전에는 원본만 봤다)
+  const variantPath = asset.active_variant_id
+    ? (getDb().prepare('SELECT path FROM media_variants WHERE id=? AND asset_id=?').get(asset.active_variant_id, asset.id) as { path: string } | undefined)?.path
+    : undefined
+  const variant = variantPath ? await toVisionInput(variantPath) : null
+  if (variantPath && !variant) {
+    return finish(asset, 'blocked', '올라갈 변형본을 열 수 없어 검사하지 못했습니다.', ['unreadable'])
+  }
 
   const verdict = await withRetry(
     () =>
-      generateStructured(screenPrompt(settings.media_screen_extra_rules), VERDICT_SCHEMA, Verdict, {
-        images: [image],
+      generateStructured(screenPrompt(settings.media_screen_extra_rules, Boolean(variant)), VERDICT_SCHEMA, Verdict, {
+        images: variant ? [image, variant] : [image],
         // 기본 모델은 thinking 을 끌 수 없어 생각 토큰이 한도를 같이 쓴다. 1024 에서 사유가 잘렸다.
         maxTokens: 2048,
         toolName: 'screen_photo',

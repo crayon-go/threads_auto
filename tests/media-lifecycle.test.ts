@@ -658,6 +658,21 @@ describe('source identity and screening CAS', () => {
     expect(mock.files).toEqual(files)
   })
 
+  it('judges the variant that will actually be posted and blocks an AI-looking one', async () => {
+    const id = addAsset()
+    addVariant(id)
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(id)
+    mock.ai.mockResolvedValueOnce({ verdict: 'block', flags: ['ai_look'], reason: '간판 글자가 뭉개져 있다', category: 'city' })
+    const result = await screener.screenAsset(asset(id))
+    const [prompt, , , options] = mock.ai.mock.calls.at(-1) as [string, unknown, unknown, { images: unknown[] }]
+    // 원본과 올라갈 변형본 두 장을 보내고, 판정은 변형본 기준이다
+    expect(options.images).toHaveLength(2)
+    expect(prompt).toContain('둘째가 실제로 올라갈 사진')
+    expect(prompt).toContain('flag: ai_look')
+    expect(result).toMatchObject({ state: 'blocked', flags: ['ai_look'] })
+    expect(screener.screenFlagLabels(asset(id).screen_flags)).toEqual(['AI 생성·합성 티가 남'])
+  })
+
   it.each(['human', 'source', 'archive', 'publishing'])('rejects a late AI verdict after %s changes', async (change) => {
     const id = addAsset()
     const owner = addPost()
