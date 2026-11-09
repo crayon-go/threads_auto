@@ -240,6 +240,21 @@ describe('pacing replies like a person', () => {
     }
   })
 
+  it('holds automatic replies outside the posting hours but still posts what a person pressed', async () => {
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
+    const start = (hour + 1) % 24
+    setSettings({ active_hours_start: Math.min(start, 23), active_hours_end: Math.min(start, 23) + 1 })
+    const auto = approved('auto-night')
+    const manual = approved('manual-night')
+    requestPublish(auto.id, auto.content_revision, { auto: true })
+    requestPublish(manual.id, manual.content_revision)
+    await settleBackgroundWork()
+    expect(mocks.publish.mock.calls.map((x) => x[0])).toEqual([manual.id])
+    // 자동 답글은 대기열에 남아 아침을 기다린다
+    expect(getPost(auto.id)).toMatchObject({ status: 'approved', publish_request_auto: 1 })
+    expect(getPost(auto.id)?.publish_requested_at).not.toBeNull()
+  })
+
   it('leaves an approved reply outside the posting hours out of the queue', async () => {
     const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
     // A one-hour window that excludes the current Seoul hour.

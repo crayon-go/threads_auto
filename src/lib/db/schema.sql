@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS posts (
   publish_request_revision INTEGER,       -- 요청할 때의 내용 판. 그 사이 바뀌었으면 올리지 않는다
   publish_error        TEXT,              -- 대기열에서 올리지 못한 이유. 다음 요청 때 지운다
   publish_started_at   TEXT,              -- 대기열에서 지금 올리는 중 (한 번에 하나만)
+  publish_request_auto INTEGER NOT NULL DEFAULT 0, -- 1 이면 스케줄러가 넣은 자동 게시 — 게시 가능 시간 밖에서는 아침까지 기다린다
   topic_group          INTEGER,           -- 같은 주제를 스타일만 바꿔 쓴 글 묶음 (첫 글의 id). 하나를 승인하면 나머지는 지운다
   style_id             INTEGER,           -- writing_styles.id — 이 글의 스타일
   candidate_batch      INTEGER,           -- 후보 묶음 (candidate_batches.id). 고른 글은 비우고 남은 후보는 삭제한다

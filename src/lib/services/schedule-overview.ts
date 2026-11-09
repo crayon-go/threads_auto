@@ -8,6 +8,7 @@ import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { menuWorkStatus } from '@/lib/services/menu-work-status'
 import type { PostRow } from '@/lib/services/queue'
 import { getSettings } from '@/lib/settings'
+import { effectiveReplyIntervalMin } from '@/lib/reply-settings'
 import { parseDbTime, seoulDateKey, seoulToUtc, toIso } from '@/lib/time'
 
 export type TimelinePost = {
@@ -36,8 +37,12 @@ export type ScheduleOverview = {
   /** 지금 돌고 있는 일 */
   running: string[]
   waiting: { posts: number; replies: number; publishQueue: number }
+  /** 승인을 기다리는 쿠팡글 — 자동 게시를 켜도 쿠팡글은 승인해야 올라간다 (사용자 결정) */
+  coupangPending: { id: number; at: string | null; title: string | null }[]
   lastReplyCheck: string | null
   nextReplyCheck: string | null
+  /** 새 글 직후라 댓글을 15분마다 보는 중인지 */
+  freshReplyCheck: boolean
   activity: ActivityItem[]
 }
 
@@ -97,12 +102,15 @@ export function scheduleOverview(now = new Date()): ScheduleOverview {
     publishQueue: count('SELECT COUNT(*) AS n FROM posts WHERE publish_requested_at IS NOT NULL'),
   }
 
+  const coupangPending = coupangPendingApproval()
+
   const running = [...new Set(Object.values(menuWorkStatus()).flatMap((v) => v.split(' · ')))]
   const coupang = coupangWork()
   if (coupang.running) running.unshift(`쿠팡 ${coupang.running}`)
 
   const last = parseDbTime(settings.last_reply_check_at)
-  const next = last ? new Date(Math.max(last.getTime() + settings.reply_check_interval_min * 60_000, now.getTime())) : null
+  const interval = effectiveReplyIntervalMin(now)
+  const next = last ? new Date(Math.max(last.getTime() + interval.minutes * 60_000, now.getTime())) : null
 
   return {
     dayKey,
@@ -112,10 +120,19 @@ export function scheduleOverview(now = new Date()): ScheduleOverview {
     replies,
     running,
     waiting,
+    coupangPending,
     lastReplyCheck: last ? last.toISOString() : null,
     nextReplyCheck: next ? next.toISOString() : null,
+    freshReplyCheck: interval.fresh,
     activity: db.prepare(ACTIVITY_SQL).all(12) as ActivityItem[],
   }
+}
+
+/** 승인을 기다리는 쿠팡글 (본문까지 쓴 것). 헤더 경고와 진행 현황이 쓴다 */
+export function coupangPendingApproval(): { id: number; at: string | null; title: string | null }[] {
+  return getDb().prepare(`SELECT p.id, p.scheduled_at AS at, c.title FROM posts p LEFT JOIN coupang_posts c ON c.post_id=p.id
+    WHERE p.kind='coupang' AND p.type='post' AND p.status='pending' AND p.text<>'' AND p.generation_token IS NULL
+    ORDER BY COALESCE(julianday(p.scheduled_at), julianday(p.created_at))`).all() as { id: number; at: string | null; title: string | null }[]
 }
 
 /** 이 글이 지금 어디쯤인지 — 진행 현황의 한 줄 설명 */

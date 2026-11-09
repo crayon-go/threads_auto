@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { Activity, CalendarCheck2, CircleDot, Clock, MessageCircle, ShoppingBag } from 'lucide-react'
 import { Badge, Card } from '@/components/ui'
 import { postStage, type ScheduleOverview, type TimelinePost } from '@/lib/services/schedule-overview'
-import { formatSeoul, parseDbTime, seoulParts, timeAgo } from '@/lib/time'
+import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, timeAgo } from '@/lib/time'
 
 const TONE_COLOR = {
   done: 'var(--status-published)',
@@ -60,7 +60,7 @@ function Timeline({ o, startHour, endHour, now, repliesOn }: { o: ScheduleOvervi
             <span key={r.id} title={`${hhmm(r.at)} 답글 · ${r.reply}`} className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
               style={{ left: pos(minuteOf(r.at)), background: 'var(--chart-4)' }} />
           ))}
-          {repliesOn && o.nextReplyCheck && minuteOf(o.nextReplyCheck) <= to && parseDbTime(o.nextReplyCheck)!.getTime() - now.getTime() < 86_400_000 ? (
+          {repliesOn && o.nextReplyCheck && seoulDateKey(parseDbTime(o.nextReplyCheck)!) === o.dayKey && minuteOf(o.nextReplyCheck) <= to ? (
             <span title={`다음 댓글 확인 ${hhmm(o.nextReplyCheck)}`} className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 border-2 bg-card"
               style={{ left: pos(minuteOf(o.nextReplyCheck)), borderColor: 'var(--chart-4)' }} />
           ) : null}
@@ -148,8 +148,24 @@ export function LiveStatus({ o, automation, startHour, endHour, now = new Date()
         <Tile label="승인 대기 답글" value={o.waiting.replies} tone={o.waiting.replies ? 'var(--status-pending)' : undefined} href="/reply-queue" />
         <Tile label="오늘 단 답글" value={o.replies.length} tone="var(--chart-4)" href="/my-replies" />
         <Tile label="다음 댓글 확인" value={automation.replies ? hhmm(o.nextReplyCheck) : '꺼짐'}
-          sub={o.lastReplyCheck ? `마지막 ${timeAgo(o.lastReplyCheck)}` : '아직 확인 안 함'} />
+          sub={`${o.freshReplyCheck ? '새 글 직후라 15분마다 · ' : ''}${o.lastReplyCheck ? `마지막 ${timeAgo(o.lastReplyCheck)}` : '아직 확인 안 함'}`} />
       </div>
+
+      {o.coupangPending.length ? (
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[var(--radius-md)] border border-[var(--status-pending)] px-3 py-2 text-[15px]"
+          style={{ background: 'color-mix(in srgb, var(--status-pending) 10%, transparent)' }}>
+          <ShoppingBag size={16} aria-hidden className="text-[var(--status-pending)]" />
+          <b>쿠팡글 {o.coupangPending.length}개가 승인을 기다립니다</b>
+          <span className="text-xs text-muted-foreground">자동 게시를 켜도 쿠팡글은 승인해야 올라갑니다</span>
+          <span className="flex flex-wrap gap-2 text-xs">
+            {o.coupangPending.slice(0, 4).map((c) => (
+              <Link key={c.id} href={`/queue?post=${c.id}#post-${c.id}`} className="text-primary underline">
+                #{c.id}{c.at ? ` ${hhmm(c.at)} 예정` : ''}
+              </Link>
+            ))}
+          </span>
+        </div>
+      ) : null}
 
       {done ? (
         <p className="mb-3 rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">

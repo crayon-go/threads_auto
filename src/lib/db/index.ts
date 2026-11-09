@@ -384,6 +384,11 @@ const migrations: Migration[] = [
     db.prepare(`INSERT OR IGNORE INTO settings(key, value)
       SELECT 'reply_scheduler_enabled', value FROM settings WHERE key='scheduler_enabled'`).run()
   },
+  // 45) 자동으로 대기열에 넣은 게시(자동 답글)를 표시한다 — 게시 가능 시간 밖에서는 멈췄다가 아침에 이어서 올린다.
+  //     사람이 누른 게시는 예전처럼 시간 제한 없이 올린다 (2026-11-09 검토)
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'publish_request_auto', 'INTEGER NOT NULL DEFAULT 0')
+  },
 ]
 
 function applySchema(db: Database.Database) {

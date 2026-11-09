@@ -25,6 +25,11 @@ if (!globalThis.__threadsAutoBooted) {
     .then((m) => m.startTokenAutoRefresh())
     .catch((err) => console.error('[boot] 토큰 자동 갱신 시작 실패', err))
 
+  // 지표 수집도 스케줄러와 따로 돈다 — 자동화를 꺼 둔 동안에도 팔로워·조회 추이가 끊기지 않게 (2026-11-09)
+  import('@/lib/services/metrics-autorun')
+    .then((m) => m.startMetricsAutoCollect())
+    .catch((err) => console.error('[boot] 지표 자동 수집 시작 실패', err))
+
   if (isSchedulerEnabled()) {
     // 잡 등록 + 부팅 직후 따라잡기(그날 계획, publishing 갇힌 글 정리)
     import('@/lib/scheduler')

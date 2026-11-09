@@ -15,7 +15,8 @@
 import { after } from 'next/server'
 import { getDb } from '@/lib/db'
 import { logWarn } from '@/lib/activity-log'
-import { SQL_NOW } from '@/lib/time'
+import { SQL_NOW, seoulDateKey, seoulParts, seoulToUtc } from '@/lib/time'
+import { getSettings } from '@/lib/settings'
 import { recoverStuckGeneration } from './generation-recovery'
 import { replyGapMs } from '@/lib/reply-settings'
 import type { PostAngle } from '@/lib/services/content-generator'
@@ -55,11 +56,12 @@ function reportBackgroundError(error: unknown) {
 /* ── 게시 ─────────────────────────────────────────────── */
 
 /** 게시 대기열에 넣는다. 앞에 몇 개가 있는지 돌려준다. 승인은 부른 쪽이 먼저 해 둔다. */
-export function requestPublish(postId: number, revision: number): { ahead: number } {
+export function requestPublish(postId: number, revision: number, opts: { auto?: boolean } = {}): { ahead: number } {
   const db = getDb()
   const ahead = db.transaction(() => {
+    // 이미 대기열에 있는 글을 사람이 다시 누르면 자동 표시를 지운다 — 사람이 누른 게시는 시간 제한이 없다
     db.prepare(`UPDATE posts SET publish_requested_at=COALESCE(publish_requested_at, ${SQL_NOW}),
-      publish_request_revision=?, publish_error=NULL WHERE id=?`).run(revision, postId)
+      publish_request_revision=?, publish_error=NULL, publish_request_auto=? WHERE id=?`).run(revision, opts.auto ? 1 : 0, postId)
     return (db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE publish_requested_at IS NOT NULL AND id<>?
       AND (publish_requested_at < (SELECT publish_requested_at FROM posts WHERE id=?)
         OR (publish_requested_at = (SELECT publish_requested_at FROM posts WHERE id=?) AND id < ?))`)
@@ -88,13 +90,28 @@ function startReplyGap(random = Math.random) {
  * 다음 차례를 가져간다. 다른 곳에서 올리는 중이면 가져가지 않는다 — 게시는 한 번에 하나, 순서대로.
  * 맨 앞이 답글인데 쉬는 시간이 남았으면 그만큼 기다리라고 돌려준다.
  */
+/** 지금이 게시 가능 시간 밖이면 다음 시작까지 남은 ms, 안이면 0 */
+export function msUntilActiveHours(now = new Date()): number {
+  const { active_hours_start: start, active_hours_end: end } = getSettings()
+  const local = seoulParts(now)
+  if (local.hour >= start && local.hour < end) return 0
+  const day = local.hour >= end ? seoulDateKey(new Date(now.getTime() + 86_400_000)) : local.date
+  return Math.max(0, seoulToUtc(day, start, 0).getTime() - now.getTime())
+}
+
 function claimPublish(): QueuedPost | { waitMs: number } | null {
   const db = getDb()
   return db.transaction(() => {
     if (db.prepare('SELECT 1 FROM posts WHERE publish_started_at IS NOT NULL LIMIT 1').get()) return null
+    // 게시 가능 시간 밖이면 자동으로 넣은 것(자동 답글)은 아침까지 두고, 사람이 누른 것만 올린다
+    const closed = msUntilActiveHours()
     const next = db.prepare(`SELECT id,type,status,content_revision,publish_request_revision FROM posts
-      WHERE publish_requested_at IS NOT NULL ORDER BY publish_requested_at, id LIMIT 1`).get() as QueuedPost | undefined
-    if (!next) return null
+      WHERE publish_requested_at IS NOT NULL ${closed ? 'AND publish_request_auto=0' : ''}
+      ORDER BY publish_requested_at, id LIMIT 1`).get() as QueuedPost | undefined
+    if (!next) {
+      const waiting = closed && db.prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL LIMIT 1').get()
+      return waiting ? { waitMs: closed } : null
+    }
     const wait = next.type === 'reply' ? replyGapUntil() - Date.now() : 0
     if (wait > 0) return { waitMs: wait }
     db.prepare(`UPDATE posts SET publish_started_at=${SQL_NOW} WHERE id=?`).run(next.id)
@@ -136,7 +153,7 @@ export function drainPublishes(): Promise<void> {
           error = '게시 대기 중에 내용이나 상태가 바뀌어 올리지 않았습니다. 확인하고 다시 게시하세요.'
         }
         db.transaction(() => {
-          db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_started_at=NULL,
+          db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_started_at=NULL, publish_request_auto=0,
             publish_error=? WHERE id=?`).run(error, next.id)
           // 실제로 올라간 답글 뒤에만 쉰다 — 실패한 것은 Threads 에 아무것도 나가지 않았다
           if (sent && next.type === 'reply') startReplyGap()
@@ -160,7 +177,7 @@ export function cancelPublish(postId: number): { ok: boolean; message: string } 
       { status: string; publish_requested_at: string | null; publish_started_at: string | null } | undefined
     if (!post?.publish_requested_at) return { ok: false, message: '게시 대기 중인 글이 아닙니다. 화면을 새로고침하세요.' }
     if (post.publish_started_at || post.status === 'publishing') return { ok: false, message: '이미 올리는 중이라 취소할 수 없습니다. 잠시 후 결과를 확인하세요.' }
-    db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_error=NULL,
+    db.prepare(`UPDATE posts SET publish_requested_at=NULL, publish_request_revision=NULL, publish_error=NULL, publish_request_auto=0,
       status=CASE WHEN status='approved' THEN 'pending' ELSE status END,
       content_revision=content_revision+CASE WHEN status='approved' THEN 1 ELSE 0 END,
       publish_checked_at=NULL, updated_at=${SQL_NOW}

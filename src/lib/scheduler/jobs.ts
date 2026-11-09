@@ -28,13 +28,13 @@ export { planToday } from '@/lib/scheduler/planner'
 import { runScan } from '@/lib/services/inbox-scan'
 import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
-import { collectMetrics } from '@/lib/services/metrics-collector'
+import { collectMetricsIfDue } from '@/lib/services/metrics-autorun'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { requestPublish } from '@/lib/services/background-work'
 import { publicationGate } from '@/lib/services/publication-policy'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
-import { AUTO_DRAFT_SAFETY_CAP, replyAutomation } from '@/lib/reply-settings'
+import { AUTO_DRAFT_SAFETY_CAP, effectiveReplyIntervalMin, replyAutomation } from '@/lib/reply-settings'
 import { refreshTokenIfNeeded } from '@/lib/services/token-autorefresh'
 import { getSettings, hasToken, setSetting } from '@/lib/settings'
 import {
@@ -285,7 +285,8 @@ export async function publishDue(): Promise<void> {
   }
   // 이 잡의 게시가 끝난 뒤에 넣는다 — 겹치면 대기열이 '다른 게시 진행 중' 으로 답글을 빼 버린다.
   // 그래도 빠진 답글은 승인 상태라 다음 주기에 다시 들어간다.
-  for (const reply of toQueue) requestPublish(reply.id, reply.content_revision)
+  // 자동으로 넣는다고 표시한다 — 게시 가능 시간이 끝나면 대기열이 멈췄다가 아침에 이어서 올린다
+  for (const reply of toQueue) requestPublish(reply.id, reply.content_revision, { auto: true })
   // 올라간 쿠팡글에 링크 이어쓰기가 빠졌으면 (게시 직후 처리가 끊긴 경우) 여기서 챙긴다
   await ensureCoupangLinks().catch((error) => logError('coupang', '링크 이어쓰기를 만들지 못했습니다', { error }))
 }
@@ -354,14 +355,15 @@ export { refreshTokenIfNeeded } from '@/lib/services/token-autorefresh'
  * **주기를 코드가 직접 판정한다.** cron 표현식은 스케줄러 등록 시점에 고정되는데
  * `reply_check_interval_min` 은 설정 화면에서 언제든 바뀐다. 그래서 잡은 10분마다
  * 깨어나 마지막 확인 시각을 보고 "아직 이르면 그냥 돌아간다". 설정을 바꾸려고
- * 서버를 재시작해야 하는 상황을 만들지 않기 위한 선택이다.
+ * 서버를 재시작해야 하는 상황을 만들지 않기 위한 선택이다. (2026-11-09 부터 5분마다 깨어난다 — 새 글 직후 15분 주기)
  */
 export async function checkReplies(): Promise<void> {
   const settings = getSettings()
   if (!hasToken() && !isMockMode()) return
   if (apiPause('replies')) return
 
-  const intervalMs = Math.max(5, settings.reply_check_interval_min) * 60_000
+  // 새 글을 올린 뒤 3시간은 15분마다 — 첫 반응에 빨리 답할수록 노출이 늘어난다
+  const intervalMs = effectiveReplyIntervalMin().minutes * 60_000
   const last = parseDbTime(settings.last_reply_check_at)
   if (last && Date.now() - last.getTime() < intervalMs) return
 
@@ -394,8 +396,8 @@ export async function checkReplies(): Promise<void> {
  * 다시 시도하며, 여기서 별도 로그를 남기지 않는다 (collectMetrics 가 이미 남긴다).
  */
 export async function collectMetricsJob(): Promise<void> {
-  if (!hasToken() && !isMockMode()) return
-  await collectMetrics()
+  // 앱이 켜져 있으면 스케줄러와 따로 도는 수집(metrics-autorun)이 있다 — 같은 6시간 판정을 써서 두 번 모으지 않는다
+  await collectMetricsIfDue()
 }
 
 /* ── 잡 목록 ──────────────────────────────────────────────── */
@@ -477,8 +479,8 @@ export const JOBS: JobDef[] = [
     name: 'reply-monitor',
     needs: 'replies',
     label: '답글 확인',
-    // 10분마다 깨어나되 실제 실행 여부는 reply_check_interval_min 설정을 보고 잡이 정한다
-    cron: '*/10 * * * *',
+    // 5분마다 깨어나되 실제 실행 여부는 주기 설정(새 글 직후 3시간은 15분)을 보고 잡이 정한다
+    cron: '*/5 * * * *',
     every: '설정한 주기마다',
     description: '댓글을 모으고, 켜 두면 답글 초안을 만든다',
     group: 'engagement',

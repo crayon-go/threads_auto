@@ -261,8 +261,6 @@ export function QueueCard({
             </p>
           ) : null}
 
-          {post.type === 'post' && !empty && !mocked ? <FeedbackControls postId={post.id} revision={post.content_revision}
-            disabled={busy || editing || (variant !== null && !variant.ready)} initial={feedback} /> : null}
           {/* 스타일 글은 옆 카드와 높이를 맞추고 버튼을 아래에 붙인다 */}
           <div className={`flex flex-wrap gap-1.5 ${variant ? "mt-auto pt-3" : "mt-3"}`}>
             {variant ? (
@@ -401,6 +399,10 @@ export function QueueCard({
               </a>
             ) : null}
           </div>
+
+          {/* 피드백은 승인·게시 버튼 아래 — 버튼이 피드백 패널에 밀려 내려가지 않게 (2026-11-09 검토) */}
+          {post.type === 'post' && !empty && !mocked ? <FeedbackControls postId={post.id} revision={post.content_revision}
+            disabled={busy || editing || (variant !== null && !variant.ready)} initial={feedback} /> : null}
 
           {rejecting ? (
             // 사유를 적을 자리. 비워도 거절된다 — 사유는 "왜 이 글이 아닌지" 를 모델에게

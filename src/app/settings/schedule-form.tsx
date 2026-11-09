@@ -248,7 +248,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
             </ol>
             <div className="grid gap-3 lg:grid-cols-3">
               <Section icon={Inbox} title="수집">
-                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min" hint="이 간격마다 새 댓글을 모아 모두 초안을 만듭니다">
+                <Field label="댓글 확인 주기 (분)" htmlFor="reply_check_interval_min" hint="이 간격마다 새 댓글을 모아 모두 초안을 만듭니다. 새 글을 올린 뒤 3시간은 15분마다 봅니다">
                   <Input
                     id="reply_check_interval_min"
                     name="reply_check_interval_min"

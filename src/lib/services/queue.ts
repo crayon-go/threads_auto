@@ -42,6 +42,8 @@ export type PostRow = {
   publish_request_revision: number | null
   publish_error: string | null
   publish_started_at: string | null
+  /** 1 이면 스케줄러가 넣은 자동 게시 (게시 가능 시간 밖에서는 기다린다) */
+  publish_request_auto?: number
   /** 후보 묶음 — 여러 개 만들어 하나를 고르는 중이다 */
   candidate_batch: number | null
   candidate_ready?: number

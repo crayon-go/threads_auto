@@ -30,6 +30,20 @@ vi.mock('@/lib/services/queue', () => ({
 vi.mock('@/lib/services/persona', () => ({ getPersona: () => ({ name: 'Test' }) }))
 vi.mock('@/lib/activity-log', () => ({ recentLogs: () => [] }))
 vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined }) }) }))
+// 홈의 진행 현황 — 오늘 날짜 경계 계산은 tests/schedule-overview.test.ts 가 본다
+vi.mock('@/lib/services/schedule-overview', () => ({
+  coupangPendingApproval: () => [],
+  postStage: () => ({ label: '게시됨', tone: 'done' }),
+  scheduleOverview: () => ({
+    dayKey: '2026-01-15', planned: true, target: 3, posts: [
+      { id: 1, at: '2026-01-15T01:00:00.000Z', coupang: false, status: 'published', text: '오늘 글', title: null, generating: false, queued: false, error: null },
+      { id: 2, at: '2026-01-15T03:00:00.000Z', coupang: true, status: 'published', text: '쿠팡 글', title: '우산', generating: false, queued: false, error: null },
+    ],
+    replies: [], running: [], waiting: { posts: 0, replies: 0, publishQueue: 0 }, coupangPending: [],
+    lastReplyCheck: null, nextReplyCheck: null, freshReplyCheck: false, activity: [],
+  }),
+}))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/lib/services/threads-error', () => ({ ACCESS_BLOCKED_INFO: { summary: 'Access paused', actions: [] } }))
 vi.mock('@/lib/clients/threads', () => ({ getPublishingLimit: mocks.limit }))
 vi.mock('@/lib/services/token-manager', () => ({
@@ -55,7 +69,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 
-it('shows whether the scheduler is actually running and counts only publications inside the Seoul day', () => {
+it('shows whether each automation is running, and today\'s progress on the home screen', () => {
   mocks.schedulerRunning.mockReturnValue(true)
   const header = render(<HeaderStatus />)
   expect(screen.getByText('게시글 자동화 켜짐')).toBeDefined()
@@ -65,25 +79,12 @@ it('shows whether the scheduler is actually running and counts only publications
   expect(screen.getByText('게시글 자동화 꺼짐')).toBeDefined()
   header.unmount()
 
-  // The test clock is Jan 15 in Seoul; start is Jan 14 at 15:00 UTC.
-  mocks.schedule.mockReturnValue([
-    ['published', '2026-01-14T14:59:59.999Z'],
-    ['published', '2026-01-14T15:00:00.000Z'],
-    ['published', '2026-01-15T14:59:59.999Z'],
-    ['published', '2026-01-15T15:00:00.000Z'],
-    ['failed', null],
-  ].map(([status, published_at], id) => ({
-    id, status, published_at, scheduled_at: '2026-01-15T01:00:00.000Z', text: 'Test', type: 'post',
-  })))
   mocks.pause.mockReturnValue({ reason: 'rate_limit', message: 'Synthetic cooldown' })
   const home = render(<HomePage />)
-  expect(screen.getByText('오늘 게시').nextElementSibling?.textContent).toBe('2')
+  // 홈 맨 위는 진행 현황 — 오늘 목표와 올린 글 수
+  expect(screen.getByText('오늘 목표').nextElementSibling?.textContent).toBe('3개')
+  expect(screen.getByText('올림').nextElementSibling?.textContent).toBe('2')
   expect(screen.getByText('Synthetic cooldown')).toBeDefined()
-  for (const [published_at, count] of [['2026-01-14T15:00:00.000Z', '1'], ['2026-01-15T15:00:00.000Z', '0']]) {
-    mocks.schedule.mockReturnValue([{ id: 1, status: 'published', published_at, text: 'Boundary', type: 'post' }])
-    home.rerender(<HomePage />)
-    expect(screen.getByText('오늘 게시').nextElementSibling?.textContent).toBe(count)
-  }
   mocks.blockedAt.mockReturnValue('2026-01-15T01:00:00.000Z')
   mocks.pause.mockReturnValue({ reason: 'access', message: 'Access paused' })
   home.rerender(<HomePage />)

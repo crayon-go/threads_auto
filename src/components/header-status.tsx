@@ -4,6 +4,8 @@ import { isMockMode } from '@/lib/env'
 import { automationRunning } from '@/lib/scheduler'
 import { tokenStatus } from '@/lib/services/token-status'
 import { apiPause } from '@/lib/api-block'
+import Link from 'next/link'
+import { coupangPendingApproval } from '@/lib/services/schedule-overview'
 
 /**
  * 헤더에 항상 보이는 운영 상태:
@@ -18,6 +20,7 @@ export function HeaderStatus() {
   // 차단 중에는 토큰 칩이 "D-53" 으로 초록불이라 모든 게 정상인 것처럼 보인다.
   // 자동 요청이 중단된 상태를 별도 칩으로 알린다.
   const pause = mock ? null : apiPause()
+  const coupangPending = coupangPendingApproval()
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -38,6 +41,12 @@ export function HeaderStatus() {
         label={automation.replies ? '댓글 자동화 켜짐' : '댓글 자동화 꺼짐'}
         title="스케줄링 관리에서 켜고 끕니다."
       />
+      {coupangPending.length ? (
+        <Link href={`/queue?post=${coupangPending[0].id}#post-${coupangPending[0].id}`} className="hover:underline">
+          <Chip icon={AlertTriangle} color="var(--status-pending)" label={`쿠팡글 승인 필요 ${coupangPending.length}`}
+            title="자동 게시를 켜도 쿠팡글은 승인해야 올라갑니다" />
+        </Link>
+      ) : null}
       {mock ? (
         <Chip icon={FlaskConical} color="var(--c-primary)" label="모의 모드" />
       ) : null}

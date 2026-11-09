@@ -3,6 +3,7 @@
  * 클라이언트 컴포넌트는 이 파일을 쓰지 말고 서버가 넘긴 값을 받는다.
  */
 import { getSettings } from '@/lib/settings'
+import { getDb } from '@/lib/db'
 import { DEFAULT_SETTINGS } from '@/lib/default-settings'
 
 const clamp = (value: number, min: number, max: number, fallback: number) =>
@@ -26,6 +27,19 @@ export function replyGapMs(): [number, number] {
  * "24개면 24개 다 처리하면 되지"). 글 하나가 크게 퍼져 댓글이 수백 개 쌓이는 날 비용이 한 번에 터지지 않게만 막는다.
  */
 export const AUTO_DRAFT_SAFETY_CAP = 100
+
+/** 새 글을 올리고 이 시간 동안은 댓글을 더 자주 본다 — Threads 는 올린 직후의 반응으로 노출을 정한다 (2026-11-09 검토) */
+export const FRESH_POST_HOURS = 3
+export const FRESH_CHECK_MIN = 15
+
+/** 지금 적용할 댓글 확인 주기 (분). 최근 3시간 안에 올린 본글이 있으면 15분, 아니면 설정값 */
+export function effectiveReplyIntervalMin(now = new Date()): { minutes: number; fresh: boolean } {
+  const base = Math.max(5, getSettings().reply_check_interval_min)
+  const since = new Date(now.getTime() - FRESH_POST_HOURS * 3_600_000).toISOString()
+  const fresh = Boolean(getDb().prepare(`SELECT 1 FROM posts WHERE type='post' AND status='published'
+    AND julianday(published_at) >= julianday(?) LIMIT 1`).get(since))
+  return fresh && base > FRESH_CHECK_MIN ? { minutes: FRESH_CHECK_MIN, fresh: true } : { minutes: base, fresh: false }
+}
 
 /** 수집 뒤 자동으로 할 일. draft 가 꺼져 있으면 publish 는 의미가 없다. */
 export function replyAutomation(): { draft: boolean; publish: boolean } {
