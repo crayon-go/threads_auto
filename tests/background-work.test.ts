@@ -255,18 +255,24 @@ describe('pacing replies like a person', () => {
     expect(getPost(auto.id)?.publish_requested_at).not.toBeNull()
   })
 
-  it('leaves an approved reply outside the posting hours out of the queue', async () => {
+  it('queues approved replies made outside the posting hours and posts them in order once the hours open', async () => {
     const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
     // A one-hour window that excludes the current Seoul hour.
     const start = (hour + 1) % 24
     setSettings({ active_hours_start: Math.min(start, 23), active_hours_end: Math.min(start, 23) + 1 })
-    const a = approved('night')
+    const a = approved('night-a')
+    const b = approved('night-b')
     const { publishDue } = await import('../src/lib/scheduler/jobs')
     await publishDue()
     await settleBackgroundWork()
-    // Not queued: the scheduler's own path (which applies the posting hours inside publishPost) handles it.
-    expect(getPost(a.id)).toMatchObject({ publish_requested_at: null })
-    expect(mocks.publish.mock.calls.every((call) => !(call[2] as { manual?: boolean } | undefined)?.manual)).toBe(true)
+    // 밤: 대기열에 자동으로 들어가 기다린다 — 승인 대기로 떨어지지 않는다
+    expect(mocks.publish).not.toHaveBeenCalled()
+    for (const p of [a, b]) expect(getPost(p.id)).toMatchObject({ status: 'approved', publish_request_auto: 1 })
+    // 아침: 시작 시각이 되면 게시 잡이 대기열을 깨워 순서대로 올린다
+    setSettings({ active_hours_start: 0, active_hours_end: 24 })
+    await publishDue()
+    await settleBackgroundWork()
+    expect(mocks.publish.mock.calls.map((x) => x[0])[0]).toBe(a.id)
   })
 
   it('waits 3 to 5 minutes after each reply before the next one, and says when', async () => {

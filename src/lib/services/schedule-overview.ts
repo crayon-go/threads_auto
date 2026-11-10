@@ -6,6 +6,7 @@ import { getDb } from '@/lib/db'
 import { coupangWork } from '@/lib/coupang/posts'
 import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { menuWorkStatus } from '@/lib/services/menu-work-status'
+import { msUntilActiveHours } from '@/lib/services/background-work'
 import type { PostRow } from '@/lib/services/queue'
 import { getSettings } from '@/lib/settings'
 import { effectiveReplyIntervalMin } from '@/lib/reply-settings'
@@ -45,6 +46,8 @@ export type ScheduleOverview = {
   nextReplyCheck: string | null
   /** 새 글 직후라 댓글을 15분마다 보는 중인지 */
   freshReplyCheck: boolean
+  /** 게시 가능 시간이 끝나 아침을 기다리는 자동 답글 수와 다시 시작하는 시각 */
+  held: { replies: number; resumeAt: string | null }
   activity: ActivityItem[]
 }
 
@@ -127,8 +130,17 @@ export function scheduleOverview(now = new Date()): ScheduleOverview {
     lastReplyCheck: last ? last.toISOString() : null,
     nextReplyCheck: next ? next.toISOString() : null,
     freshReplyCheck: interval.fresh,
+    held: heldReplies(now),
     activity: db.prepare(ACTIVITY_SQL).all(12) as ActivityItem[],
   }
+}
+
+/** 게시 가능 시간이 끝나 아침을 기다리는 자동 답글 */
+function heldReplies(now: Date): { replies: number; resumeAt: string | null } {
+  const wait = msUntilActiveHours(now)
+  if (!wait) return { replies: 0, resumeAt: null }
+  const n = (getDb().prepare("SELECT COUNT(*) AS n FROM posts WHERE publish_requested_at IS NOT NULL AND publish_request_auto=1").get() as { n: number }).n
+  return { replies: n, resumeAt: n ? new Date(now.getTime() + wait).toISOString() : null }
 }
 
 /** 승인을 기다리는 쿠팡글 (본문까지 쓴 것). 헤더 경고와 진행 현황이 쓴다 */

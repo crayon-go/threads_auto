@@ -30,7 +30,7 @@ import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetricsIfDue } from '@/lib/services/metrics-autorun'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
-import { requestPublish } from '@/lib/services/background-work'
+import { kickPublishQueue, requestPublish } from '@/lib/services/background-work'
 import { publicationGate } from '@/lib/services/publication-policy'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
@@ -266,7 +266,14 @@ export async function publishDue(): Promise<void> {
   const now = new Date()
   // 게시글 자동화가 꺼져 있으면 승인된 답글만 올린다 (댓글 자동화만 켠 경우)
   const postsOn = isPostAutomationEnabled()
-  const toQueue = dueForPublish(now.toISOString(), 50).filter((post) => post.type === 'reply' && !publicationGate(post, now))
+  // 승인된 답글은 게시 가능 시간 밖이어도 대기열에 넣는다 (자동 표시) — 대기열이 종료 시각에 멈췄다가 다음 날 시작 시각에
+  // 순서대로 이어서 올린다 (2026-11-10 사용자). 예전에는 밤에 만든 답글이 대기열에 못 들어가, 아침에 '2시간 지난 글' 로
+  // 승인 대기에 떨어졌다. 기다리기만 하면 되는 사유(시간대·다른 게시 중)만 넣고, 검토가 필요한 사유는 아래 경로가 처리한다.
+  const toQueue = dueForPublish(now.toISOString(), 50).filter((post) => {
+    if (post.type !== 'reply') return false
+    const gate = publicationGate(post, now)
+    return !gate || gate.kind === 'wait'
+  })
   const queued = new Set(toQueue.map((post) => post.id))
   const due = dueForPublish(now.toISOString(), MAX_PUBLISH_PER_CYCLE + queued.size + (postsOn ? 0 : 50))
     .filter((post) => !queued.has(post.id) && (postsOn || post.type === 'reply')).slice(0, MAX_PUBLISH_PER_CYCLE)
@@ -287,6 +294,8 @@ export async function publishDue(): Promise<void> {
   // 그래도 빠진 답글은 승인 상태라 다음 주기에 다시 들어간다.
   // 자동으로 넣는다고 표시한다 — 게시 가능 시간이 끝나면 대기열이 멈췄다가 아침에 이어서 올린다
   for (const reply of toQueue) requestPublish(reply.id, reply.content_revision, { auto: true })
+  // 밤새 쌓인 자동 답글 — 시작 시각이 되면 대기열을 깨운다 (서버가 밤사이 다시 켜져 타이머를 잃었어도)
+  kickPublishQueue()
   // 올라간 쿠팡글에 링크 이어쓰기가 빠졌으면 (게시 직후 처리가 끊긴 경우) 여기서 챙긴다
   await ensureCoupangLinks().catch((error) => logError('coupang', '링크 이어쓰기를 만들지 못했습니다', { error }))
 }

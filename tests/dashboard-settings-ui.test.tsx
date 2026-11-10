@@ -40,7 +40,7 @@ vi.mock('@/lib/services/schedule-overview', () => ({
       { id: 2, at: '2026-01-15T03:00:00.000Z', coupang: true, status: 'published', text: '쿠팡 글', title: '우산', generating: false, queued: false, error: null },
     ],
     replies: [], running: [], waiting: { posts: 0, replies: 0, publishQueue: 0 }, coupangPending: [],
-    lastReplyCheck: null, nextReplyCheck: null, freshReplyCheck: false, activity: [],
+    lastReplyCheck: null, nextReplyCheck: null, freshReplyCheck: false, held: { replies: 0, resumeAt: null }, activity: [],
   }),
 }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))

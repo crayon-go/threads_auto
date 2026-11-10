@@ -90,6 +90,12 @@ function startReplyGap(random = Math.random) {
  * 다음 차례를 가져간다. 다른 곳에서 올리는 중이면 가져가지 않는다 — 게시는 한 번에 하나, 순서대로.
  * 맨 앞이 답글인데 쉬는 시간이 남았으면 그만큼 기다리라고 돌려준다.
  */
+/** 대기열에 남은 것이 있고 지금 올릴 수 있는 시간이면 대기열을 돌린다 (이미 돌고 있으면 그대로) */
+export function kickPublishQueue(): void {
+  const waiting = getDb().prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL AND publish_started_at IS NULL LIMIT 1').get()
+  if (waiting && !msUntilActiveHours()) inBackground(drainPublishes)
+}
+
 /** 지금이 게시 가능 시간 밖이면 다음 시작까지 남은 ms, 안이면 0 */
 export function msUntilActiveHours(now = new Date()): number {
   const { active_hours_start: start, active_hours_end: end } = getSettings()

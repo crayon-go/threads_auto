@@ -114,6 +114,8 @@ export function LiveStatus({ o, automation, startHour, endHour, now = new Date()
   // 지금 한 줄 — 하고 있는 일, 없으면 다음 일
   const headline = !schedulerOn
     ? { tone: 'var(--status-draft)', text: '게시글·댓글 자동화가 모두 꺼져 있어 아무것도 자동으로 돌지 않습니다', sub: '아래 스위치로 켜세요' }
+    : o.held.replies && o.held.resumeAt
+      ? { tone: 'var(--status-pending)', text: `게시 가능 시간이 끝나 답글 ${o.held.replies}개가 기다리는 중`, sub: `${formatSeoul(o.held.resumeAt)}에 순서대로 이어서 올립니다` }
     : o.running.length
       ? { tone: 'var(--status-publishing)', text: `지금 ${o.running.join(' · ')}`, sub: null }
       : !automation.posts

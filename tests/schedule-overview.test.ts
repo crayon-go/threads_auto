@@ -37,4 +37,15 @@ describe('schedule overview', () => {
     setSettings({ last_planned_date: '2026-01-14' })
     expect(scheduleOverview()).toMatchObject({ planned: false, target: null })
   })
+
+  it('says how many automatic replies are waiting for the morning when the posting hours are over', () => {
+    // 가짜 시각은 한국 21:00 — 게시 가능 시간을 9~10시로 두면 지금은 닫혀 있다
+    setSettings({ active_hours_start: 9, active_hours_end: 10 })
+    insert({ type: 'reply', status: 'approved', text: '답글', publish_requested_at: '2026-01-15T11:00:00Z', publish_request_auto: 1 })
+    insert({ type: 'reply', status: 'approved', text: '사람이 누른 답글', publish_requested_at: '2026-01-15T11:01:00Z', publish_request_auto: 0 })
+    const o = scheduleOverview()
+    expect(o.held).toEqual({ replies: 1, resumeAt: '2026-01-16T00:00:00.000Z' })
+    setSettings({ active_hours_start: 8, active_hours_end: 23 })
+    expect(scheduleOverview().held).toEqual({ replies: 0, resumeAt: null })
+  })
 })
