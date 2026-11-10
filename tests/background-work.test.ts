@@ -113,7 +113,8 @@ it('cancels requests that have not started and leaves running ones alone', async
   expect(backgroundStatus().batch).toMatchObject({ total: 2, done: 2 })
 })
 
-it('resumes unconfirmed local publication requests but does not reissue an interrupted paid draft', async () => {
+it('resumes queued publication and makes an interrupted draft again when no result was saved', async () => {
+  // 서버를 껐다 켜도 이어서 (2026-11-10 사용자) — 만들다 끊긴 초안은 다시 대기열에 넣는다 (AI 호출이 한 번 더 들 수 있다)
   const id = comment('1')
   db.prepare(`UPDATE incoming_replies SET draft_requested_at='2026-01-01T00:00:00Z', draft_started_at='2026-01-01T00:00:00Z' WHERE id=?`).run(id)
   const a = approved('a')
@@ -124,9 +125,24 @@ it('resumes unconfirmed local publication requests but does not reissue an inter
   resumeBackgroundWork()
   await tick()
   await settleBackgroundWork()
-  expect(mocks.draft).not.toHaveBeenCalled()
+  expect(mocks.draft).toHaveBeenCalledExactlyOnceWith(id)
   expect(mocks.publish).toHaveBeenCalledExactlyOnceWith(a.id, a.content_revision, { manual: true })
-  expect(getReply(id)).toMatchObject({ draft_outcome: 'failed', draft_requested_at: null, draft_error: expect.stringContaining('자동 재시도하지 않았습니다') })
+  expect(getReply(id)).toMatchObject({ draft_requested_at: null, draft_started_at: null })
+})
+
+it('clears in-progress marks at once when the server has just started', async () => {
+  const id = comment('fresh')
+  // 방금(1분 전) 시작한 것도 — 서버가 막 켜졌으면 이 프로세스에서 도는 일이 없다
+  db.prepare(`UPDATE incoming_replies SET draft_requested_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 minute'), draft_started_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 minute') WHERE id=?`).run(id)
+  mocks.draft.mockReset().mockResolvedValue({ ok: true, postId: 1, text: 'x', mocked: false })
+  resumeBackgroundWork()
+  await tick()
+  await settleBackgroundWork()
+  expect(mocks.draft).not.toHaveBeenCalled()
+  resumeBackgroundWork({ boot: true })
+  await tick()
+  await settleBackgroundWork()
+  expect(mocks.draft).toHaveBeenCalledExactlyOnceWith(id)
 })
 
 it('contains detached task failures and records the interruption', async () => {

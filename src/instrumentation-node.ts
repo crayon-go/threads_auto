@@ -30,6 +30,14 @@ if (!globalThis.__threadsAutoBooted) {
     .then((m) => m.startMetricsAutoCollect())
     .catch((err) => console.error('[boot] 지표 자동 수집 시작 실패', err))
 
+  // 꺼지기 전에 하던 일을 이어서 한다 — 대기열·사진 변형·사진 검사·쿠팡 작업 (2026-11-10).
+  // 서버가 다 뜬 뒤에 돌도록 조금 기다린다
+  setTimeout(() => {
+    import('@/lib/services/boot-resume')
+      .then((m) => m.resumeAfterRestart())
+      .catch((err) => console.error('[boot] 이어서 하기 실패', err))
+  }, 5_000).unref?.()
+
   if (isSchedulerEnabled()) {
     // 잡 등록 + 부팅 직후 따라잡기(그날 계획, publishing 갇힌 글 정리)
     import('@/lib/scheduler')

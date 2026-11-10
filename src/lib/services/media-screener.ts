@@ -19,6 +19,7 @@ import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } from '@/lib/clients/claude'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
+import { clearResume, loadResume, saveResume } from '@/lib/services/resume-state'
 import { CATEGORY_KEYS, isCategoryKey, type CategoryKey } from '@/lib/media/categories'
 import { fileDigest } from '@/lib/media/file-hash'
 import { assetLifecycleError, invalidateAssetPosts, recheck } from '@/lib/services/media-manager'
@@ -435,6 +436,8 @@ export function startBulkScreen(): { started: boolean; pending: number } {
 
   const run = { running: true, total: pending, done: 0, failed: 0, cancelling: false }
   globalThis.__threadsAutoScreenRun = run
+  // 서버가 꺼져도 켜질 때 이어서 검사하도록 적어 둔다 (끝나거나 취소하면 지운다)
+  saveResume('bulk-screen', { startedAt: new Date().toISOString() })
   void (async () => {
     try {
       // 회차를 나눠 돈다 — 한 배치가 실패해도 다음 배치가 이어서 진행된다.
@@ -451,9 +454,19 @@ export function startBulkScreen(): { started: boolean; pending: number } {
       logError('media', '전체 사진 검사 중 예외', { error: e })
     } finally {
       run.running = false
+      clearResume('bulk-screen')
     }
   })()
   return { started: true, pending }
+}
+
+/** 켜질 때 — 꺼지기 전에 돌던 전체 검사를 남은 사진부터 이어서 한다 */
+export function resumeBulkScreen(): boolean {
+  if (!loadResume('bulk-screen')) return false
+  clearResume('bulk-screen')
+  const r = startBulkScreen()
+  if (r.started) logInfo('media', `서버를 다시 켜 사진 검사를 이어서 합니다 (남은 ${r.pending}장)`)
+  return r.started
 }
 
 /** 전체 검사를 멈춘다. 지금 보내 둔 몇 장은 끝까지 받고 멈춘다. */

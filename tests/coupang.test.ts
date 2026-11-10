@@ -282,6 +282,19 @@ describe('coupang posts', () => {
     expect(posts.listCoupangPosts()[0]).toMatchObject({ id: made.id, link: { id: link.id, status: 'approved' } })
   })
 
+  it('runs an interrupted manual coupang task again when the server starts', async () => {
+    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
+    aiAnswers(0)
+    posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
+    const { saveResume, loadResume } = await import('@/lib/services/resume-state')
+    // 꺼지기 전에 '쿠팡글 만들기' 가 돌고 있었다
+    saveResume('coupang-task', { type: 'create', keyword: '우산' })
+    expect(posts.resumeCoupangTask()).toBe(true)
+    await vi.waitFor(() => expect(posts.coupangWork().running).toBeNull())
+    expect(posts.listCoupangPosts()).toHaveLength(1)
+    expect(loadResume('coupang-task')).toBeNull()
+  })
+
   it('does not let the normal regenerate rewrite a coupang post', async () => {
     const { regeneratePost } = await import('../src/lib/services/content-generator')
     const r = createDraft({ type: 'post', text: '쿠팡글 본문', generated_by: 'ai' }, { forceStatus: 'pending' })

@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { logInfo } from '@/lib/activity-log'
 import { clearCoupangCredentials, setCoupangCredentials } from '@/lib/coupang/credentials'
-import { createCoupangPost, repickCoupangPost, runCoupangWork } from '@/lib/coupang/posts'
+import { runCoupangTask, runCoupangWork } from '@/lib/coupang/posts'
 import { checkCoupangLogin, clearCoupangLoginBackoff, coupangBusy } from '@/lib/coupang/session'
 
 export type CoupangActionResult = { ok: boolean; message: string }
@@ -65,10 +65,7 @@ export async function createCoupangPostAction(_prev: CoupangActionResult | null,
   if (!parsed.success) return { ok: false, message: '검색어는 30자까지 입력할 수 있습니다.' }
   const { keyword, angle } = parsed.data
   if (coupangBusy()) return BUSY
-  const started = runCoupangWork('쿠팡글 만들기', async () => {
-    const r = await createCoupangPost({ keyword: keyword || undefined, angle: angle === 'auto' ? undefined : angle })
-    return r.ok ? { ok: true, message: `쿠팡글 #${r.id} 을 승인 큐에 넣었습니다.` } : { ok: false, error: r.error }
-  })
+  const started = runCoupangTask({ type: 'create', keyword: keyword || undefined, angle: angle === 'auto' ? undefined : angle })
   if (!started) return BUSY
   refresh()
   return { ok: true, message: '상품을 고르고 있습니다. 1~3분 걸립니다.' }
@@ -77,11 +74,7 @@ export async function createCoupangPostAction(_prev: CoupangActionResult | null,
 /** 쿠팡 실적(최근 30일)을 지금 받아 온다 */
 export async function refreshCoupangReportAction(): Promise<CoupangActionResult> {
   if (coupangBusy()) return BUSY
-  const started = runCoupangWork('쿠팡 실적 받기', async () => {
-    const { fetchCoupangReport } = await import('@/lib/coupang/report')
-    const r = await fetchCoupangReport()
-    return r.ok ? { ok: true, message: `쿠팡 실적을 받았습니다 (${r.days}일).` } : { ok: false, error: r.error }
-  })
+  const started = runCoupangTask({ type: 'report' })
   if (!started) return BUSY
   refresh()
   return { ok: true, message: '쿠팡 실적을 받아 오는 중입니다. 1분 안팎 걸립니다.' }
@@ -92,10 +85,7 @@ export async function repickCoupangPostAction(postId: number, keyword: string): 
   if (!Number.isSafeInteger(postId) || postId <= 0) return { ok: false, message: '화면을 새로고침하고 다시 시도하세요.' }
   if (keyword.length > 30) return { ok: false, message: '검색어는 30자까지 입력할 수 있습니다.' }
   if (coupangBusy()) return BUSY
-  const started = runCoupangWork(`쿠팡글 #${postId} 다른 상품으로`, async () => {
-    const r = await repickCoupangPost(postId, { keyword: keyword.trim() || undefined })
-    return r.ok ? { ok: true, message: `쿠팡글 #${postId} 의 상품을 바꿨습니다. 승인 큐에서 다시 확인하세요.` } : { ok: false, error: r.error }
-  })
+  const started = runCoupangTask({ type: 'repick', postId, keyword: keyword.trim() || undefined })
   if (!started) return BUSY
   refresh()
   return { ok: true, message: '다른 상품을 고르고 있습니다. 1~3분 걸립니다.' }

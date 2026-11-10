@@ -11,6 +11,7 @@
  */
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
+import { clearResume, loadResume, saveResume } from '@/lib/services/resume-state'
 import { withAiContext } from '@/lib/services/ai-usage'
 import { beginGeneration, endGeneration, generationIsCurrent } from '@/lib/services/post-safety'
 import { createDraft } from '@/lib/services/composer'
@@ -299,4 +300,46 @@ export function runCoupangWork(label: string, job: () => Promise<{ ok: boolean; 
     .catch((e) => { w.lastError = e instanceof Error ? e.message : String(e) })
     .finally(() => { w.running = null; w.startedAt = null; w.lastDoneAt = nowIso() })
   return true
+}
+
+/* ── 서버를 껐다 켜도 이어서 (2026-11-10) ───────────────────────── */
+
+/** 이어서 할 수 있는 쿠팡 수동 작업. 로그인 확인은 사람이 창을 보고 하는 일이라 넣지 않는다 */
+export type CoupangTask =
+  | { type: 'create'; keyword?: string; angle?: CoupangAngle }
+  | { type: 'repick'; postId: number; keyword?: string }
+  | { type: 'report' }
+
+const TASK_LABEL = (t: CoupangTask) => t.type === 'create' ? '쿠팡글 만들기' : t.type === 'repick' ? `쿠팡글 #${t.postId} 다른 상품으로` : '쿠팡 실적 받기'
+
+async function runTask(t: CoupangTask): Promise<{ ok: boolean; error?: string; message?: string }> {
+  if (t.type === 'create') {
+    const r = await createCoupangPost({ keyword: t.keyword, angle: t.angle })
+    return r.ok ? { ok: true, message: `쿠팡글 #${r.id} 을 승인 큐에 넣었습니다.` } : { ok: false, error: r.error }
+  }
+  if (t.type === 'repick') {
+    const r = await repickCoupangPost(t.postId, { keyword: t.keyword })
+    return r.ok ? { ok: true, message: `쿠팡글 #${t.postId} 의 상품을 바꿨습니다. 승인 큐에서 다시 확인하세요.` } : { ok: false, error: r.error }
+  }
+  const { fetchCoupangReport } = await import('./report')
+  const r = await fetchCoupangReport()
+  return r.ok ? { ok: true, message: `쿠팡 실적을 받았습니다 (${r.days}일).` } : { ok: false, error: r.error }
+}
+
+/** 쿠팡 수동 작업을 뒤에서 돌린다. 끝날 때까지 DB 에 적어 두어, 서버가 꺼지면 켜질 때 다시 한다 */
+export function runCoupangTask(task: CoupangTask): boolean {
+  saveResume('coupang-task', task)
+  const started = runCoupangWork(TASK_LABEL(task), () => runTask(task).finally(() => clearResume('coupang-task')))
+  if (!started) clearResume('coupang-task')
+  return started
+}
+
+/** 켜질 때 — 꺼지기 전에 돌던 쿠팡 작업을 다시 한다 */
+export function resumeCoupangTask(): boolean {
+  const task = loadResume<CoupangTask>('coupang-task')
+  if (!task) return false
+  clearResume('coupang-task')
+  const started = runCoupangTask(task)
+  if (started) logInfo('coupang', `서버를 다시 켜 '${TASK_LABEL(task)}' 를 이어서 합니다`)
+  return started
 }

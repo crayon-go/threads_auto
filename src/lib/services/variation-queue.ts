@@ -30,6 +30,7 @@ import {
 import { USABLE_SCREEN_SQL } from '@/lib/services/media-screener'
 import { bindActiveVariantToPendingPosts } from '@/lib/services/media-bindings'
 import { recoverStuckVariations, type VariationFix, type VariationRefine } from '@/lib/services/media-variants'
+import { clearResume, loadResume, saveResume } from '@/lib/services/resume-state'
 
 /** 동시에 돌리는 변형 수. Azure 기본 쿼터(분당 5장)와 1장당 ~2분을 곱하면 여유가 있다. */
 export const VARIATION_CONCURRENCY = 5
@@ -161,6 +162,7 @@ export function enqueueVariation(
       controller: new AbortController(),
     })
   }
+  persistQueue()
   // Let a requesting generator unwind its temporary reservation/lease before starting paid work.
   setTimeout(pump, 0)
 
@@ -179,6 +181,7 @@ export function cancelVariation(assetId: number): { ok: boolean; message: string
   if (!job) return { ok: false, message: '진행 중인 변형이 없습니다.' }
   if (job.state === 'queued') {
     s.jobs.delete(assetId)
+    persistQueue()
     pump()
     return { ok: true, message: '대기열에서 뺐습니다.' }
   }
@@ -202,6 +205,7 @@ export function cancelAllVariations(): { ok: boolean; message: string; cancelled
       running++
     }
   }
+  persistQueue()
   logInfo('media', `변형 모두 취소: 대기 ${queued}장 제거, 진행 중 ${running}장 중단`)
   return {
     ok: true,
@@ -285,8 +289,51 @@ async function runJob(job: Job) {
     remember({ assetId: job.assetId, ok: false, message: '변형 중 예외가 났습니다. 로그를 확인하세요.' })
   } finally {
     s.jobs.delete(job.assetId)
+    persistQueue()
     pump()
   }
+}
+
+/* ── 서버를 껐다 켜도 이어서 ─────────────────────────────────── */
+
+type SavedJob = { assetId: number; force: boolean; refine: VariationRefine | null; fix: VariationFix | null }
+
+/** 대기열을 DB 에 적어 둔다 — 서버가 꺼지면 메모리의 대기열은 사라진다 */
+function persistQueue(): void {
+  const jobs: SavedJob[] = [...state().jobs.values()].map((j) => ({ assetId: j.assetId, force: j.force, refine: j.refine, fix: j.fix }))
+  try {
+    if (jobs.length) saveResume('variation-queue', jobs)
+    else clearResume('variation-queue')
+  } catch {
+    // 기록에 실패해도 변형 작업은 계속한다
+  }
+}
+
+/**
+ * 켜질 때 — 꺼지기 전 대기열(돌던 것 포함)을 다시 넣는다. AI 티로 '다시 만드는 중' 이던 사진은
+ * 다시 만든 변형본이 이미 있으면 검사만 다시 하고(한 번만 다시 만든다), 없으면 다시 만들기를 다시 넣는다.
+ */
+export async function restoreVariationQueue(): Promise<{ requeued: number; rescreened: number }> {
+  recoverStuckVariations()
+  let requeued = 0
+  for (const j of loadResume<SavedJob[]>('variation-queue') ?? []) {
+    if (enqueueVariation(j.assetId, { force: j.force, refine: j.refine ?? undefined, fix: j.fix ?? undefined }).ok) requeued++
+  }
+  let rescreened = 0
+  const retrying = getDb().prepare(`SELECT a.*, (SELECT MAX(v.created_at) FROM media_variants v WHERE v.id=a.active_variant_id) AS variant_at
+    FROM media_assets a WHERE a.ai_look_state='retrying' AND a.deleted_at IS NULL`).all() as (MediaAssetRow & { variant_at: string | null })[]
+  for (const a of retrying) {
+    if (state().jobs.has(a.id)) continue
+    const remade = a.variant_at && a.ai_look_retried_at && Date.parse(a.variant_at) > Date.parse(a.ai_look_retried_at)
+    if (remade) {
+      await finishAiLookRetry(a.id, { status: 'created', path: '' })
+      rescreened++
+    } else if (enqueueVariation(a.id, { force: true, fix: { aiLook: a.ai_look_reason ?? 'AI 로 만든 티가 납니다.' } }).ok) {
+      requeued++
+    }
+  }
+  if (requeued || rescreened) logInfo('media', `서버를 다시 켜 사진 변형 ${requeued}장을 이어서 하고, ${rescreened}장은 다시 검사했습니다`)
+  return { requeued, rescreened }
 }
 
 function describe(r: VariationOutcome, filename: string, refine: boolean): { ok: boolean; message: string } {

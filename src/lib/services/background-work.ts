@@ -391,16 +391,23 @@ export const backgroundActive = (s: BackgroundStatus) =>
   s.publishOrder.length + s.draftOrder.length + s.drafting.length + s.candidateBatches + s.generating > 0
 
 /** 서버가 꺼졌다 켜져 멈춘 요청을 이어서 처리한다. 화면을 그릴 때 부른다. */
-export function resumeBackgroundWork(): void {
+/**
+ * @param opts.boot 서버가 막 켜졌다 — 이 프로세스에서 돌던 일이 없으니 '하는 중' 표시는 모두 지난 프로세스가 남긴 것이다.
+ *   기다리지 않고 바로 정리하고, 만들다 끊긴 초안은 다시 대기열에 넣어 이어서 만든다 (2026-11-10 사용자: 껐다 켜도 이어서).
+ */
+export function resumeBackgroundWork(opts: { boot?: boolean } = {}): void {
   const db = getDb()
-  recoverStuckGeneration()
+  recoverStuckGeneration(opts.boot ? 0 : undefined)
   // 게시 하나·초안 하나는 몇 분 안에 끝난다. 그보다 오래 '하는 중' 이면 지난 프로세스가 남긴 것이다
-  const stale = `julianday('now','-${STALE_MINUTES} minutes')`
-  if (!runtime.drafting) db.prepare(`UPDATE incoming_replies SET draft_started_at=NULL,draft_requested_at=NULL,draft_finished_at=${SQL_NOW},
-    draft_outcome=CASE WHEN EXISTS(SELECT 1 FROM posts p WHERE p.id=incoming_replies.replied_post_id AND trim(p.text)<>'' AND p.status<>'rejected') THEN 'made' ELSE 'failed' END,
-    draft_error=CASE WHEN EXISTS(SELECT 1 FROM posts p WHERE p.id=incoming_replies.replied_post_id AND trim(p.text)<>'' AND p.status<>'rejected') THEN NULL
-      ELSE '초안 생성이 중단되어 결과를 확인할 수 없습니다. 중복 호출을 피하려고 자동 재시도하지 않았습니다. 기존 결과를 확인한 뒤 직접 다시 요청하세요.' END
-    WHERE julianday(draft_started_at) < ${stale}`).run()
+  const stale = opts.boot ? "julianday('now','+1 minute')" : `julianday('now','-${STALE_MINUTES} minutes')`
+  if (!runtime.drafting) {
+    // 이미 초안이 저장됐으면 끝난 것으로, 아니면 대기열 맨 앞으로 되돌려 다시 만든다 (AI 호출이 한 번 더 들 수는 있다)
+    db.prepare(`UPDATE incoming_replies SET draft_started_at=NULL,draft_requested_at=NULL,draft_finished_at=${SQL_NOW},
+      draft_outcome='made', draft_error=NULL
+      WHERE julianday(draft_started_at) < ${stale}
+        AND EXISTS(SELECT 1 FROM posts p WHERE p.id=incoming_replies.replied_post_id AND trim(p.text)<>'' AND p.status<>'rejected')`).run()
+    db.prepare(`UPDATE incoming_replies SET draft_started_at=NULL WHERE julianday(draft_started_at) < ${stale}`).run()
+  }
   if (!runtime.publishing) {
     db.prepare(`UPDATE posts SET status='failed',publication_uncertain=1,
       error='게시 작업이 중단되어 실제 게시 여부 확인이 필요합니다. 자동 재게시하지 않습니다.',updated_at=${SQL_NOW}
