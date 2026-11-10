@@ -207,3 +207,13 @@ it('keeps friendly follow-back replies but asks for them to be worded differentl
   fake.result = { ...valid, text: '와줘서 고마워요! 저도 팔로우하러 갈게요' }
   expect(await generateReplyText({ ...input, replyText: '스하리!' })).not.toHaveProperty('reviewReason')
 })
+
+it('tells the model when the comment came and that the reply goes up later, so it avoids time-bound lines', async () => {
+  // 밤 23:04 '잘자' 댓글에 다음 날 아침 08:05 에 답한다
+  await generateReplyText({ ...input, replyText: '오늘도 고생했어 잘자', commentedAt: '2026-11-09T14:04:00Z', now: new Date('2026-11-09T23:05:00Z') })
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(prompt).toContain('- 댓글이 달린 때: 2026-11-09 23:04 (월요일, 밤')
+  expect(prompt).toContain('- 지금: 2026-11-10 08:05 (화요일, 오전')
+  expect(prompt).toContain('"자러 갈게", "잘 자", "좋은 아침"')
+  expect(prompt).toContain('늦게 봤어요!')
+})

@@ -30,7 +30,8 @@ import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
 import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
 import { collectMetricsIfDue } from '@/lib/services/metrics-autorun'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
-import { kickPublishQueue, requestPublish } from '@/lib/services/background-work'
+import { kickPublishQueue, msUntilActiveHours, requestPublish } from '@/lib/services/background-work'
+import { refreshOvernightReplies, todayOpenedAt } from '@/lib/services/reply-freshness'
 import { publicationGate } from '@/lib/services/publication-policy'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
@@ -371,10 +372,18 @@ export async function checkReplies(): Promise<void> {
   if (!hasToken() && !isMockMode()) return
   if (apiPause('replies')) return
 
+  // 아침: 게시 시작 전에 만들어 두고 못 올린 자동 답글은 지금 시각에 맞게 다시 만든다 (주기와 상관없이 먼저)
+  const refreshed = refreshOvernightReplies()
+  const open = !msUntilActiveHours()
+  if (refreshed && open) await draftAutomatically()
+
   // 새 글을 올린 뒤 3시간은 15분마다 — 첫 반응에 빨리 답할수록 노출이 늘어난다
   const intervalMs = effectiveReplyIntervalMin().minutes * 60_000
   const last = parseDbTime(settings.last_reply_check_at)
-  if (last && Date.now() - last.getTime() < intervalMs) return
+  // 게시가 열린 뒤 첫 확인은 주기를 기다리지 않는다 — 밤새 모은 댓글에 아침 시각으로 바로 초안을 만든다
+  const opened = parseDbTime(todayOpenedAt())
+  const firstSinceOpen = Boolean(opened && last && last.getTime() < opened.getTime())
+  if (last && !firstSinceOpen && Date.now() - last.getTime() < intervalMs) return
 
   // 확인했다는 사실을 먼저 남긴다 — 중간에 실패해도 다음 주기까지 쉬게 해서
   // API 오류가 반복되는 동안 10분마다 같은 실패를 되풀이하지 않는다.
@@ -382,10 +391,19 @@ export async function checkReplies(): Promise<void> {
 
   await fetchNewReplies()
 
-  // 설정 → 댓글 자동화. 끄면 초안은 받은 댓글 화면의 버튼으로만 만든다.
-  // 새 댓글 전부를 오래된 순서로 하나씩 만든다 (2026-11-08 사용자 결정 — 예전에는 확인 한 번에 5개까지였다).
-  // 자동 게시면 만든 초안이 승인 상태가 되고, 게시 잡이 2분마다 대기열에 넣어 수동 답글과 같은 무작위 간격으로
-  // 앞의 답글이 올라간 뒤에 다음 답글을 올린다 (background-work.ts claimPublish).
+  // 게시 가능 시간 밖에서는 모으고 판정만 한다 — 밤에 쓴 "자러 갈게" 가 아침에 올라가지 않게 (2026-11-10 사용자).
+  // 밤에 모은 댓글은 아침 첫 확인에서 그 시각에 맞게 초안을 만든다.
+  if (!open) return
+  await draftAutomatically()
+}
+
+/**
+ * 설정 → 댓글 자동화. 끄면 초안은 받은 댓글 화면의 버튼으로만 만든다.
+ * 새 댓글 전부를 오래된 순서로 하나씩 만든다 (2026-11-08 사용자 결정 — 예전에는 확인 한 번에 5개까지였다).
+ * 자동 게시면 만든 초안이 승인 상태가 되고, 게시 잡이 2분마다 대기열에 넣어 수동 답글과 같은 무작위 간격으로
+ * 앞의 답글이 올라간 뒤에 다음 답글을 올린다 (background-work.ts claimPublish).
+ */
+async function draftAutomatically(): Promise<void> {
   const auto = replyAutomation()
   if (!auto.draft || apiPause('replies')) return
   const drafts = await draftPendingReplies(AUTO_DRAFT_SAFETY_CAP, { autoPublish: auto.publish })

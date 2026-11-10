@@ -920,6 +920,7 @@ export async function draftReplyFor(
     declined: recentDeclinedReplies(),
     recentMine: recentOwnReplies(),
     media,
+    commentedAt: reply.timestamp ?? reply.fetched_at,
   })
   if (!gen.ok && gen.outcome !== 'unknown' && gen.outcome !== 'invalid_output') return { ok: false, error: gen.error }
   const inspectionError = gen.ok ? '' : `Claude ${gen.outcome}: ${gen.error} 자동 재시도를 중단했습니다. 비용이 발생했을 수 있습니다. 빈 답글을 직접 작성하거나 초기화한 뒤 다시 생성을 요청하세요.`

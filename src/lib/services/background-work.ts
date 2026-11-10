@@ -15,7 +15,7 @@
 import { after } from 'next/server'
 import { getDb } from '@/lib/db'
 import { logWarn } from '@/lib/activity-log'
-import { SQL_NOW, seoulDateKey, seoulParts, seoulToUtc } from '@/lib/time'
+import { SQL_NOW, seoulDateKey, seoulParts, seoulToUtc, toIso } from '@/lib/time'
 import { getSettings } from '@/lib/settings'
 import { recoverStuckGeneration } from './generation-recovery'
 import { replyGapMs } from '@/lib/reply-settings'
@@ -111,8 +111,11 @@ function claimPublish(): QueuedPost | { waitMs: number } | null {
     if (db.prepare('SELECT 1 FROM posts WHERE publish_started_at IS NOT NULL LIMIT 1').get()) return null
     // 게시 가능 시간 밖이면 자동으로 넣은 것(자동 답글)은 아침까지 두고, 사람이 누른 것만 올린다
     const closed = msUntilActiveHours()
+    // 열려 있어도, 오늘 열리기 전에 만든 자동 답글은 올리지 않는다 — 댓글 확인이 지금 시각에 맞게 다시 만든다 (reply-freshness)
+    const opened = closed ? null : toIso(seoulToUtc(seoulDateKey(), getSettings().active_hours_start, 0))
     const next = db.prepare(`SELECT id,type,status,content_revision,publish_request_revision FROM posts
-      WHERE publish_requested_at IS NOT NULL ${closed ? 'AND publish_request_auto=0' : ''}
+      WHERE publish_requested_at IS NOT NULL ${closed ? 'AND publish_request_auto=0'
+        : `AND NOT (publish_request_auto=1 AND type='reply' AND julianday(COALESCE(content_checked_at, created_at)) < julianday('${opened}'))`}
       ORDER BY publish_requested_at, id LIMIT 1`).get() as QueuedPost | undefined
     if (!next) {
       const waiting = closed && db.prepare('SELECT 1 FROM posts WHERE publish_requested_at IS NOT NULL LIMIT 1').get()
