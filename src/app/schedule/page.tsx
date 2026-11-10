@@ -73,7 +73,7 @@ export default async function SchedulePage() {
                 ))}
               </span>
             </Rule>
-            <Rule label="상품">날씨·시기·올라갈 시간대에 맞춰 AI 가 검색어를 고르고, 리뷰 {PICK_RULES.minRatingCount}개·평점 {PICK_RULES.minRating} 이상, {PICK_RULES.minPrice.toLocaleString('ko-KR')}~{PICK_RULES.maxPrice.toLocaleString('ko-KR')}원 중 많이 팔린 것</Rule>
+            <Rule label="상품">쿠팡 골드박스·패션·로켓프레시 베스트와, 날씨·시기·올라갈 시간대에 맞춰 AI 가 고른 검색어 결과 중 평점 {PICK_RULES.minRating} 이상, {PICK_RULES.minPrice.toLocaleString('ko-KR')}~{PICK_RULES.maxPrice.toLocaleString('ko-KR')}원에서 많이 팔린 것</Rule>
             <Rule label="승인">승인 큐에서 승인 → 올라가면 대가성 문구·링크 이어쓰기 자동</Rule>
           </StrategyCard>
 

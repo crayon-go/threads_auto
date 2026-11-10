@@ -32,9 +32,22 @@ export type CoupangProduct = {
   filtered?: boolean
 }
 
+/**
+ * 쿠팡파트너스 링크 생성 화면의 베스트 목록 (실측 2026-11-10): GET /api/v1/discovery/{list}?limit=20 — 20개씩
+ * 화면에 있는 목록은 이 셋뿐이다 — 골드박스(오늘의 특가), 패션 베스트, 로켓프레시 베스트.
+ */
+export const BEST_LISTS = {
+  goldbox: '골드박스 특가',
+  fashion: '패션 베스트',
+  'rocket-fresh': '로켓프레시 베스트',
+} as const
+export type BestList = keyof typeof BEST_LISTS
+
 /** 상품 고르기가 쓰는 쿠팡 창구. 테스트·mock 모드에서는 가짜를 꽂는다. */
 export type CoupangClient = {
   search(keyword: string): Promise<CoupangProduct[]>
+  /** 베스트 목록 — 많이 팔리는 순서 그대로 */
+  discover?(list: BestList): Promise<CoupangProduct[]>
   /** 검색에서 받은 상품의 단축 링크 (https://link.coupang.com/a/…) */
   issue(product: CoupangProduct): Promise<string>
   close(): Promise<void>
@@ -105,6 +118,18 @@ export async function openCoupangClient(): Promise<CoupangClient> {
       if (res.status() !== 200) throw new Error(`쿠팡 검색 ${res.status()}: ${keyword}`)
       const body = (await res.json()) as { rCode?: unknown; rMessage?: string; data?: { products?: CoupangProduct[] } }
       if (!rCodeOk(body)) throw new Error(`쿠팡 검색 오류 (${String(body.rCode)} ${body.rMessage ?? ''}): ${keyword}`)
+      return Array.isArray(body.data?.products) ? body.data.products : []
+    },
+    async discover(list) {
+      // 화면이 여는 그대로 받는다 — 서버는 목록마다 20개까지만 준다 (limit 을 늘려도 20개, 2026-11-10 실측)
+      const pattern = new RegExp(`/api/v1/discovery/${list}$`)
+      const response = page.waitForResponse((res) => pattern.test(new URL(res.url()).pathname) && res.request().method() === 'GET', { timeout: 30_000 })
+      await pause()
+      await page.goto(`https://partners.coupang.com/#affiliate/ws/best/${list}`, { waitUntil: 'load', timeout: 60_000 })
+      const res = await response
+      if (res.status() !== 200) throw new Error(`쿠팡 베스트 목록 ${res.status()}: ${list}`)
+      const body = (await res.json()) as { rCode?: unknown; data?: { products?: CoupangProduct[] } }
+      if (!rCodeOk(body)) throw new Error(`쿠팡 베스트 목록 오류: ${list}`)
       return Array.isArray(body.data?.products) ? body.data.products : []
     },
     async issue(product) {

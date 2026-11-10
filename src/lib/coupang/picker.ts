@@ -1,9 +1,10 @@
 /**
  * 쿠팡글의 상품 고르기와 본문 쓰기.
  *
- * 쿠팡파트너스 화면에는 '많이 팔리는 상품 목록' 이 없고 검색만 된다 (naver_blog 실측). 그래서
- * 1. AI 가 지금 계절·생활 흐름에 사람들이 많이 살 만한 검색어를 고른다 (가끔 승무원 시절 경험과 엮는다)
- * 2. 쿠팡에서 검색해 품절·성인·리뷰 적음·평점 낮음·가격대 밖·효능을 말하게 되는 상품을 뺀다
+ * 후보는 두 군데서 모은다.
+ * 1. 쿠팡 베스트 목록 — 골드박스(오늘의 특가)·패션 베스트·로켓프레시 베스트 (2026-11-10 추가, 순위가 곧 판매량)
+ * 2. AI 가 지금 계절·날씨·생활 흐름에 사람들이 많이 살 만한 검색어를 골라 쿠팡에서 검색한 결과 (가끔 승무원 경험과 엮는다)
+ * 둘 다 품절·성인·리뷰 적음·평점 낮음·가격대 밖·효능을 말하게 되는 상품을 뺀다
  * 3. 리뷰 수와 평점으로 많이 팔린 상품부터 줄 세워 AI 가 하나를 고르고 같은 호출에서 글을 쓴다
  * 4. 고른 상품의 단축 링크를 만든다
  *
@@ -17,10 +18,16 @@ import { generateStructured, withRetry } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { getPersona, personaPrompt } from '@/lib/services/persona'
 import { seoulDateKey, seoulParts } from '@/lib/time'
-import type { CoupangClient, CoupangProduct } from './partners'
+import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
 import { seasonalNotes, timeOfDayNote } from './season'
 
 export type CoupangAngle = 'crew' | 'daily'
+
+/** 후보가 어디서 왔는지 — 검색어, 또는 베스트 목록과 그 순위 */
+export type Candidate = { keyword: string; product: CoupangProduct; best?: { list: BestList; rank: number } }
+
+/** 상품 후보로 함께 보는 베스트 목록 (2026-11-10 사용자: 골드박스·카테고리별 베스트도 같이 쓰자) */
+export const BEST_SOURCES: BestList[] = ['goldbox', 'fashion', 'rocket-fresh']
 
 export type CoupangPick = {
   keyword: string
@@ -37,6 +44,8 @@ const BLOCKED_TITLE = /건강기능|영양제|비타민|유산균|프로바이�
 
 export const PICK_RULES = {
   minRatingCount: 100,
+  /** 베스트 목록 상품의 리뷰 하한 (리뷰 수가 있을 때만) */
+  minBestRatingCount: 30,
   minRating: 4.3,
   minPrice: 5_000,
   maxPrice: 120_000,
@@ -47,10 +56,15 @@ export const PICK_RULES = {
 }
 
 /** 걸러 낸 뒤 남은 상품인지 — 품절·성인·리뷰 적음·평점 낮음·가격대 밖·금지 상품군이면 뺀다 */
-export function eligible(p: CoupangProduct, recentIds: Set<number>): boolean {
+/**
+ * @param best 베스트 목록에서 온 상품 — 쿠팡이 많이 팔린다고 고른 것이라 리뷰 수는 덜 엄하게 본다
+ *   (리뷰 수가 비어 있으면 통과, 있으면 30개 이상). 평점·가격·금지 상품군·품절은 같다.
+ */
+export function eligible(p: CoupangProduct, recentIds: Set<number>, best = false): boolean {
   if (p.valid === false || p.isAdult || p.filtered || p.isSoldOut) return false
   if (recentIds.has(p.productId)) return false
-  if ((p.ratingCount ?? 0) < PICK_RULES.minRatingCount) return false
+  const minReviews = best ? (p.ratingCount === undefined ? 0 : PICK_RULES.minBestRatingCount) : PICK_RULES.minRatingCount
+  if ((p.ratingCount ?? 0) < minReviews) return false
   if (p.ratingAverage !== undefined && p.ratingAverage < PICK_RULES.minRating) return false
   const price = p.salesPrice ?? 0
   if (price < PICK_RULES.minPrice || price > PICK_RULES.maxPrice) return false
@@ -58,11 +72,13 @@ export function eligible(p: CoupangProduct, recentIds: Set<number>): boolean {
 }
 
 /** 많이 팔린 순서 — 리뷰 수가 판매량을 가장 잘 따라간다. 평점과 로켓배송은 조금 더 얹는다. */
-export function popularity(p: CoupangProduct): number {
+export function popularity(p: CoupangProduct, best?: { rank: number }): number {
   const reviews = Math.log10(1 + (p.ratingCount ?? 0))
   const rating = (p.ratingAverage ?? 4.5) / 5
   const rocket = p.badges?.some((b) => /ROCKET/.test(b)) ? 0.15 : 0
-  return reviews * rating + rocket
+  // 베스트 목록은 순위 자체가 판매량이다 — 상위일수록 더 얹는다 (1위 +2, 50위 +0.04)
+  const rank = best ? 2 * (1 - (best.rank - 1) / 50) : 0
+  return reviews * rating + rocket + rank
 }
 
 type Recent = { keywords: string[]; titles: string[]; ids: Set<number> }
@@ -189,13 +205,15 @@ const EMOJI_SCHEMA = {
   required: ['text'],
 }
 
-function describe(p: CoupangProduct, i: number): string {
+function describe(c: Candidate, i: number): string {
+  const p = c.product
+  const source = c.best ? `[${BEST_LISTS[c.best.list]} ${c.best.rank}위] ` : `[검색: ${c.keyword}] `
   const rocket = p.badges?.some((b) => /ROCKET/.test(b)) ? ' · 로켓배송' : ''
-  return `#${i} ${p.title} | ${p.salesPrice?.toLocaleString('ko-KR') ?? '?'}원${p.discountRate ? ` (${p.discountRate}% 할인)` : ''} | ` +
+  return `#${i} ${source}${p.title} | ${p.salesPrice?.toLocaleString('ko-KR') ?? '?'}원${p.discountRate ? ` (${p.discountRate}% 할인)` : ''} | ` +
     `평점 ${p.ratingAverage ?? '?'} · 리뷰 ${p.ratingCount?.toLocaleString('ko-KR') ?? 0}개${rocket}`
 }
 
-async function chooseAndWrite(candidates: { keyword: string; product: CoupangProduct }[], angle: CoupangAngle, ctx: PickContext) {
+async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext) {
   const persona = getPersona()
   const system = [
     '아래 인물로 한국어 Threads 글을 쓴다.',
@@ -214,13 +232,15 @@ async function chooseAndWrite(candidates: { keyword: string; product: CoupangPro
     '',
     situation(ctx),
     '',
-    '리뷰가 많을수록 많이 팔린 상품이다. 지금 시기에 맞고, 쓰임새가 한눈에 이해되고, 가격 부담이 적은 것을 우선한다.',
+    '리뷰가 많을수록 많이 팔린 상품이다. [골드박스 특가]는 지금 쿠팡이 크게 할인 중인 인기 상품, [패션 베스트]·[로켓프레시 베스트]는 그 분야에서 지금 가장 많이 팔리는 순위다.',
+    '지금 시기에 맞고, 이 계정 팔로워(20~30대, 일상·운동·작업·여행에 관심)에게 어울리고, 쓰임새가 한눈에 이해되고, 가격 부담이 적은 것을 우선한다.',
+    '신선식품은 상하기 쉬워 Threads 추천으로는 덜 사니, 고르려면 지금 시기에 딱 맞을 때만 고른다.',
     '',
     '## 방향',
     ANGLE_GUIDE[angle],
     '',
     '## 후보',
-    ...candidates.map((c, i) => describe(c.product, i)),
+    ...candidates.map((c, i) => describe(c, i)),
     '',
     '## 글 쓰는 법',
     '- 3~6줄. 첫 줄은 위 상황(날씨, 시기, 그 시간대에 하고 있을 일) 중 하나로 시작해 "이런 게 있으면 좋겠다" 로 자연스럽게 잇는다. 날씨는 예보에 있는 것만 말한다.',
@@ -265,8 +285,20 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx)
 
   const seen = new Set<number>()
-  const pool: { keyword: string; product: CoupangProduct }[] = []
+  const pool: Candidate[] = []
   const searched: string[] = []
+  // 검색어를 정해 주지 않았으면 쿠팡 베스트 목록도 후보로 본다 — 많이 팔리는 순위가 그대로 있다
+  if (!opts.keyword?.trim() && client.discover) {
+    for (const list of BEST_SOURCES) {
+      const found = await client.discover(list).catch(() => [] as CoupangProduct[])
+      searched.push(`${BEST_LISTS[list]} ${found.length}개`)
+      found.forEach((product, i) => {
+        if (seen.has(product.productId) || !eligible(product, recent.ids, true)) return
+        seen.add(product.productId)
+        pool.push({ keyword: BEST_LISTS[list], product, best: { list, rank: i + 1 } })
+      })
+    }
+  }
   for (const keyword of keywords.slice(0, 4)) {
     const found = await client.search(keyword)
     searched.push(`${keyword} ${found.length}개`)
@@ -279,7 +311,13 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   }
   if (!pool.length) throw new Error(`조건에 맞는 상품을 찾지 못했습니다 (검색: ${searched.join(', ')}). 리뷰 ${PICK_RULES.minRatingCount}개 이상, 평점 ${PICK_RULES.minRating} 이상, ${PICK_RULES.minPrice.toLocaleString('ko-KR')}~${PICK_RULES.maxPrice.toLocaleString('ko-KR')}원만 고릅니다.`)
 
-  const shortlist = pool.sort((a, b) => popularity(b.product) - popularity(a.product)).slice(0, PICK_RULES.shortlist)
+  // 검색 후보와 베스트 후보를 섞어 둘 다 보이게 한다 — 베스트가 순위 덤으로 자리를 다 차지하지 않게 반씩
+  const byScore = (a: Candidate, b: Candidate) => popularity(b.product, b.best) - popularity(a.product, a.best)
+  const fromBest = pool.filter((c) => c.best).sort(byScore)
+  const fromSearch = pool.filter((c) => !c.best).sort(byScore)
+  const half = Math.ceil(PICK_RULES.shortlist / 2)
+  const shortlist = [...fromSearch.slice(0, fromBest.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
+    .slice(0, PICK_RULES.shortlist)
   const chosen = await chooseAndWrite(shortlist, angle, ctx)
   const url = await client.issue(chosen.product)
   return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, text: chosen.text }

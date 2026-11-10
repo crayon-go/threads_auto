@@ -184,6 +184,29 @@ describe('picking a product', () => {
     expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post', 'coupang_emoji'])
   })
 
+  it('also looks at the goldbox and best lists, labels where each came from, and keeps search results in the mix', async () => {
+    aiAnswers(0)
+    const lists: string[] = []
+    const client = {
+      ...fakeClient([product(1, { ratingCount: 5_000 })]),
+      async discover(list: string) {
+        lists.push(list)
+        return list === 'goldbox'
+          ? [product(11, { ratingCount: undefined, discountRate: 56 }), product(12, { valid: false })]
+          : [product(21, { ratingCount: 40 }), product(22, { ratingCount: 10 })]
+      },
+    }
+    await pickCoupangProduct(client, { angle: 'daily' })
+    expect(lists).toEqual(['goldbox', 'fashion', 'rocket-fresh'])
+    const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
+    // 리뷰 수가 없는 골드박스 상품은 통과, 판매 중이 아닌 것·리뷰 10개뿐인 베스트는 뺀다
+    expect(prompt).toContain('[골드박스 특가 1위] 상품 11')
+    expect(prompt).toContain('[패션 베스트 1위] 상품 21')
+    expect(prompt).not.toContain('상품 12')
+    expect(prompt).not.toContain('상품 22')
+    expect(prompt).toContain('[검색: 자동 장우산] 상품 1')
+  })
+
   it('searches only the given keyword when a person types one', async () => {
     aiAnswers(0)
     const client = fakeClient([product(1)])
