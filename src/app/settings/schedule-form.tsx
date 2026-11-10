@@ -201,6 +201,14 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     defaultValue={Math.round(settings.crew_post_ratio * 100)}
                   />
                 </Field>
+                <Field label="스하리 프로젝트 글" htmlFor="shari_every_days" hint="팔로워 1000명 단위 목표로 '스하리 1000명 프로젝트' 태그를 달아 점심 전후·저녁에 올립니다">
+                  <Select id="shari_every_days" name="shari_every_days" defaultValue={String(settings.shari_every_days)}>
+                    <option value="0">끔</option>
+                    <option value="1">매일</option>
+                    <option value="2">2일에 1번</option>
+                    <option value="3">3일에 1번</option>
+                  </Select>
+                </Field>
                 <Field label="쿠팡글 비율" htmlFor="coupang_one_in" hint="최근 7일 합으로 맞춥니다. 많이 보는 시간대에 먼저 놓습니다">
                   <Select id="coupang_one_in" name="coupang_one_in" defaultValue={String(settings.coupang_one_in)}>
                     <option value="0">끔</option>

@@ -11,6 +11,7 @@ import { isWeekend } from '@/lib/scheduler/planner'
 import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { getSettings, publicSettings } from '@/lib/settings'
 import { seoulDateKey } from '@/lib/time'
+import { shariSeries } from '@/lib/services/shari-series'
 import { OperationPanel } from '../settings/operation-panel'
 import { ScheduleForm } from '../settings/schedule-form'
 import { JobsCard } from './jobs-card'
@@ -43,6 +44,7 @@ export default async function SchedulePage() {
   const weekend = isWeekend(dayKey)
   const weather = await seoulWeather()
   const notes = seasonalNotes(dayKey)
+  const shari = shariSeries()
 
   return (
     <>
@@ -58,6 +60,7 @@ export default async function SchedulePage() {
             <Rule label="시간대">{hhmm(settings.active_hours_start * 60)}~{hhmm(settings.active_hours_end * 60)}, 글 간격 {settings.min_gap_minutes}분 이상</Rule>
             <Rule label="구성">질문글 {Math.round(settings.question_post_ratio * 100)}% · 승무원 소재 {Math.round(settings.crew_post_ratio * 100)}% · 사진 {Math.round(settings.media_post_ratio * 100)}%</Rule>
             <Rule label="학습">반응이 좋았던 내 글 4개를 참고로 보고 씁니다</Rule>
+            <Rule label="스하리">{settings.shari_every_days ? `${settings.shari_every_days === 1 ? '매일' : `${settings.shari_every_days}일에 1번`} '${shari.tag}' (팔로워 ${shari.followers ?? '?'}명 → ${shari.target}명)` : '꺼짐'}</Rule>
             <Rule label="승인">{settings.auto_publish ? '자동 게시' : '승인 큐에서 승인해야 올라감'}</Rule>
           </StrategyCard>
 

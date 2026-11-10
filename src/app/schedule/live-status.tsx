@@ -89,7 +89,7 @@ function Marker({ p, left, now }: { p: TimelinePost; left: string; now: Date }) 
   const color = TONE_COLOR[stage.tone]
   return (
     <Link href={p.status === 'published' ? `/posts?post=${p.id}#post-${p.id}` : `/queue?post=${p.id}#post-${p.id}`}
-      title={`${hhmm(p.at)} ${p.coupang ? '쿠팡글' : '일반글'} #${p.id} · ${stage.label}`}
+      title={`${hhmm(p.at)} ${p.coupang ? '쿠팡글' : p.series ? '스하리 프로젝트' : '일반글'} #${p.id} · ${stage.label}`}
       className={`absolute top-1/2 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center border-2 text-white ${p.coupang ? 'rounded-[6px]' : 'rounded-full'} ${stage.tone === 'active' ? 'animate-pulse' : ''}`}
       style={{ left, borderColor: color, background: stage.tone === 'todo' ? 'var(--c-card)' : color }}>
       {p.coupang ? <ShoppingBag size={12} aria-hidden style={stage.tone === 'todo' ? { color } : undefined} /> : null}
@@ -189,7 +189,7 @@ export function LiveStatus({ o, automation, startHour, endHour, now = new Date()
                     <span className="tnum w-11 shrink-0 font-mono text-[15px] font-semibold">{hhmm(p.at)}</span>
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5 text-xs">
-                        {p.coupang ? <Badge tone="warn" icon={ShoppingBag}>쿠팡</Badge> : <Badge>일반</Badge>}
+                        {p.coupang ? <Badge tone="warn" icon={ShoppingBag}>쿠팡</Badge> : p.series ? <Badge tone="info">스하리</Badge> : <Badge>일반</Badge>}
                         <span className="font-semibold" style={{ color: TONE_COLOR[stage.tone] }}>{stage.label}</span>
                       </span>
                       <span className="line-clamp-1 text-xs text-muted-foreground">

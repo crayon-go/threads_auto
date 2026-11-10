@@ -2,7 +2,8 @@ import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { createDraft } from '@/lib/services/composer'
-import { pickCoupangMinutes } from '@/lib/coupang/timing'
+import { pickCoupangMinutes, shariWindows } from '@/lib/coupang/timing'
+import { shariDue } from '@/lib/services/shari-series'
 import { getSettings, setSetting } from '@/lib/settings'
 import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/time'
 
@@ -138,15 +139,28 @@ export async function planToday(): Promise<void> {
       latest: endMin,
       fits: (minute, chosen) => [...taken, ...chosen].every((t) => Math.abs(t - minute) >= gap),
     })
+    // 스하리 프로젝트 글 — N일에 한 번, 점심 전후·저녁에 하나 (2026-11-10)
+    const weekend = isWeekend(dayKey)
+    const shariMinutes = need - coupangMinutes.length > 0 && shariDue(settings.shari_every_days, dayStart)
+      ? pickCoupangMinutes({
+        count: 1,
+        weekend,
+        windows: shariWindows(weekend),
+        earliest: startMin,
+        latest: endMin,
+        fits: (minute, chosen) => [...taken, ...coupangMinutes, ...chosen].every((t) => Math.abs(t - minute) >= gap),
+      })
+      : []
     const normalMinutes = pickSlotMinutes({
       startMin,
       endMin,
-      count: need - coupangMinutes.length,
+      count: need - coupangMinutes.length - shariMinutes.length,
       gapMin,
-      taken: [...taken, ...coupangMinutes],
+      taken: [...taken, ...coupangMinutes, ...shariMinutes],
     })
     const coupangSet = new Set(coupangMinutes)
-    const minutes = [...coupangMinutes, ...normalMinutes].sort((a, b) => a - b)
+    const shariSet = new Set(shariMinutes)
+    const minutes = [...coupangMinutes, ...shariMinutes, ...normalMinutes].sort((a, b) => a - b)
     const times: string[] = []
     for (const minute of minutes) {
       const scheduledAt = toIso(seoulToUtc(dayKey, 0, minute))
@@ -156,14 +170,16 @@ export async function planToday(): Promise<void> {
       )
       if (!result.ok) throw new Error(`예약 슬롯 생성 실패: ${result.error}`)
       if (coupangSet.has(minute)) db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(result.id)
+      else if (shariSet.has(minute)) db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(result.id)
       times.push(scheduledAt)
     }
     const coupang = coupangMinutes.length
+    const shari = shariMinutes.length
 
     if (times.length < need) {
       logWarn('scheduler', `오늘(${dayKey}) 예약 ${need}개 중 ${times.length}개만 배치했습니다. 남은 시간대에 최소 ${gapMin}분 간격을 확보할 수 없습니다.`)
     }
-    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 ${target}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}`, { times })
+    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 ${target}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}${shari ? ' (스하리 프로젝트 1개)' : ''}`, { times })
     setSetting('last_planned_date', dayKey)
     setSetting('last_planned_target', target)
   }).immediate()

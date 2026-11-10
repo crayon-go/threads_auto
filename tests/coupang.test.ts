@@ -78,7 +78,7 @@ describe('daily plan', () => {
   it('puts the coupang share in the hours people shop most and fills the rest with normal posts', async () => {
     // 2026-01-15 목요일 00:05 KST — 지난 기록 없음, 6개면 3개 중 1개 = 2개
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 3, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 3, shari_every_days: 0, last_planned_date: '' })
     await planToday()
     const rows = plan()
     expect(rows).toHaveLength(6)
@@ -126,7 +126,7 @@ describe('daily plan', () => {
 
   it('does nothing for coupang when switched off', async () => {
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 0, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 0, shari_every_days: 0, last_planned_date: '' })
     await planToday()
     expect(plan().map((r) => r.kind)).toEqual([null, null, null])
   })

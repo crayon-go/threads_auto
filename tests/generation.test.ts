@@ -162,6 +162,18 @@ describe('crew topics and learning from what worked', () => {
     expect(result.theme).toBe('crew')
   })
 
+  it('writes a 스하리 project post with the series instructions and pins its topic tag', async () => {
+    db.prepare('INSERT INTO metrics_snapshots(followers_count) VALUES (529)').run()
+    const id = draft('예전 스하리 글')
+    db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(id)
+    expect(await regeneratePost(id)).toMatchObject({ ok: true })
+    const prompt = fake.ai.mock.calls.at(-1)![0] as string
+    expect(prompt).toContain("'스하리 1000명 프로젝트' 시리즈")
+    expect(prompt).not.toContain('## 이번 소재 방향: 승무원 시절')
+    // 모델이 준 태그(test) 대신 시리즈 태그
+    expect(getPost(id)?.topic_tag).toBe('스하리 1000명 프로젝트')
+  })
+
   it('leaves crew topics out when switched off, when a topic was given, or after two crew posts in a row', async () => {
     setSetting('crew_post_ratio', 0)
     expect((await generateDraftText({})).theme).toBeNull()

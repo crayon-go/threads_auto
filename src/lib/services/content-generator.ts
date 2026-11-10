@@ -44,6 +44,7 @@ import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
+import { SERIES_KIND, shariSeries } from '@/lib/services/shari-series'
 import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
 import { recentPostTopics } from './recent-post-topics'
 import { topicCalendar, type TopicBrief } from './topic-context'
@@ -1185,13 +1186,14 @@ async function generateNewPostImpl(
       throw new MediaIntegrityError('기획 때 본 사진이 변경됐습니다. 최신 사진으로 다시 기획하세요.')
     }
 
-    // 3) 본문 생성
+    // 3) 본문 생성 — 스하리 프로젝트 자리면 시리즈 지시와 태그를 붙인다
+    const series = getPost(postId)?.kind === SERIES_KIND ? shariSeries() : null
     const gen = await withAiContext({ postId }, async () => generateDraftText({
       angle: opts.angle,
       voice: opts.voice,
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
       mediaKind: wantVideo ? 'video' : undefined,
-      extraInstruction: opts.extraInstruction,
+      extraInstruction: [opts.extraInstruction, series?.instruction].filter(Boolean).join('\n\n') || undefined,
       generationGuard,
       scheduledAt: getPost(postId)?.scheduled_at,
       excludePostId: postId,
@@ -1246,7 +1248,7 @@ async function generateNewPostImpl(
           checked_at: nowIso(),
           review: reviewReasons.length ? `검토 필요: ${reviewReasons.join(' / ')}` : null,
           text: gen.text,
-          topic_tag: gen.topic_tag,
+          topic_tag: series?.tag ?? gen.topic_tag,
           media_type: mediaType,
           angle: gen.angle,
           voice: gen.voice,
@@ -1433,6 +1435,7 @@ async function regeneratePostImpl(
     }
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId))
     const selectedStyle = opts.preserveTopic && post.style_id ? getDb().prepare('SELECT name,description FROM writing_styles WHERE id=?').get(post.style_id) as StyleOption | undefined : undefined
+    const series = post.kind === SERIES_KIND ? shariSeries() : null
     const gen = await withAiContext({ postId, batchId: post.candidate_batch }, () => generateDraftText({
       angle: opts.angle ?? (post.angle as PostAngle | null) ?? undefined,
       // 말투를 바꾸려고 "다시 생성" 을 누르는 경우가 있으니, 새로 지정한 값이 있으면
@@ -1441,7 +1444,8 @@ async function regeneratePostImpl(
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
       mediaKind: media[0]?.kind,
       extraInstruction: opts.preserveTopic ? [opts.extraInstruction, '아래 원문의 소재·핵심 생각·사건은 유지하고 표현만 고친다. 다른 주제로 바꾸지 않는다.',
-        selectedStyle ? `현재 선택한 스타일을 바탕으로 고친다: ${JSON.stringify(selectedStyle)}` : null, JSON.stringify({ original: post.text })].filter(Boolean).join('\n') : opts.extraInstruction,
+        selectedStyle ? `현재 선택한 스타일을 바탕으로 고친다: ${JSON.stringify(selectedStyle)}` : null, JSON.stringify({ original: post.text }), series?.instruction].filter(Boolean).join('\n')
+        : [opts.extraInstruction, series?.instruction].filter(Boolean).join('\n\n') || undefined,
       ...(opts.preserveTopic ? { topicBrief: { subject: post.topic_tag ?? '기존 소재', premise: post.point || post.text, approach: '소재와 핵심 내용은 유지하고 표현만 개선' } } : {}),
       ...(selectedStyle ? { styles: { count: 1, catalog: [selectedStyle] } } : {}),
       generationGuard,
@@ -1482,7 +1486,7 @@ async function regeneratePostImpl(
           checked_at: nowIso(),
           review: reviewReasons.length ? `검토 필요: ${reviewReasons.join(' / ')}` : null,
           text: gen.text,
-          topic_tag: gen.topic_tag,
+          topic_tag: series?.tag ?? gen.topic_tag,
           angle: gen.angle,
           voice: gen.voice,
           theme: gen.theme ?? null,
