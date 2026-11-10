@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { Fira_Code, Fira_Sans } from 'next/font/google'
+import localFont from 'next/font/local'
 import './globals.css'
 import { AppShell } from '@/components/app-shell'
 import { HeaderStatus } from '@/components/header-status'
@@ -15,18 +15,28 @@ import { signMediaPath } from '@/lib/clients/media-host'
 import { menuWorkStatus } from '@/lib/services/menu-work-status'
 import { MenuWorkProvider } from '@/components/menu-work'
 
-const firaSans = Fira_Sans({
+/*
+ * 글꼴은 프로젝트 안에 둔다 (src/app/fonts, SIL OFL). next/font/google 은 빌드 때 Google 에서 글꼴 주소를 받아 오는데,
+ * 2026-11-10 Fira Code 주소가 '/l/font?kit=…&skey=…&v=…' 모양으로 바뀌자 Next 15.5 Turbopack 이
+ * "next/font/google queries have exactly one entry" 로 빌드를 멈췄다. 받아 둔 같은 파일을 쓰면 네트워크와 무관하다.
+ */
+const firaSans = localFont({
   variable: '--font-fira-sans',
-  subsets: ['latin'],
-  weight: ['300', '400', '500', '600', '700'],
   display: 'swap',
+  src: [
+    { path: './fonts/fira-sans-300.woff2', weight: '300', style: 'normal' },
+    { path: './fonts/fira-sans-400.woff2', weight: '400', style: 'normal' },
+    { path: './fonts/fira-sans-500.woff2', weight: '500', style: 'normal' },
+    { path: './fonts/fira-sans-600.woff2', weight: '600', style: 'normal' },
+    { path: './fonts/fira-sans-700.woff2', weight: '700', style: 'normal' },
+  ],
 })
 
-const firaCode = Fira_Code({
+// Fira Code 는 굵기를 한 파일에 담은 가변 글꼴이다
+const firaCode = localFont({
   variable: '--font-fira-code',
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
   display: 'swap',
+  src: [{ path: './fonts/fira-code.woff2', weight: '300 700', style: 'normal' }],
 })
 
 export const metadata: Metadata = {
