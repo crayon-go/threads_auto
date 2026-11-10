@@ -158,7 +158,7 @@ export function LiveStatus({ o, automation, startHour, endHour, now = new Date()
           style={{ background: 'color-mix(in srgb, var(--status-pending) 10%, transparent)' }}>
           <ShoppingBag size={16} aria-hidden className="text-[var(--status-pending)]" />
           <b>쿠팡글 {o.coupangPending.length}개가 승인을 기다립니다</b>
-          <span className="text-xs text-muted-foreground">자동 게시를 켜도 쿠팡글은 승인해야 올라갑니다</span>
+          <span className="text-xs text-muted-foreground">승인 큐에서 승인해야 올라갑니다</span>
           <span className="flex flex-wrap gap-2 text-xs">
             {o.coupangPending.slice(0, 4).map((c) => (
               <Link key={c.id} href={`/queue?post=${c.id}#post-${c.id}`} className="text-primary underline">

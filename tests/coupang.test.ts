@@ -236,7 +236,7 @@ describe('coupang posts', () => {
     expect(getCoupangCredentials()).toEqual({ id: 'me@example.com', password: 'secret-pass' })
   })
 
-  it('fills a coupang slot and sends it to the approval queue', async () => {
+  it('fills a coupang slot and follows the same approval mode as normal posts', async () => {
     setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     aiAnswers(0)
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
@@ -244,6 +244,15 @@ describe('coupang posts', () => {
     expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
     expect(mocks.structured.mock.calls[0][0]).toContain('오늘 비, 3~9도')
     expect(getPost(slot.id)).toMatchObject({ status: 'pending', kind: 'coupang', generation_token: null, scheduled_at: slot.scheduled_at })
+
+    // 일반글과 같은 규칙 — 자동 게시 모드면 승인 없이 예약 시각에 올라간다
+    setSettings({ auto_publish: true })
+    aiAnswers(0)
+    posts.setCoupangClientFactory(async () => fakeClient([product(2)]))
+    const auto = slotAt(40)
+    expect(await posts.fillCoupangSlot(auto)).toEqual({ ok: true })
+    expect(getPost(auto.id)).toMatchObject({ status: 'approved', kind: 'coupang' })
+    setSettings({ auto_publish: false })
     expect(getPost(slot.id)!.text).toContain('자동 장우산')
     expect(db.prepare('SELECT product_id, url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ product_id: 1, url: 'https://link.coupang.com/a/x1' })
   })

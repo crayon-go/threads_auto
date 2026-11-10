@@ -4,7 +4,9 @@
  * 흐름
  * 1. 하루 계획(planner)이 사람들이 많이 보는 시간대(timing.ts)에 쿠팡글 슬롯(posts.kind='coupang')을 먼저 놓는다.
  * 2. 상품은 날씨·시기·올라갈 시간대를 보고 고른다 (picker.ts, season.ts, weather.ts).
- * 3. 예정 시각이 다가오면 fillCoupangSlot 이 상품을 고르고 본문을 쓴다 → 승인 큐 (사용자 결정: 승인을 거친다).
+ * 3. 예정 시각이 다가오면 fillCoupangSlot 이 상품을 고르고 본문을 쓴다. 승인 여부는 일반글과 같은 '자동 게시 모드' 를 따른다
+ *    (2026-11-10 사용자: 게시글 자동화가 켜져 있고 쿠팡글 비율이 있으면 알아서 — 처음엔 승인 큐를 거쳤다).
+ *    쿠팡 메뉴에서 직접 만들거나 다른 상품으로 바꾼 글은 일반글의 직접 만든 글처럼 승인을 거친다.
  *    쿠팡에 들어가지 못하면 그 슬롯은 일반글로 채운다 — 하루 글 수를 잃지 않는다.
  * 4. 본글이 올라가면 ensureCoupangLinks 가 이어쓰기(대가성 문구 + 링크)를 만들어 곧바로 올린다.
  *    본글을 승인할 때 같이 본 문구라 따로 승인받지 않는다.
@@ -17,6 +19,7 @@ import { beginGeneration, endGeneration, generationIsCurrent } from '@/lib/servi
 import { createDraft } from '@/lib/services/composer'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { nowIso, SQL_NOW } from '@/lib/time'
+import { getSettings } from '@/lib/settings'
 import { getCoupangCredentialStatus } from './credentials'
 import { openCoupangClient, type CoupangClient } from './partners'
 import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
@@ -69,16 +72,16 @@ function saveProduct(postId: number, pick: CoupangPick): void {
 }
 
 /** 쿠팡글을 쓴 결과를 글에 담는다. 생성 차례를 쥔 채로만 쓴다 — 그 사이 사람이 고쳤으면 버린다. */
-function commit(postId: number, token: string, revision: number, pick: CoupangPick): boolean {
+function commit(postId: number, token: string, revision: number, pick: CoupangPick, status: 'pending' | 'approved'): boolean {
   const db = getDb()
   return db.transaction(() => {
     if (!generationIsCurrent(postId, token, revision)) return false
-    const res = db.prepare(`UPDATE posts SET text=@text, kind='coupang', status='pending', generated_by='ai', error=NULL,
+    const res = db.prepare(`UPDATE posts SET text=@text, kind='coupang', status=@status, generated_by='ai', error=NULL,
         media_type='TEXT', link_attachment=NULL, topic_tag=NULL, point=@point, angle=NULL, voice=NULL,
         content_revision=content_revision+1, content_checked_at=@now, generation_token=NULL, generation_started_at=NULL,
         attempt_count=0, updated_at=${SQL_NOW}
       WHERE id=@id AND generation_token=@token AND content_revision=@revision`)
-      .run({ text: pick.text, point: `쿠팡 · ${pick.product.title}`.slice(0, 200), now: nowIso(), id: postId, token, revision })
+      .run({ text: pick.text, point: `쿠팡 · ${pick.product.title}`.slice(0, 200), now: nowIso(), id: postId, token, revision, status })
     if (res.changes !== 1) return false
     saveProduct(postId, pick)
     return true
@@ -95,7 +98,7 @@ function demoteSlot(postId: number, reason: string): void {
 
 /**
  * 예약된 쿠팡글 슬롯을 채운다 (스케줄러).
- * @returns ok 면 쿠팡글이 승인 큐에 들어갔다. 아니면 슬롯을 일반글로 돌렸으니 호출한 쪽이 일반글로 채운다.
+ * @returns ok 면 쿠팡글을 썼다 (자동 게시 모드면 승인됨, 아니면 승인 큐). 아니면 슬롯을 일반글로 돌렸으니 호출한 쪽이 일반글로 채운다.
  */
 export async function fillCoupangSlot(slot: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!coupangReady()) {
@@ -108,7 +111,9 @@ export async function fillCoupangSlot(slot: PostRow): Promise<{ ok: true } | { o
   try {
     const postAt = slot.scheduled_at ? new Date(slot.scheduled_at) : undefined
     const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({ postAt }))
-    if (!commit(slot.id, claim.token, claim.revision, pick)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
+    // 일반글과 같이 — 자동 게시 모드면 예약 시각에 올라가고, 아니면 승인 큐로 간다
+    const status = getSettings().auto_publish ? 'approved' : 'pending'
+    if (!commit(slot.id, claim.token, claim.revision, pick, status)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
     logInfo('coupang', `쿠팡글 #${slot.id}: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
     setLastError(null)
     return { ok: true }
@@ -154,7 +159,8 @@ export async function repickCoupangPost(postId: number, opts: { keyword?: string
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
     const pick = await withAiContext({ postId }, () => pickWithClient(opts))
-    if (!commit(postId, claim.token, claim.revision, pick)) return { ok: false, error: '고르는 동안 글이 바뀌었습니다. 다시 확인하세요.' }
+    // 사람이 상품을 바꾼 글은 다시 보고 승인한다
+    if (!commit(postId, claim.token, claim.revision, pick, 'pending')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다. 다시 확인하세요.' }
     setLastError(null)
     return { ok: true }
   } catch (e) {

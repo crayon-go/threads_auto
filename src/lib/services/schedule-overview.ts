@@ -40,7 +40,7 @@ export type ScheduleOverview = {
   /** 지금 돌고 있는 일 */
   running: string[]
   waiting: { posts: number; replies: number; publishQueue: number }
-  /** 승인을 기다리는 쿠팡글 — 자동 게시를 켜도 쿠팡글은 승인해야 올라간다 (사용자 결정) */
+  /** 승인을 기다리는 쿠팡글 — 승인 모드이거나 직접 만든·바꾼 쿠팡글 */
   coupangPending: { id: number; at: string | null; title: string | null }[]
   lastReplyCheck: string | null
   nextReplyCheck: string | null

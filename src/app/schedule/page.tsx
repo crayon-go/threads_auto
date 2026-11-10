@@ -77,7 +77,7 @@ export default async function SchedulePage() {
               </span>
             </Rule>
             <Rule label="상품">쿠팡 골드박스·패션·로켓프레시 베스트와, 날씨·시기·올라갈 시간대에 맞춰 AI 가 고른 검색어 결과 중 평점 {PICK_RULES.minRating} 이상, {PICK_RULES.minPrice.toLocaleString('ko-KR')}~{PICK_RULES.maxPrice.toLocaleString('ko-KR')}원에서 많이 팔린 것</Rule>
-            <Rule label="승인">승인 큐에서 승인 → 올라가면 대가성 문구·링크 이어쓰기 자동</Rule>
+            <Rule label="승인">{settings.auto_publish ? '일반글처럼 자동 게시' : '일반글처럼 승인 큐에서 승인'} → 올라가면 대가성 문구·링크 이어쓰기 자동</Rule>
           </StrategyCard>
 
           <StrategyCard icon={MessageCircle} title="댓글" href="/replies">

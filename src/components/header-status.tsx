@@ -44,7 +44,7 @@ export function HeaderStatus() {
       {coupangPending.length ? (
         <Link href={`/queue?post=${coupangPending[0].id}#post-${coupangPending[0].id}`} className="hover:underline">
           <Chip icon={AlertTriangle} color="var(--status-pending)" label={`쿠팡글 승인 필요 ${coupangPending.length}`}
-            title="자동 게시를 켜도 쿠팡글은 승인해야 올라갑니다" />
+            title="승인 큐에서 승인해야 올라갑니다" />
         </Link>
       ) : null}
       {mock ? (
