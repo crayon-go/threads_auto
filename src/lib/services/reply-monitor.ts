@@ -721,6 +721,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
   }
 
   // Retry a small unclassified backlog too, rather than treating failed classification as safe.
+  // 새 댓글 전부를 판정한다 — 예전에는 확인 한 번에 5개만 판정해, 판정 안 된 댓글은 초안 대상에서 빠졌다 (2026-11-10)
   const fresh = db.prepare(`SELECT id,text,threads_reply_id,root_post_id FROM incoming_replies i WHERE status='new'
     AND is_reply_owned_by_me=0 AND is_spam=0 AND spam_score IS NULL AND hidden_at IS NULL AND gone_at IS NULL
     AND ${recentReplySql()}
@@ -728,7 +729,7 @@ async function collectRepliesImpl(only?: number): Promise<FetchResult> {
     AND EXISTS (SELECT 1 FROM posts p LEFT JOIN reply_sync_state s ON s.post_id=p.id WHERE p.id=i.root_post_id
       AND p.type='post' AND p.status='published' AND p.publication_uncertain=0 AND p.threads_media_id IS NOT NULL
       AND (s.post_id IS NULL OR (s.status='complete' AND s.media_id=p.threads_media_id AND s.credential_fingerprint=?)))
-    ORDER BY id LIMIT 5`).all(fingerprint) as { id: number; text: string; threads_reply_id: string; root_post_id: number }[]
+    ORDER BY id LIMIT ${AUTO_DRAFT_SAFETY_CAP}`).all(fingerprint) as { id: number; text: string; threads_reply_id: string; root_post_id: number }[]
   for (const row of fresh) {
     if (apiPause('replies')) break
     const root = posts.find(post => post.id === row.root_post_id) ?? getPost(row.root_post_id)

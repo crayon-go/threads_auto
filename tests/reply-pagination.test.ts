@@ -460,3 +460,13 @@ it('retries a blocked root from page one after a day without a manual reset', as
   expect(mocks.conversation.mock.calls[0][1].after).toBeNull()
   expect(getReplySync(id)).toMatchObject({ status: 'complete', pages_read: 1 })
 })
+
+it('classifies every new comment in one collection, not only the first five', async () => {
+  root('100')
+  const replies = Array.from({ length: 12 }, (_, i) => ({ id: `c${i}`, text: `Question with enough text for classification ${i}`, replied_to: { id: '100' } }))
+  mocks.conversation.mockResolvedValueOnce({ replies, nextCursor: null })
+  await fetchNewReplies()
+  // 판정이 끝난 댓글만 자동 초안 대상이 된다 — 12개 모두 판정돼야 한 번의 확인에서 모두 초안을 만든다
+  expect(replies.map((r) => incoming(r.id).spam_score)).toEqual(replies.map(() => 0))
+  expect(mocks.classify).toHaveBeenCalledTimes(12)
+})
