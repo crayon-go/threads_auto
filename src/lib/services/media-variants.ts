@@ -39,6 +39,9 @@ export type MediaVariantRow = {
 /** 등록된 변형본 하나를 기준으로 사람이 적은 수정 요청만 반영한다. */
 export type VariationRefine = { baseVariantId: number; guide: string }
 
+/** 검사가 찾은 AI 티 — 원본에서 다시 만들 때 이 부분을 피하라고 덧붙인다 */
+export type VariationFix = { aiLook: string }
+
 export type VariationOutcome =
   | { status: 'created'; path: string }
   | { status: 'cached'; path: string }
@@ -121,7 +124,7 @@ async function verifiedVariationPath(assetPath: string, checkOperation?: () => v
 
 export async function ensureVariation(
   asset: MediaAssetRow,
-  opts: { force?: boolean; signal?: AbortSignal; refine?: VariationRefine } = {},
+  opts: { force?: boolean; signal?: AbortSignal; refine?: VariationRefine; fix?: VariationFix } = {},
 ): Promise<VariationOutcome> {
   const refine = opts.refine
   if (opts.signal?.aborted) return { status: 'cancelled' }
@@ -221,7 +224,7 @@ export async function ensureVariation(
       if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
       assertCurrent()
       const edited = await editImage({ imagePath: prepped.path,
-        prompt: withRealismGuard(refine ? refinePrompt(refine.guide) : settings.image_variation_prompt),
+        prompt: withRealismGuard(refine ? refinePrompt(refine.guide) : settings.image_variation_prompt, opts.fix?.aiLook),
         outDir: staging, outBasename: 'result', signal,
         onWorkSettled: (work) => { azureWork = work.catch(() => {}) },
       })

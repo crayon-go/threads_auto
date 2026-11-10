@@ -152,6 +152,7 @@ export default async function MediaPage({
       screen: a.screen_state,
       screenReason: a.screen_reason,
       screenFlags: previews ? screenFlagLabels(a.screen_flags) : [],
+      aiLook: a.ai_look_state ? { state: a.ai_look_state, reason: a.ai_look_reason ?? null } : null,
       subject: a.subject,
       category: a.category,
       categoryLabel: categoryLabel(a.category, a.subject),

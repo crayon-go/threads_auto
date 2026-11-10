@@ -22,6 +22,8 @@ const mock = vi.hoisted(() => ({
   snapshot: vi.fn(),
   variationPath: vi.fn(async () => null),
   cancel: vi.fn(() => ({ ok: true, message: 'Cancellation requested' })),
+  enqueue: vi.fn(() => ({ ok: true, started: true, running: 1, queued: 0 })),
+  azure: vi.fn(() => false),
 }))
 
 vi.mock('@/lib/services/media-manager', async () => import('../src/lib/services/media-manager'))
@@ -81,10 +83,10 @@ vi.mock('@/lib/clients/claude', () => ({
   withRetry: (fn: () => unknown) => fn(),
   generateStructured: mock.ai,
 }))
-vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: () => false }))
-vi.mock('@/lib/services/variation-queue', () => ({ cancelVariation: mock.cancel }))
+vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: mock.azure }))
+vi.mock('@/lib/services/variation-queue', () => ({ cancelVariation: mock.cancel, enqueueVariation: mock.enqueue }))
 vi.mock('@/lib/services/persona', () => ({ getPersona: () => ({ name: 'Synthetic', job: 'Synthetic' }) }))
-vi.mock('@/lib/settings', () => ({ getSettings: () => ({ media_screen_enabled: true, media_screen_extra_rules: '' }) }))
+vi.mock('@/lib/settings', () => ({ getSettings: () => ({ media_screen_enabled: true, media_screen_extra_rules: '', image_variation_enabled: true }) }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 
 function hash(bytes: Buffer): string {
@@ -671,6 +673,46 @@ describe('source identity and screening CAS', () => {
     expect(prompt).toContain('flag: ai_look')
     expect(result).toMatchObject({ state: 'blocked', flags: ['ai_look'] })
     expect(screener.screenFlagLabels(asset(id).screen_flags)).toEqual(['AI 생성·합성 티가 남'])
+  })
+
+  describe('AI look', () => {
+    const aiLook = { verdict: 'block', flags: ['ai_look'], reason: '스티커 글자가 뭉개져 있다', category: 'transport' }
+    const screened = (id: number) => {
+      db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(id)
+      return screener.screenAsset(asset(id))
+    }
+    beforeEach(() => { mock.azure.mockReturnValue(true); mock.enqueue.mockClear() })
+    afterEach(() => mock.azure.mockReturnValue(false))
+
+    it('labels the photo and remakes it once from the original, naming what looked fake', async () => {
+      const id = addAsset()
+      addVariant(id)
+      mock.ai.mockResolvedValueOnce(aiLook)
+      expect(await screened(id)).toMatchObject({ state: 'blocked' })
+      expect(asset(id)).toMatchObject({ screen_state: 'blocked', ai_look_state: 'retrying', ai_look_reason: '스티커 글자가 뭉개져 있다' })
+      expect(asset(id).screen_reason).toContain('원본에서 한 번 다시 만드는 중')
+      expect(mock.enqueue).toHaveBeenCalledWith(id, { force: true, fix: { aiLook: '스티커 글자가 뭉개져 있다' } })
+    })
+
+    it('isolates it when the remade photo still looks fake, without trying again', async () => {
+      const id = addAsset()
+      addVariant(id)
+      db.prepare("UPDATE media_assets SET ai_look_state='retrying', ai_look_reason='처음 본 것', ai_look_retried_at='2026-01-15T00:00:00Z' WHERE id=?").run(id)
+      mock.ai.mockResolvedValueOnce(aiLook)
+      await screened(id)
+      expect(asset(id)).toMatchObject({ screen_state: 'blocked', ai_look_state: 'failed', ai_look_reason: '처음 본 것' })
+      expect(asset(id).screen_reason).toContain('다시 만들어도 남아 격리')
+      expect(mock.enqueue).not.toHaveBeenCalled()
+    })
+
+    it('keeps a "fixed" label when the remade photo passes', async () => {
+      const id = addAsset()
+      addVariant(id)
+      db.prepare("UPDATE media_assets SET ai_look_state='retrying', ai_look_reason='처음 본 것', ai_look_retried_at='2026-01-15T00:00:00Z' WHERE id=?").run(id)
+      mock.ai.mockResolvedValueOnce({ verdict: 'pass', flags: [], reason: '자연스럽다', category: 'transport' })
+      await screened(id)
+      expect(asset(id)).toMatchObject({ screen_state: 'passed', ai_look_state: 'fixed' })
+    })
   })
 
   it.each(['human', 'source', 'archive', 'publishing'])('rejects a late AI verdict after %s changes', async (change) => {

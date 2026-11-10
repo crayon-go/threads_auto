@@ -17,6 +17,7 @@ import sharp from 'sharp'
 import { z } from 'zod'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } from '@/lib/clients/claude'
+import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
 import { CATEGORY_KEYS, isCategoryKey, type CategoryKey } from '@/lib/media/categories'
 import { fileDigest } from '@/lib/media/file-hash'
@@ -248,9 +249,45 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
   const flags = verdict.flags.filter((f): f is ScreenFlag => f in SCREEN_FLAGS)
   const reason = verdict.reason.trim() || null
   const category = isCategoryKey(verdict.category) ? verdict.category : 'etc'
-  return verdict.verdict === 'block'
-    ? finish(asset, 'blocked', reason ?? '검사에서 걸렀습니다.', flags, undefined, category)
-    : finish(asset, 'passed', reason, flags, undefined, category)
+  if (verdict.verdict === 'block' && flags.includes('ai_look') && !flags.some((f) => f === 'uniform' || f === 'name')) {
+    return handleAiLook(asset, reason ?? 'AI 로 만든 티가 납니다.', flags, category, Boolean(variant))
+  }
+  if (verdict.verdict === 'block') return finish(asset, 'blocked', reason ?? '검사에서 걸렀습니다.', flags, undefined, category)
+  const passed = await finish(asset, 'passed', reason, flags, undefined, category)
+  // 다시 만든 변형본이 통과했다 — 표시는 '다시 만들어 해결' 로 남긴다
+  if (asset.ai_look_state === 'retrying' || asset.ai_look_state === 'failed') {
+    getDb().prepare("UPDATE media_assets SET ai_look_state='fixed' WHERE id=? AND ai_look_state IN ('retrying','failed')").run(asset.id)
+    logInfo('media', `AI 티를 원본에서 다시 만들어 해결했습니다: ${asset.filename}`)
+  }
+  return passed
+}
+
+/**
+ * AI 티 — 바로 격리하지 않는다 (2026-11-10 사용자). 처음이면 원본에서 한 번만 다시 만들고(검사가 찾은 부분을 피하라고
+ * 덧붙여), 다시 만든 것도 티가 나면 그때 격리한다. 다시 만드는 동안에는 게시에 쓰이지 않게 격리 상태로 둔다.
+ * 사진 카드에는 ai_look_state 로 'AI 티' 표시가 남는다.
+ */
+async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[], category: CategoryKey, judgedVariant: boolean): Promise<ScreenOutcome> {
+  const settings = getSettings()
+  const canRetry = judgedVariant && !asset.ai_look_retried_at && settings.image_variation_enabled === true && isAzureImageConfigured()
+  if (canRetry) {
+    const outcome = await finish(asset, 'blocked', `AI 티 — 원본에서 한 번 다시 만드는 중: ${reason}`, flags, undefined, category)
+    getDb().prepare(`UPDATE media_assets SET ai_look_state='retrying', ai_look_reason=?, ai_look_retried_at=${SQL_NOW} WHERE id=?`).run(reason, asset.id)
+    const { enqueueVariation } = await import('@/lib/services/variation-queue')
+    const queued = enqueueVariation(asset.id, { force: true, fix: { aiLook: reason } })
+    if (!queued.ok) {
+      getDb().prepare(`UPDATE media_assets SET ai_look_state='failed', screen_reason=? WHERE id=? AND ai_look_state='retrying'`)
+        .run(`AI 티 — 다시 만들 수 없어 격리했습니다 (${queued.message}): ${reason}`, asset.id)
+    }
+    logInfo('media', `AI 티가 나서 원본에서 한 번 다시 만듭니다: ${asset.filename}`, { reason })
+    return outcome
+  }
+  const again = Boolean(asset.ai_look_retried_at)
+  const outcome = await finish(asset, 'blocked',
+    again ? `AI 티 — 원본에서 다시 만들어도 남아 격리했습니다: ${reason}` : `AI 티 — 다시 만들 수 없어 격리했습니다: ${reason}`,
+    flags, undefined, category)
+  getDb().prepare('UPDATE media_assets SET ai_look_state=\'failed\', ai_look_reason=COALESCE(ai_look_reason, ?) WHERE id=?').run(reason, asset.id)
+  return outcome
 }
 
 /**

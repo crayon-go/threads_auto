@@ -406,6 +406,16 @@ const migrations: Migration[] = [
       orders INTEGER NOT NULL DEFAULT 0, gmv INTEGER NOT NULL DEFAULT 0, commission INTEGER NOT NULL DEFAULT 0,
       period_start TEXT, period_end TEXT, fetched_at TEXT NOT NULL)`)
   },
+  // 49) AI 티 — 바로 격리하지 않고 원본에서 한 번 다시 만들고, 사진에 표시한다 (2026-11-10 사용자).
+  //     47) 에서 AI 티로 격리된 사진은 다시 검사 대기로 돌려 새 흐름(한 번 다시 만들기)을 타게 한다.
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'ai_look_state', 'TEXT')
+    addColumnIfMissing(db, 'media_assets', 'ai_look_reason', 'TEXT')
+    addColumnIfMissing(db, 'media_assets', 'ai_look_retried_at', 'TEXT')
+    db.prepare(`UPDATE media_assets SET screen_state='pending', screen_reason=NULL
+      WHERE screen_state='blocked' AND screen_flags LIKE '%ai_look%' AND screen_flags NOT LIKE '%uniform%' AND screen_flags NOT LIKE '%"name"%'
+        AND status='inbox' AND deleted_at IS NULL`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

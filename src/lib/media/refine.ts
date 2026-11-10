@@ -20,6 +20,11 @@ export const REALISM_GUARD = [
   '- 변화는 작게: 구도·배경 사물의 위치나 개수, 색감을 조금씩만 바꾸세요. 원본보다 화려하거나 선명하게 만들지 마세요.',
 ].join('\n')
 
-export function withRealismGuard(prompt: string): string {
-  return `${prompt.trim()}\n\n${REALISM_GUARD}`
+/** @param aiLook 검사가 지난 변형본에서 찾은 AI 티 — 원본에서 다시 만들 때 그 부분을 콕 집어 피하게 한다 */
+export function withRealismGuard(prompt: string, aiLook?: string): string {
+  const fix = aiLook?.trim()
+    ? `\n\n지난번 결과는 AI 로 만든 티가 나서 다시 만듭니다. 검사에서 지적된 부분 — 이번에는 반드시 피하세요:\n${aiLook.trim()}\n` +
+      '지적된 글자·물건·질감은 원본 사진 그대로 두는 것을 가장 먼저 고려하세요.'
+    : ''
+  return `${prompt.trim()}\n\n${REALISM_GUARD}${fix}`
 }

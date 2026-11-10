@@ -377,6 +377,11 @@ CREATE TABLE IF NOT EXISTS media_assets (
   set_aside_at TEXT,
   -- 인물 사진을 사람이 게시해도 된다고 확인한 변형본. active_variant_id 와 같을 때만 게시에 쓴다.
   confirmed_variant_id INTEGER REFERENCES media_variants(id),
+  -- AI 티 (2026-11-10): 검사가 변형본에서 AI 티를 찾으면 원본에서 한 번만 다시 만든다.
+  -- retrying: 다시 만드는 중 / fixed: 다시 만들어 해결 / failed: 다시 만들어도 남아 격리
+  ai_look_state TEXT,
+  ai_look_reason TEXT,             -- 처음 찾은 AI 티 (검사가 본 것 한 문장)
+  ai_look_retried_at TEXT,         -- 다시 만든 시각 — 한 번만 한다
   import_key TEXT UNIQUE,
   import_fingerprint TEXT
 );

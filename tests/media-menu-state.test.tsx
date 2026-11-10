@@ -64,7 +64,7 @@ vi.mock('../src/components/use-studio-status', () => ({ useStudioJobStatus: () =
 
 const asset: AssetView = {
   id: 1, filename: 'synthetic.jpg', kind: 'image', status: 'inbox', size: '1 KB', when: '방금',
-  screen: 'passed', screenReason: null, screenFlags: [], subject: 'scene', category: 'sky', categoryLabel: '하늘·노을',
+  screen: 'passed', screenReason: null, screenFlags: [], aiLook: null, subject: 'scene', category: 'sky', categoryLabel: '하늘·노을',
   note: null, previewUrl: '/synthetic/source', fullUrl: '/synthetic/source', variationUrl: null,
   variationThumbUrl: null, activeVariantId: null, variants: [], variationError: null, variationGaveUp: false, usedByPostId: null,
 }

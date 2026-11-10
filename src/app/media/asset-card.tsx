@@ -73,6 +73,8 @@ export type AssetView = {
   screenReason: string | null
   /** 걸린 항목 한글 라벨 */
   screenFlags: string[]
+  /** AI 티 처리 — retrying(다시 만드는 중)·fixed(다시 만들어 해결)·failed(다시 만들어도 남음) */
+  aiLook: { state: 'retrying' | 'fixed' | 'failed'; reason: string | null } | null
   /** 인물 유무. null 은 미분류 — 카드에서 지정할 수 있다 */
   subject: 'person' | 'scene' | null
   /** 카테고리 키 (필터 링크용) */
@@ -211,6 +213,7 @@ export function AssetCard({
       }`}
     >
       <div className="relative aspect-square bg-muted">
+        {asset.aiLook ? <AiLookLabel aiLook={asset.aiLook} /> : null}
         {asset.previewUrl ? (
           asset.kind === 'video' ? (
             <video
@@ -855,5 +858,23 @@ function CompareDialog({
         </p>
       </div>
     </Overlay>
+  )
+}
+
+const AI_LOOK_LABEL = {
+  retrying: { text: 'AI 티 · 다시 만드는 중', color: 'var(--status-pending)' },
+  fixed: { text: 'AI 티 → 다시 만들어 해결', color: 'var(--status-published)' },
+  failed: { text: 'AI 티 · 다시 만들어도 남음', color: 'var(--c-destructive)' },
+} as const
+
+/** 사진 위에 붙는 'AI 티' 표시 — 검사가 변형본에서 AI 로 만든 티를 찾았던 사진 (2026-11-10 사용자) */
+function AiLookLabel({ aiLook }: { aiLook: NonNullable<AssetView['aiLook']> }) {
+  const label = AI_LOOK_LABEL[aiLook.state]
+  return (
+    <span title={aiLook.reason ? `검사가 찾은 AI 티: ${aiLook.reason}` : undefined}
+      className="absolute top-1.5 left-1.5 z-10 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[11px] font-bold text-white shadow-[var(--shadow-sm)]"
+      style={{ background: label.color }}>
+      {label.text}
+    </span>
   )
 }

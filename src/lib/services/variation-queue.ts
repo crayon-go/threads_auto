@@ -29,7 +29,7 @@ import {
 } from '@/lib/services/media-manager'
 import { USABLE_SCREEN_SQL } from '@/lib/services/media-screener'
 import { bindActiveVariantToPendingPosts } from '@/lib/services/media-bindings'
-import { recoverStuckVariations, type VariationRefine } from '@/lib/services/media-variants'
+import { recoverStuckVariations, type VariationFix, type VariationRefine } from '@/lib/services/media-variants'
 
 /** 동시에 돌리는 변형 수. Azure 기본 쿼터(분당 5장)와 1장당 ~2분을 곱하면 여유가 있다. */
 export const VARIATION_CONCURRENCY = 5
@@ -42,6 +42,8 @@ type Job = {
   force: boolean
   /** 추가 변형이면 기준 변형본과 수정 요청 */
   refine: VariationRefine | null
+  /** AI 티로 원본에서 다시 만드는 것이면 검사가 찾은 부분 */
+  fix: VariationFix | null
   queuedAt: number
   startedAt: number | null
   controller: AbortController
@@ -128,7 +130,7 @@ export type EnqueueResult =
  */
 export function enqueueVariation(
   assetId: number,
-  opts: { force?: boolean; refine?: VariationRefine } = {},
+  opts: { force?: boolean; refine?: VariationRefine; fix?: VariationFix } = {},
 ): EnqueueResult {
   recoverStuckVariations(assetId)
   const s = state()
@@ -153,6 +155,7 @@ export function enqueueVariation(
       state: 'queued',
       force: opts.force ?? false,
       refine: opts.refine ?? null,
+      fix: opts.fix ?? null,
       queuedAt: Date.now(),
       startedAt: null,
       controller: new AbortController(),
@@ -217,6 +220,28 @@ function countJobs(): { running: number; queued: number } {
   return { running, queued }
 }
 
+/**
+ * AI 티로 원본에서 다시 만든 뒤 — 새 변형본을 곧바로 다시 검사한다. 검사가 다시 AI 티를 찾으면 그때 격리한다
+ * (media-screener). 다시 만들지 못했으면 표시를 남기고 격리한다. 한 번만 다시 만든다 (사용자, 2026-11-10).
+ */
+async function finishAiLookRetry(assetId: number, r: VariationOutcome): Promise<void> {
+  const db = getDb()
+  if (r.status === 'created') {
+    db.prepare(`UPDATE media_assets SET screen_state='pending', screen_reason=NULL, screened_at=NULL
+      WHERE id=? AND ai_look_state='retrying'`).run(assetId)
+    const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow | undefined
+    if (!asset) return
+    const { screenAsset } = await import('@/lib/services/media-screener')
+    await screenAsset(asset).catch((e) => logWarn('media', `AI 티 재검사 실패 #${assetId}: ${e instanceof Error ? e.message : String(e)}`))
+    return
+  }
+  if (r.status === 'cancelled') return
+  const reason = 'reason' in r ? r.reason : '다시 만들지 못했습니다.'
+  db.prepare(`UPDATE media_assets SET ai_look_state='failed', screen_state='blocked',
+      screen_reason='AI 티 — 원본에서 다시 만들지 못해 격리했습니다: ' || ?
+    WHERE id=? AND ai_look_state='retrying'`).run(reason, assetId)
+}
+
 /* ── 실행 ─────────────────────────────────────────────────── */
 
 /** 자리가 나는 만큼 대기 중인 것을 시작한다. 넣을 때·끝날 때·취소할 때 부른다. */
@@ -246,8 +271,9 @@ async function runJob(job: Job) {
     }
 
     const r = await ensureVariation(asset, {
-      force: job.force, signal: job.controller.signal, refine: job.refine ?? undefined,
+      force: job.force, signal: job.controller.signal, refine: job.refine ?? undefined, fix: job.fix ?? undefined,
     })
+    if (job.fix) await finishAiLookRetry(job.assetId, r)
 
     // Registered variants are immutable history. Never unlink them from queue completion.
     if ((r.status === 'created' || r.status === 'cached') && !job.controller.signal.aborted) {
