@@ -173,6 +173,29 @@ export async function repickCoupangPost(postId: number, opts: { keyword?: string
 }
 
 /**
+ * 날짜를 넘겨 못 올린 쿠팡글을 지금 시각·날씨에 맞는 상품으로 다시 골라 승인까지 한다 (자동 게시 모드, stale-refresh).
+ * 사람이 고른 게 아니라 자동으로 고친 것이라 다시 승인을 묻지 않는다.
+ */
+export async function refreshCoupangPost(post: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!coupangReady()) return { ok: false, error: '쿠팡 로그인 정보가 없습니다.' }
+  const claim = beginGeneration(post.id, post.content_revision)
+  if (!claim.ok) return { ok: false, error: claim.error }
+  try {
+    const pick = await withAiContext({ postId: post.id }, () => pickWithClient({ postAt: new Date() }))
+    if (!commit(post.id, claim.token, claim.revision, pick, 'approved')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다.' }
+    logInfo('coupang', `쿠팡글 #${post.id} 을 지금에 맞게 다시 골랐습니다: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
+    setLastError(null)
+    return { ok: true }
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e)
+    setLastError(error)
+    return { ok: false, error }
+  } finally {
+    endGeneration(post.id, claim.token, claim.revision)
+  }
+}
+
+/**
  * 올라간 쿠팡글에 대가성 문구 + 링크 이어쓰기를 만들어 올린다. 여러 번 불러도 한 번만 만든다.
  * 본글이 올라간 직후(publisher)와 게시 주기마다(놓친 것 복구) 부른다.
  */

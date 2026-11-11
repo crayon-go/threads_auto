@@ -1,0 +1,68 @@
+/**
+ * 자동 게시 모드에서 날짜를 넘긴 글을 알아서 처리한다 (2026-11-11 사용자: "알아서 처리하자").
+ *
+ * 승인된 글이 상한·간격·게시 시간 때문에 밀려 2시간을 넘기거나 날짜가 바뀌면 신선도 검사(publication-policy)에
+ * 걸려 승인 대기로 떨어졌다 — 자동 게시를 켜 놨는데 아침마다 "승인하라" 가 떴다.
+ * 이제 AI 가 쓴 본글은 승인 대기로 내리지 않는다.
+ * - 지금 다시 써도 못 올리는 때(밤·상한·간격)는 승인 상태로 기다린다 → publishDue 가 건드리지 않는다.
+ * - 올릴 수 있게 되면 지금 시각에 맞게 다시 쓰고(쿠팡글은 상품을 다시 고르고) 승인한다 → 다음 주기에 올라간다.
+ * 사람이 고친 글(generated_by 가 'ai' 가 아님)은 예전처럼 사람에게 다시 묻는다.
+ */
+import { logInfo, logWarn } from '@/lib/activity-log'
+import { getDb } from '@/lib/db'
+import { refreshCoupangPost } from '@/lib/coupang/posts'
+import { approvePost } from '@/lib/services/composer'
+import { regeneratePost } from '@/lib/services/content-generator'
+import { STALE_REVIEW_MESSAGE, staleState } from '@/lib/services/publication-policy'
+import { getPost, type PostRow } from '@/lib/services/queue'
+import { getSettings } from '@/lib/settings'
+import { formatSeoul, nowIso, SQL_NOW } from '@/lib/time'
+
+/** 자동 처리 대상인가 — 자동 게시 모드 · AI 가 쓴 본글 · 대기열(사람이 누른 게시)에 없는 글 */
+export function autoRefreshable(post: PostRow): boolean {
+  return Boolean(getSettings().auto_publish) && post.type === 'post' && post.generated_by === 'ai' &&
+    !post.publish_requested_at && !post.generation_token && !post.publication_uncertain
+}
+
+/**
+ * 날짜를 넘긴 글 하나를 다시 써서 승인한다 (게시 주기마다, 한 번에 하나 — 다시 쓰는 데 30~60초 걸린다).
+ * 승인 대기로 이미 떨어진 글(예전 규칙·게시 직전 검사)도 같이 줍는다.
+ * @returns 다시 쓴 글 id. 없으면 null
+ */
+export async function refreshStaleAutoPosts(now = new Date()): Promise<number | null> {
+  const rows = getDb().prepare(`SELECT * FROM posts
+    WHERE type='post' AND generated_by='ai' AND publication_uncertain=0 AND generation_token IS NULL
+      AND publish_requested_at IS NULL AND text<>''
+      AND (status='approved' OR (status='pending' AND error=?))
+    ORDER BY id LIMIT 20`).all(STALE_REVIEW_MESSAGE) as PostRow[]
+  const target = rows.find((post) => autoRefreshable(post) && staleState(post, now) === 'refresh')
+  if (!target) return null
+
+  const result = target.kind === 'coupang'
+    ? await refreshCoupangPost(target)
+    : await rewriteAndApprove(target)
+  if (result.ok) {
+    logInfo('scheduler', `날짜를 넘긴 글 #${target.id} 을 지금에 맞게 다시 써서 올립니다`)
+    return target.id
+  }
+  // 다시 쓰지 못한 글은 사람에게 넘긴다 — 같은 글로 주기마다 비용을 쓰지 않게 사유를 바꿔 둔다
+  getDb().prepare(`UPDATE posts SET status='pending', error=?, updated_at=${SQL_NOW}
+    WHERE id=? AND status IN ('pending','approved') AND generation_token IS NULL`)
+    .run(`날짜를 넘겨 자동으로 다시 쓰려 했지만 실패했습니다: ${result.error}`, target.id)
+  logWarn('scheduler', `날짜를 넘긴 글 #${target.id} 을 다시 쓰지 못해 승인 대기로 돌립니다: ${result.error}`)
+  return null
+}
+
+async function rewriteAndApprove(post: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
+  const result = await regeneratePost(post.id, {
+    expectedRevision: post.content_revision,
+    preserveTopic: true,
+    extraInstruction: `이 글은 ${formatSeoul(nowIso())} 에 올라간다. 처음 쓴 때와 날짜·시간대가 달라졌으니 ` +
+      "'오늘·어젯밤·아침·퇴근길' 같은 시간 표현과 날씨·요일 언급을 지금에 맞게 고친다. 맞지 않으면 빼도 된다.",
+  })
+  if (!result.ok) return { ok: false, error: result.error }
+  if (result.reviewReasons?.length) return { ok: false, error: `검토 필요: ${result.reviewReasons.join(' / ')}` }
+  const current = getPost(post.id)
+  if (!current) return { ok: false, error: '글을 찾을 수 없습니다.' }
+  return approvePost(post.id, current.content_revision)
+}

@@ -32,7 +32,8 @@ import { collectMetricsIfDue } from '@/lib/services/metrics-autorun'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { kickPublishQueue, msUntilActiveHours, requestPublish } from '@/lib/services/background-work'
 import { refreshOvernightReplies, todayOpenedAt } from '@/lib/services/reply-freshness'
-import { publicationGate } from '@/lib/services/publication-policy'
+import { publicationGate, staleState } from '@/lib/services/publication-policy'
+import { autoRefreshable, refreshStaleAutoPosts } from '@/lib/services/stale-refresh'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { draftPendingReplies, fetchNewReplies } from '@/lib/services/reply-monitor'
 import { AUTO_DRAFT_SAFETY_CAP, effectiveReplyIntervalMin, replyAutomation } from '@/lib/reply-settings'
@@ -276,8 +277,18 @@ export async function publishDue(): Promise<void> {
     return !gate || gate.kind === 'wait'
   })
   const queued = new Set(toQueue.map((post) => post.id))
+  // 자동 게시 모드에서 날짜를 넘긴 AI 본글은 승인 대기로 내리지 않는다 — 아래 refreshStaleAutoPosts 가 다시 써서 올린다.
+  // 건너뛴 글도 확인 시각을 남겨 뒤로 돌린다 — 앞자리를 차지해 다른 글을 막지 않게.
+  const stale = (post: PostRow) => postsOn && autoRefreshable(post) && staleState(post, now) !== null
   const due = dueForPublish(now.toISOString(), MAX_PUBLISH_PER_CYCLE + queued.size + (postsOn ? 0 : 50))
-    .filter((post) => !queued.has(post.id) && (postsOn || post.type === 'reply')).slice(0, MAX_PUBLISH_PER_CYCLE)
+    .filter((post) => !queued.has(post.id) && (postsOn || post.type === 'reply'))
+    .filter((post) => {
+      if (!stale(post)) return true
+      getDb().prepare("UPDATE posts SET publish_checked_at=? WHERE id=? AND status='approved' AND content_revision=?")
+        .run(nowIso(), post.id, post.content_revision)
+      return false
+    })
+    .slice(0, MAX_PUBLISH_PER_CYCLE)
 
   for (const post of due) {
     if (apiPause('publish')) break
@@ -290,6 +301,9 @@ export async function publishDue(): Promise<void> {
       // Do not reset the row: it may already carry an uncertain remote publication.
       logError('scheduler', `게시물 #${post.id} 처리 중 오류`, { error })
     }
+  }
+  if (postsOn && !apiPause('publish')) {
+    await refreshStaleAutoPosts(now).catch((error) => logError('scheduler', '날짜를 넘긴 글을 다시 쓰지 못했습니다', { error }))
   }
   // 이 잡의 게시가 끝난 뒤에 넣는다 — 겹치면 대기열이 '다른 게시 진행 중' 으로 답글을 빼 버린다.
   // 그래도 빠진 답글은 승인 상태라 다음 주기에 다시 들어간다.

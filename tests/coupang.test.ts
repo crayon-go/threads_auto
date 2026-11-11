@@ -257,6 +257,37 @@ describe('coupang posts', () => {
     expect(db.prepare('SELECT product_id, url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ product_id: 1, url: 'https://link.coupang.com/a/x1' })
   })
 
+  it('rewrites an approved post that missed its day instead of asking for approval again (auto mode)', async () => {
+    const { refreshStaleAutoPosts } = await import('@/lib/services/stale-refresh')
+    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
+    setSettings({ auto_publish: true, active_hours_start: 8, active_hours_end: 23, posts_per_day_max: 5, min_gap_minutes: 60 })
+    // 11/10 23:37 KST 에 승인했지만 게시 가능 시간이 끝나 못 올라간 쿠팡글 (#494 와 같은 경우)
+    vi.setSystemTime(new Date('2026-11-10T14:37:00Z'))
+    aiAnswers(0)
+    posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
+    const late = slotAt(20)
+    expect(await posts.fillCoupangSlot(late)).toEqual({ ok: true })
+    // 사람이 고친 글은 예전처럼 사람에게 묻는다
+    const edited = createDraft({ type: 'post', text: '내가 직접 고친 글', media_type: 'TEXT' }, { forceStatus: 'approved' })
+    if (!edited.ok) throw new Error(edited.error)
+
+    // 다음 날 07:30 — 다시 써도 아직 못 올린다. 승인 상태로 기다린다
+    vi.setSystemTime(new Date('2026-11-10T22:30:00Z'))
+    expect(await refreshStaleAutoPosts()).toBeNull()
+    expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('자동 장우산') })
+
+    // 08:10 — 지금 날씨에 맞는 상품으로 다시 골라 승인까지 한다
+    vi.setSystemTime(new Date('2026-11-10T23:10:00Z'))
+    aiAnswers(0)
+    posts.setCoupangClientFactory(async () => fakeClient([product(2)]))
+    expect(await refreshStaleAutoPosts()).toBe(late.id)
+    expect(getPost(late.id)).toMatchObject({ status: 'approved', error: null, content_checked_at: '2026-11-10T23:10:00Z' })
+    expect(db.prepare('SELECT product_id FROM coupang_posts WHERE post_id=?').get(late.id)).toEqual({ product_id: 2 })
+    expect(await refreshStaleAutoPosts()).toBeNull()
+    expect(getPost(edited.id)).toMatchObject({ status: 'approved', text: '내가 직접 고친 글' })
+    setSettings({ auto_publish: false })
+  })
+
   it('turns the slot into a normal post when coupang cannot be reached', async () => {
     const noLogin = slotAt(20)
     expect(await posts.fillCoupangSlot(noLogin)).toMatchObject({ ok: false })

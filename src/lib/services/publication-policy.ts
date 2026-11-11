@@ -5,6 +5,19 @@ import type { PostRow } from '@/lib/services/queue'
 
 export const CONTENT_FRESH_MINUTES = 120
 export type PublicationGate = { kind: 'wait' | 'review'; message: string }
+/** 신선도 검사에 걸렸을 때 남는 사유 — 자동 게시 모드는 이 사유의 글을 다시 써서 올린다 (stale-refresh) */
+export const STALE_REVIEW_MESSAGE = `지난 날짜의 글이거나 작성·재확인·예약 시각에서 ${CONTENT_FRESH_MINUTES}분 넘게 지나 게시를 멈췄습니다. 내용을 확인하고 다시 승인하세요.`
+
+/**
+ * 신선도만 문제인 글인가. 'refresh' — 지금 다시 쓰면 바로 올라갈 수 있다. 'hold' — 다시 써도 지금은 못 올린다
+ * (게시 가능 시간 밖·하루 상한·간격). null — 신선도 문제가 아니다.
+ */
+export function staleState(post: PostRow, now = new Date()): 'refresh' | 'hold' | null {
+  const gate = publicationGate(post, now)
+  if (gate?.message !== STALE_REVIEW_MESSAGE) return null
+  const fresh = publicationGate({ ...post, content_checked_at: now.toISOString(), scheduled_at: null }, now)
+  return fresh ? 'hold' : 'refresh'
+}
 
 /**
  * Called before preparation and again in the transaction immediately before sending.
@@ -22,7 +35,7 @@ export function publicationGate(post: PostRow, now = new Date(), opts: { manual?
   // 사람이 눌러 대기열에 넣은 글은 대기열이 답글 간격을 두느라 몇 시간씩 기다린다. 그 대기로 멈추지 않게 한다.
   if (!opts.manual && (now.getTime() - reference > CONTENT_FRESH_MINUTES * 60_000 ||
       (reference < now.getTime() && seoulDateKey(new Date(reference)) !== seoulDateKey(now)))) {
-    return { kind: 'review', message: `지난 날짜의 글이거나 작성·재확인·예약 시각에서 ${CONTENT_FRESH_MINUTES}분 넘게 지나 게시를 멈췄습니다. 내용을 확인하고 다시 승인하세요.` }
+    return { kind: 'review', message: STALE_REVIEW_MESSAGE }
   }
   if (scheduled && scheduled > now) return { kind: 'wait', message: `${formatSeoul(post.scheduled_at)} 예약 시각까지 기다립니다.` }
 
