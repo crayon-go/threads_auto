@@ -54,7 +54,6 @@ export function LiveStatus({ o, automation, startHour, endHour, now = new Date()
   const nextCheckToday = o.nextReplyCheck && seoulDateKey(parseDbTime(o.nextReplyCheck)!) === o.dayKey ? minuteOf(o.nextReplyCheck) : null
 
   const hero: HeroProps = {
-    hour: seoulParts(now).hour,
     nowMinute,
     nowLabel: hhmm(now.toISOString()),
     headline,
