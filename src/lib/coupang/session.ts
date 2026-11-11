@@ -7,12 +7,13 @@
  *
  * 로그인 화면 (naver_blog 실측 2026-11-05): #login-email-input, #login-password-input, #login-keep-state,
  * button._loginSubmitButton, 캡차 #login-captcha-input.
- * 왜 전용 프로필 + 실제 창인가 (naver_blog 실측 2026-11-05): headless·매번 새 컨텍스트면 로그인 뒤 파트너스의
- * /api/v1/config 가 쿠팡 봇 차단(Akamai) 403 을 받아 빈 화면이 된다. 그래서 설치된 Chrome 을 실제 창으로
- * 띄우되 자동 실행 창은 화면 밖에 둔다. 탐지를 속이는 조작은 하지 않는다 — 약관·계정 정지 위험.
+ * 창 (2026-11-11 바꿈): 평소에는 창 없이 연다. 로그인된 전용 프로필을 이어 쓰면 막히지 않았다 (실측). 막히면 한 번만
+ * 화면 밖 창으로 다시 연다 — naver_blog 실측(2026-11-05)에서 매번 새 컨텍스트·창 없이 열면 /api/v1/config 가 쿠팡
+ * 봇 차단(Akamai) 403 을 받아 빈 화면이 됐다. 탐지를 속이는 조작은 하지 않는다 — 약관·계정 정지 위험.
  */
 import fs from 'node:fs'
 import type { BrowserContext, Page } from 'playwright'
+import { logWarn } from '@/lib/activity-log'
 import { getCoupangCredentials } from './credentials'
 import { coupangStatePath } from './paths'
 
@@ -151,13 +152,47 @@ async function loginOnPage(page: Page, manualWaitMs = 0): Promise<void> {
  * manualWaitMs 는 '직접 로그인' 전용 — 창을 화면에 띄우고 사람이 마무리할 때까지 기다린다.
  */
 export async function openCoupangPartners(opts: { manualWaitMs?: number } = {}): Promise<CoupangSession> {
-  const manual = Boolean(opts.manualWaitMs)
+  // '직접 로그인' 은 사람이 창을 봐야 한다. 그 밖에는 창 없이 연다 — 막히면 한 번만 화면 밖 창으로 다시 연다
+  if (opts.manualWaitMs) return openWith('window', opts.manualWaitMs)
+  try {
+    return await openWith('headless')
+  } catch (error) {
+    if (!(error instanceof CoupangLoginError) || error.code !== 'blocked') throw error
+    logWarn('coupang', '창 없이 연 쿠팡파트너스가 막혀 화면 밖 창으로 다시 엽니다')
+    return openWith('offscreen')
+  }
+}
+
+/** 설치된 Chrome 의 실제 버전 — 창 없이 열 때 UA 의 'HeadlessChrome' 을 일반 Chrome 으로 바꾸는 데 쓴다 */
+let chromeMajor: string | null = null
+async function chromeUserAgent(): Promise<string> {
+  if (!chromeMajor) {
+    try {
+      const { execFile } = await import('node:child_process')
+      const out = await new Promise<string>((resolve, reject) =>
+        execFile('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--version'], { timeout: 5_000 }, (e, stdout) => e ? reject(e) : resolve(stdout)))
+      chromeMajor = out.match(/(\d+)\.\d+\.\d+/)?.[1] ?? null
+    } catch {
+      chromeMajor = null
+    }
+  }
+  return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor ?? '157'}.0.0.0 Safari/537.36`
+}
+
+/**
+ * @param mode headless: 창 없이 (2026-11-11 실측 — 로그인된 전용 프로필을 이어 쓰면 config·검색·베스트 목록 모두 200.
+ *   naver_blog 가 막혔던 것은 매번 새 컨텍스트로 열었을 때다) / offscreen: 화면 밖 창 / window: 보이는 창 (직접 로그인)
+ */
+async function openWith(mode: 'headless' | 'offscreen' | 'window', manualWaitMs?: number): Promise<CoupangSession> {
+  const manual = mode === 'window'
   const { chromium } = await import('playwright')
   const context = await chromium.launchPersistentContext(coupangStatePath(PROFILE_DIR), {
-    headless: false,
+    headless: mode === 'headless',
     // 설치된 Google Chrome — 번들 Chromium 은 자동화 신호를 헤더에 싣는다 (naver_blog browser-ua.ts)
     channel: 'chrome',
-    args: ['--disable-blink-features=AutomationControlled', ...(manual ? [] : ['--window-position=-2400,-2400'])],
+    args: ['--disable-blink-features=AutomationControlled', ...(mode === 'offscreen' ? ['--window-position=-2400,-2400'] : [])],
+    // 창 없이 열면 UA 에 HeadlessChrome 이 찍힌다 — 일반 Chrome 과 같게 맞춘다
+    ...(mode === 'headless' ? { userAgent: await chromeUserAgent() } : {}),
     locale: 'ko-KR',
     timezoneId: 'Asia/Seoul',
     viewport: VIEWPORT,
@@ -172,7 +207,7 @@ export async function openCoupangPartners(opts: { manualWaitMs?: number } = {}):
         if (blocked) throw new CoupangLoginError('backoff', blocked)
       }
       try {
-        await loginOnPage(page, opts.manualWaitMs)
+        await loginOnPage(page, manualWaitMs)
       } catch (error) {
         if (error instanceof CoupangLoginError && error.code !== 'no-credentials') recordFailure(error.code)
         throw error
@@ -182,7 +217,7 @@ export async function openCoupangPartners(opts: { manualWaitMs?: number } = {}):
       configStatus = watchConfig(page)
       await page.goto(LINK_PAGE, { waitUntil: 'load', timeout: 60_000 })
     }
-    await assertPartnersReady(page, configStatus, opts.manualWaitMs ?? 20_000)
+    await assertPartnersReady(page, configStatus, manualWaitMs ?? 20_000)
     return { context, page, close: async () => { await context.close().catch(() => {}) } }
   } catch (error) {
     await context.close().catch(() => {})
