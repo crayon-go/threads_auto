@@ -82,8 +82,8 @@ it('shows whether each automation is running, and today\'s progress on the home 
   mocks.pause.mockReturnValue({ reason: 'rate_limit', message: 'Synthetic cooldown' })
   const home = render(<HomePage />)
   // 홈 맨 위는 진행 현황 — 오늘 목표와 올린 글 수
-  expect(screen.getByText('오늘 목표').nextElementSibling?.textContent).toBe('3개')
-  expect(screen.getByText('올림').nextElementSibling?.textContent).toBe('2')
+  expect(screen.getByText('오늘 목표 3개')).toBeDefined()
+  expect(screen.getByRole('img', { name: '오늘 올림 2/3' })).toBeDefined()
   expect(screen.getByText('Synthetic cooldown')).toBeDefined()
   mocks.blockedAt.mockReturnValue('2026-01-15T01:00:00.000Z')
   mocks.pause.mockReturnValue({ reason: 'access', message: 'Access paused' })
