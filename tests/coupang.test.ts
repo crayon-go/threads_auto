@@ -84,9 +84,7 @@ describe('daily plan', () => {
     expect(rows).toHaveLength(6)
     const coupang = rows.filter((r) => r.kind === 'coupang')
     expect(coupang).toHaveLength(2)
-    // 가장 큰 두 창: 밤 9~11시, 퇴근 뒤 저녁
     expect(coupang.every((r) => peakLabel(r.minute, false) !== null)).toBe(true)
-    expect(coupang.some((r) => r.minute >= 21 * 60)).toBe(true)
   })
 
   describe('coupang share', () => {
@@ -121,7 +119,17 @@ describe('daily plan', () => {
       count: 3, weekend: false, earliest: 19 * 60, latest: 23 * 60 - 1, random: () => 0,
       fits: (m, chosen) => chosen.every((c) => Math.abs(c - m) >= 30),
     })
-    expect(minutes).toEqual([19 * 60 + 30, 21 * 60, 21 * 60 + 30])
+    expect(minutes).toEqual([19 * 60, 21 * 60, 21 * 60 + 30])
+  })
+
+  it('leans coupang posts toward daytime — a one-coupang weekday mostly lands at lunch or in the afternoon', () => {
+    const pick = (random?: () => number) => pickCoupangMinutes({ count: 1, weekend: false, earliest: 8 * 60, latest: 23 * 60 - 1, random, fits: () => true })[0]
+    // 같은 수가 나오면 맨 앞(점심) 창
+    expect(pick(() => 0)).toBe(11 * 60 + 30)
+    let day = 0
+    for (let i = 0; i < 2000; i++) if (pick() < 17 * 60) day++
+    expect(day / 2000).toBeGreaterThan(0.65)
+    expect(day / 2000).toBeLessThan(0.9)
   })
 
   it('does nothing for coupang when switched off', async () => {
