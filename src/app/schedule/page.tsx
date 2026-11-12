@@ -1,18 +1,15 @@
 import Link from 'next/link'
-import { CloudSun, FileText, MessageCircle, ShoppingBag, type LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { CloudSun, ShoppingBag } from 'lucide-react'
 import { Card, CardTitle, PageHeader } from '@/components/ui'
 import { PICK_RULES } from '@/lib/coupang/picker'
 import { seasonalNotes } from '@/lib/coupang/season'
-import { peakWindows } from '@/lib/coupang/timing'
+import { firstPickShare, peakWindows } from '@/lib/coupang/timing'
 import { seoulWeather } from '@/lib/coupang/weather'
 import { automationRunning, isSchedulerRunning, schedulerStatus } from '@/lib/scheduler'
 import { isWeekend } from '@/lib/scheduler/planner'
 import { scheduleEditVersion } from '@/lib/services/edit-versions'
 import { getSettings, publicSettings } from '@/lib/settings'
 import { seoulDateKey } from '@/lib/time'
-import { shariSeries } from '@/lib/services/shari-series'
-import { OperationPanel } from '../settings/operation-panel'
 import { ScheduleForm } from '../settings/schedule-form'
 import { JobsCard } from './jobs-card'
 import { AutoRefresh } from './auto-refresh'
@@ -23,77 +20,90 @@ export const dynamic = 'force-dynamic'
 
 const hhmm = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
 
-function StrategyCard({ icon, title, href, children }: { icon: LucideIcon; title: string; href: string; children: ReactNode }) {
+/**
+ * 쿠팡글을 언제·무엇을 올리는지. 숫자 설정(비율 등)은 아래 입력칸에 있고, 여기는 정해진 규칙과 오늘 보는 것만.
+ * (2026-11-12: 일반글·댓글 요약 카드는 아래 입력칸과 같은 내용이라 없앴다)
+ */
+async function CoupangPlan({ weekend, startHour, endHour, on }: { weekend: boolean; startHour: number; endHour: number; on: boolean }) {
+  const windows = peakWindows(weekend)
+  const share = firstPickShare(windows)
+  const weather = await seoulWeather()
+  const notes = seasonalNotes(seoulDateKey())
+  const from = startHour * 60
+  const span = Math.max(60, endHour * 60 - from)
+  const pos = (m: number) => Math.min(100, Math.max(0, ((m - from) / span) * 100))
+  const ticks: number[] = []
+  for (let m = Math.ceil(from / 180) * 180; m <= endHour * 60; m += 180) ticks.push(m)
+
   return (
-    <Card as="section" className="flex flex-col">
-      <CardTitle icon={icon} action={<Link href={href} className="text-xs font-normal text-primary underline">바로 가기</Link>}>{title}</CardTitle>
-      <ul className="flex flex-col gap-1 text-[15px]">{children}</ul>
+    <Card as="section">
+      <CardTitle size="lg" icon={ShoppingBag} action={<Link href="/coupang" className="text-xs font-normal text-primary underline">쿠팡 파트너스</Link>}>
+        쿠팡글은 언제·무엇을
+      </CardTitle>
+      {!on ? <p className="text-[15px] text-muted-foreground">쿠팡글 비율이 꺼져 있습니다.</p> : (
+        <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
+          <div>
+            <p className="mb-2 text-[15px] font-semibold">{weekend ? '주말' : '평일'} 시간대 <span className="font-normal text-muted-foreground">· 하루 첫 쿠팡글이 갈 확률</span></p>
+            <div className="relative h-14 rounded-[var(--radius-md)] bg-muted">
+              {windows.map((w, i) => (
+                <span key={w.start} title={w.label}
+                  className="absolute inset-y-1.5 flex items-center justify-center rounded-md text-[14px] font-bold"
+                  style={{ left: `${pos(w.start)}%`, width: `${pos(w.end) - pos(w.start)}%`,
+                    background: `color-mix(in srgb, #ea580c ${Math.round(25 + share[i] * 180)}%, white)`, color: share[i] >= 0.25 ? '#fff' : '#7c2d12' }}>
+                  {Math.round(share[i] * 100)}%
+                </span>
+              ))}
+            </div>
+            <div className="relative mt-1 h-5">
+              {ticks.map((m) => <span key={m} className="tnum absolute -translate-x-1/2 font-mono text-[13px] text-muted-foreground" style={{ left: `${pos(m)}%` }}>{String(m / 60).padStart(2, '0')}시</span>)}
+            </div>
+            <ul className="mt-2 grid gap-x-4 gap-y-1 text-[14px] sm:grid-cols-2">
+              {windows.map((w, i) => (
+                <li key={w.start} className="flex items-baseline gap-2">
+                  <span className="tnum w-[92px] shrink-0 font-mono font-semibold">{hhmm(w.start)}~{hhmm(w.end)}</span>
+                  <span className="min-w-0 text-muted-foreground">{w.label.split(' — ')[0]} <b className="tnum text-foreground">{Math.round(share[i] * 100)}%</b></span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="flex flex-col gap-3 text-[15px]">
+            <div>
+              <p className="mb-1 font-semibold">고르는 상품</p>
+              <p className="text-muted-foreground">
+                쿠팡 베스트와 날씨·시기에 맞춘 검색 결과 중 평점 {PICK_RULES.minRating} 이상,{' '}
+                {PICK_RULES.minPrice.toLocaleString('ko-KR')}~{PICK_RULES.maxPrice.toLocaleString('ko-KR')}원에서 많이 팔린 것
+              </p>
+            </div>
+            <div>
+              <p className="mb-1 flex items-center gap-1.5 font-semibold"><CloudSun size={15} aria-hidden className="text-primary" />오늘 보는 것</p>
+              <ul className="flex flex-wrap gap-1.5">
+                <li className="rounded-full bg-sky-50 px-2.5 py-0.5 text-[14px] text-sky-900 ring-1 ring-sky-200">{weather ?? '날씨를 받지 못함 — 날씨 없이 고릅니다'}</li>
+                {notes.map((n) => <li key={n} className="rounded-full bg-muted px-2.5 py-0.5 text-[14px]">{n}</li>)}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
     </Card>
   )
 }
 
-const Rule = ({ label, children }: { label: string; children: ReactNode }) => (
-  <li className="flex gap-2"><span className="w-[84px] shrink-0 text-xs leading-6 text-muted-foreground">{label}</span><span className="min-w-0">{children}</span></li>
-)
-
 export default async function SchedulePage() {
   const settings = getSettings()
   const schedulerOn = isSchedulerRunning()
-  const automation = automationRunning()
-  const dayKey = seoulDateKey()
-  const weekend = isWeekend(dayKey)
-  const weather = await seoulWeather()
-  const notes = seasonalNotes(dayKey)
-  const shari = shariSeries()
+  const weekend = isWeekend(seoulDateKey())
 
   return (
     <>
       <PageHeader title="스케줄링 관리" />
       <AutoRefresh seconds={20} />
       <div className="flex flex-col gap-3">
-        <LiveStatus o={scheduleOverview()} automation={automation} startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
-        <OperationPanel postsOn={settings.scheduler_enabled} repliesOn={settings.reply_scheduler_enabled} />
+        <LiveStatus o={scheduleOverview()} automation={automationRunning()}
+          switches={{ posts: settings.scheduler_enabled, replies: settings.reply_scheduler_enabled }}
+          startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
 
-        <div className="grid gap-3 lg:grid-cols-3">
-          <StrategyCard icon={FileText} title="일반글" href="/queue">
-            <Rule label="하루">{settings.posts_per_day_min}~{settings.posts_per_day_max}개 (쿠팡글 포함)</Rule>
-            <Rule label="시간대">{hhmm(settings.active_hours_start * 60)}~{hhmm(settings.active_hours_end * 60)}, 글 간격 {settings.min_gap_minutes}분 이상</Rule>
-            <Rule label="구성">질문글 {Math.round(settings.question_post_ratio * 100)}% · 승무원 소재 {Math.round(settings.crew_post_ratio * 100)}% · 사진 {Math.round(settings.media_post_ratio * 100)}%</Rule>
-            <Rule label="학습">반응이 좋았던 내 글 4개를 참고로 보고 씁니다</Rule>
-            <Rule label="스하리">{settings.shari_every_days ? `${settings.shari_every_days === 1 ? '매일' : `${settings.shari_every_days}일에 1번`} '${shari.tag}' (팔로워 ${shari.followers ?? '?'}명 → ${shari.target}명)` : '꺼짐'}</Rule>
-            <Rule label="승인">{settings.auto_publish ? '자동 게시' : '승인 큐에서 승인해야 올라감'}</Rule>
-          </StrategyCard>
-
-          <StrategyCard icon={ShoppingBag} title="쿠팡 파트너스" href="/coupang">
-            <Rule label="비율">{settings.coupang_one_in ? `글 ${settings.coupang_one_in}개 중 1개 (최근 7일 합으로 맞춤)` : '꺼짐'}</Rule>
-            <Rule label="시간대">
-              <span className="flex flex-col">
-                {peakWindows(weekend).map((w) => (
-                  <span key={w.start} className="flex flex-col pb-1">
-                    <span className="tnum font-mono text-[15px]">{hhmm(w.start)}~{hhmm(w.end)}</span>
-                    <span className="text-xs text-muted-foreground">{w.label.split(' — ')[1] ?? w.label}</span>
-                  </span>
-                ))}
-              </span>
-            </Rule>
-            <Rule label="상품">쿠팡 골드박스·패션·로켓프레시 베스트와, 날씨·시기·올라갈 시간대에 맞춰 AI 가 고른 검색어 결과 중 평점 {PICK_RULES.minRating} 이상, {PICK_RULES.minPrice.toLocaleString('ko-KR')}~{PICK_RULES.maxPrice.toLocaleString('ko-KR')}원에서 많이 팔린 것</Rule>
-            <Rule label="승인">{settings.auto_publish ? '일반글처럼 자동 게시' : '일반글처럼 승인 큐에서 승인'} → 올라가면 대가성 문구·링크 이어쓰기 자동</Rule>
-          </StrategyCard>
-
-          <StrategyCard icon={MessageCircle} title="댓글" href="/replies">
-            <Rule label="수집">{settings.reply_check_interval_min}분마다, 게시 {settings.reply_lookback_days}일 안의 글</Rule>
-            <Rule label="초안">{settings.reply_auto_draft ? '확인할 때마다 새 댓글 전부, 오래된 순서로' : '버튼으로만'}</Rule>
-            <Rule label="게시">{settings.reply_auto_publish ? `자동, ${settings.reply_gap_min_minutes}~${settings.reply_gap_max_minutes}분 간격` : '답글 승인 큐에서 승인'}</Rule>
-          </StrategyCard>
-        </div>
-
-        <Card as="section">
-          <CardTitle icon={CloudSun}>지금 쿠팡 상품을 고를 때 보는 것</CardTitle>
-          <ul className="flex flex-col gap-1 text-[15px]">
-            <li>{weather ?? '날씨를 받지 못했습니다 — 날씨 없이 고릅니다'}</li>
-            {notes.map((n) => <li key={n} className="text-muted-foreground">{n}</li>)}
-          </ul>
-        </Card>
+        <CoupangPlan weekend={weekend} startHour={settings.active_hours_start} endHour={settings.active_hours_end} on={settings.coupang_one_in > 0} />
 
         {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
         <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />

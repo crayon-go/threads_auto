@@ -66,11 +66,23 @@ export function CardTitle({
   children,
   icon: Icon,
   action,
+  size = 'md',
 }: {
   children: ReactNode
   icon?: LucideIcon
   action?: ReactNode
+  /** lg — 굵은 제목과 색 아이콘 칸 (스케줄링 관리 진행 현황과 같은 모양) */
+  size?: 'md' | 'lg'
 }) {
+  if (size === 'lg') return (
+    <div className="mb-3 flex items-center justify-between gap-2">
+      <h2 className="flex items-center gap-2 text-[17px] font-bold">
+        {Icon ? <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary"><Icon size={16} aria-hidden /></span> : null}
+        {children}
+      </h2>
+      {action}
+    </div>
+  )
   return (
     <div className="mb-3 flex items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 text-[15px] font-semibold text-muted-foreground">

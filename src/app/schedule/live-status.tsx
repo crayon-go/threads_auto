@@ -3,6 +3,7 @@ import { CalendarCheck2, CircleDot, Clock, MessageCircle, ShoppingBag, Sparkles 
 import { Card } from '@/components/ui'
 import { postStage, type ScheduleOverview } from '@/lib/services/schedule-overview'
 import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, timeAgo } from '@/lib/time'
+import { AutomationToggles } from '../settings/operation-panel'
 import { LiveHero, type HeroProps, type HeroTone } from './live-hero'
 
 /** 아래 목록의 상태 색 — 밝은 카드 위라 진한 토큰을 쓴다 (위 하늘 패널은 live-hero 의 밝은 색) */
@@ -27,8 +28,10 @@ const minuteOf = (iso: string) => {
 }
 const postHref = (p: { id: number; status: string }) => p.status === 'published' ? `/posts?post=${p.id}#post-${p.id}` : `/queue?post=${p.id}#post-${p.id}`
 
-export function LiveStatus({ o, automation, startHour, endHour, now = new Date() }: {
+export function LiveStatus({ o, automation, switches, startHour, endHour, now = new Date() }: {
   o: ScheduleOverview; automation: { posts: boolean; replies: boolean }; startHour: number; endHour: number; now?: Date
+  /** 저장된 스위치 값 — 주면 머리에 켜고 끄는 스위치를 단다 */
+  switches?: { posts: boolean; replies: boolean }
 }) {
   const schedulerOn = automation.posts || automation.replies
   const remaining = o.posts.filter((p) => p.status !== 'published')
@@ -54,6 +57,7 @@ export function LiveStatus({ o, automation, startHour, endHour, now = new Date()
   const nextCheckToday = o.nextReplyCheck && seoulDateKey(parseDbTime(o.nextReplyCheck)!) === o.dayKey ? minuteOf(o.nextReplyCheck) : null
 
   const hero: HeroProps = {
+    controls: switches ? <AutomationToggles postsOn={switches.posts} repliesOn={switches.replies} /> : undefined,
     nowMinute,
     nowLabel: hhmm(now.toISOString()),
     headline,

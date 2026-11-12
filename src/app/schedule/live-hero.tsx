@@ -6,6 +6,7 @@
  * 데이터는 서버(live-status.tsx)가 계산해 넘긴다 — 여기는 그리기만 한다.
  */
 import Link from 'next/link'
+import type { ReactNode } from 'react'
 import NumberFlow from '@number-flow/react'
 import { motion, MotionConfig } from 'motion/react'
 import { Cell, Pie, PieChart } from 'recharts'
@@ -18,6 +19,8 @@ export type HeroTone = 'done' | 'active' | 'ready' | 'wait' | 'todo' | 'bad'
 export type HeroPost = { id: number; minute: number; time: string; coupang: boolean; series: boolean; tone: HeroTone; label: string; href: string }
 export type HeroReply = { id: number; minute: number; time: string; reply: string }
 export type HeroProps = {
+  /** 머리 오른쪽 — 자동화 스위치. 없으면 켜짐/꺼짐 표시만 */
+  controls?: ReactNode
   nowMinute: number
   nowLabel: string
   headline: { tone: HeroTone | 'off' | 'reply'; text: string; sub: string | null }
@@ -65,8 +68,10 @@ export function LiveHero(p: HeroProps) {
       <section aria-label="오늘 진행 현황" className="rounded-[var(--radius-lg)] border border-border bg-card p-4 shadow-[var(--shadow-md)] sm:p-5">
         <div className="flex flex-wrap items-start gap-3">
           <div className="order-first flex w-full flex-wrap items-center gap-2 sm:order-last sm:w-auto">
-            <Switch on={p.automation.posts} label="게시글" />
-            <Switch on={p.automation.replies} label="댓글" />
+            {p.controls ?? <>
+              <Switch on={p.automation.posts} label="게시글" />
+              <Switch on={p.automation.replies} label="댓글" />
+            </>}
           </div>
           <span className="relative mt-2 flex h-3.5 w-3.5 shrink-0">
             {p.headline.tone !== 'off' ? <motion.span className="absolute inline-flex h-full w-full rounded-full" style={{ background: headColor }}

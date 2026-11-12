@@ -92,12 +92,8 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         {/* 저장 중에도 입력을 막지 않는다 — 막으면 타이핑하던 칸의 포커스가 빠진다 */}
         <fieldset className="flex min-w-0 flex-col gap-3">
         <Card as="section">
-        <CardTitle icon={CalendarClock} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>게시 스케줄</CardTitle>
+        <CardTitle size="lg" icon={CalendarClock} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>게시 스케줄</CardTitle>
         <div className="flex flex-col gap-3">
-        <p className="rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
-          하루 <b className="tnum">{min}~{max}개</b>{settings.coupang_one_in ? <> (쿠팡글 <b className="tnum">{settings.coupang_one_in}개 중 1개</b>)</> : null} · <b className="tnum">{hh(start)}–{hh(end)}</b> 사이 · 글 간격 최소{' '}
-          <b className="tnum">{gap}분</b>
-        </p>
         <div className="grid gap-3 lg:grid-cols-2">
           <Section icon={Clock} title="게시 시간과 개수">
             <div className="grid grid-cols-2 gap-3">
@@ -209,7 +205,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     <option value="3">3일에 1번</option>
                   </Select>
                 </Field>
-                <Field label="쿠팡글 비율" htmlFor="coupang_one_in" hint="최근 7일 합으로 맞춥니다. 많이 보는 시간대에 먼저 놓습니다">
+                <Field label="쿠팡글 비율" htmlFor="coupang_one_in" hint="최근 7일 합으로 맞춥니다. 시간대는 위 쿠팡 카드에">
                   <Select id="coupang_one_in" name="coupang_one_in" defaultValue={String(settings.coupang_one_in)}>
                     <option value="0">끔</option>
                     {[2, 3, 4, 5].map((n) => <option key={n} value={n}>글 {n}개 중 1개</option>)}
@@ -253,7 +249,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         </Card>
 
         <Card as="section">
-          <CardTitle icon={MessageSquare} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>댓글 자동화</CardTitle>
+          <CardTitle size="lg" icon={MessageSquare} action={<SaveStatus saving={saving} invalid={invalid} result={state} />}>댓글 자동화</CardTitle>
           <div className="flex flex-col gap-3">
             <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[var(--radius-md)] bg-muted px-3 py-2 text-[15px]">
               <Step on label={`댓글 수집 ${interval}분마다`} />

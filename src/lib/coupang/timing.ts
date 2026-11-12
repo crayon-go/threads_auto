@@ -88,3 +88,23 @@ export function pickCoupangMinutes(opts: {
   }
   return chosen.sort((a, b) => a - b)
 }
+
+/**
+ * 하루 첫 쿠팡글이 각 창에 갈 확률 (화면 표시용). 고정 씨앗으로 굴려 새로 읽을 때마다 숫자가 흔들리지 않게 한다.
+ * @returns windows 와 같은 순서의 0~1 비율
+ */
+export function firstPickShare(windows: PeakWindow[], samples = 20_000): number[] {
+  let seed = 12345
+  const random = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648)
+  const hits = windows.map(() => 0)
+  for (let i = 0; i < samples; i++) {
+    let best = 0
+    let key = -1
+    windows.forEach((w, j) => {
+      const k = Math.pow(random(), 1 / Math.max(w.weight, 0.01))
+      if (k > key) { key = k; best = j }
+    })
+    hits[best]++
+  }
+  return hits.map((n) => n / samples)
+}

@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronRight, Clock, Image as ImageIcon, KeyRound, MessageSquare, Send, Timer, XCircle, type LucideIcon } from 'lucide-react'
-import { Alert, Badge, Card, CardTitle } from '@/components/ui'
+import { Badge, Card } from '@/components/ui'
 import type { JobStatus } from '@/lib/scheduler'
 import type { JobGroup } from '@/lib/scheduler/jobs'
 import { formatSeoul } from '@/lib/time'
@@ -17,19 +17,19 @@ const NEEDS_LABEL = { posts: '게시글 자동화', replies: '댓글 자동화',
 
 export function JobsCard({ jobs, schedulerOn, replyIntervalMin }: { jobs: JobStatus[]; schedulerOn: boolean; replyIntervalMin: number }) {
   const settings = { reply_check_interval_min: replyIntervalMin }
+  const running = jobs.filter((j) => j.nextRun)
+  const next = running.slice().sort((a, b) => Date.parse(a.nextRun!) - Date.parse(b.nextRun!))[0]
+  // 자주 볼 일이 없어 접어 둔다 — 꺼졌는지와 다음 작업만 한 줄로 (2026-11-12)
   return (
         <Card as="section">
-          <CardTitle
-            icon={Timer}
-            action={schedulerOn ? <Badge tone="success" icon={CheckCircle2}>실행 중</Badge> : <Badge tone="neutral" icon={XCircle}>꺼짐</Badge>}
-          >
-            자동 작업
-          </CardTitle>
-          {!schedulerOn ? (
-            <Alert tone="warn">
-              게시글·댓글 자동화가 모두 꺼져 있어 아래 작업이 자동으로 돌지 않습니다. 위 스위치로 켜세요.
-            </Alert>
-          ) : null}
+          <details className="group">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-[15px] [&::-webkit-details-marker]:hidden">
+            <ChevronRight size={16} aria-hidden className="text-muted-foreground transition-transform group-open:rotate-90" />
+            <Timer size={15} aria-hidden className="text-muted-foreground" />
+            <span className="font-semibold">자동 작업</span>
+            {schedulerOn ? <Badge tone="success" icon={CheckCircle2}>{running.length}개 실행 중</Badge> : <Badge tone="neutral" icon={XCircle}>꺼짐</Badge>}
+            {next ? <span className="text-xs text-muted-foreground">다음 · {next.label} {formatSeoul(next.nextRun!)}</span> : null}
+          </summary>
           <div className="mt-3 grid gap-3 lg:grid-cols-2">
             {JOB_GROUPS.map((group) => {
               const items = jobs.filter((j) => j.group === group.key)
@@ -75,6 +75,7 @@ export function JobsCard({ jobs, schedulerOn, replyIntervalMin }: { jobs: JobSta
               )
             })}
           </div>
+          </details>
         </Card>
   )
 }
