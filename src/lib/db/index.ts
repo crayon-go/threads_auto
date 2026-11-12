@@ -416,6 +416,10 @@ const migrations: Migration[] = [
       WHERE screen_state='blocked' AND screen_flags LIKE '%ai_look%' AND screen_flags NOT LIKE '%uniform%' AND screen_flags NOT LIKE '%"name"%'
         AND status='inbox' AND deleted_at IS NULL`).run()
   },
+  // 50) 스하리 — 스하리·반하리 댓글을 단 사람에게 반하리를 갔다는 표시 (2026-11-12 사용자). 사람이 Threads 에서 직접 한다.
+  (db) => {
+    addColumnIfMissing(db, 'incoming_replies', 'banhari_done_at', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

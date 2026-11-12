@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ArrowUpRight, ChevronRight, MessageCircle } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, HeartHandshake, MessageCircle } from 'lucide-react'
 import { Alert, Card, EmptyState, LinkButton, PageHeader, Stat } from '@/components/ui'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { isMockMode } from '@/lib/env'
@@ -17,6 +17,8 @@ import { ThreadFlag } from './thread-flag'
 import { ThreadBulkToggle, ThreadGroup } from './thread-group'
 import { levelName, threadClass } from './thread-level'
 import { SyncProgress } from './sync-progress'
+import { ShariList } from './shari-list'
+import { listShariPeople } from '@/lib/services/shari-comments'
 import { replyLookbackDays } from '@/lib/reply-settings'
 
 export const dynamic = 'force-dynamic'
@@ -108,8 +110,12 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
   const lookbackDays = replyLookbackDays()
   const replyId = typeof query.reply === 'string' && /^\d+$/.test(query.reply) && Number.isSafeInteger(Number(query.reply)) && Number(query.reply) > 0 ? Number(query.reply) : undefined
   const legacyFilter = query.filter === 'spam' ? 'caution' : query.filter === 'declined' ? 'ignored' : query.filter
+  // 스하리 칸은 다른 칸과 겹치는 반하리 할 일 목록이라 필터 합에 넣지 않는다
+  const shariView = query.reply === undefined && query.filter === 'shari'
   const filter: CommentFilter = BUCKETS.find(b => b.key === legacyFilter)?.key ?? 'all'
-  const groups = query.reply !== undefined && !replyId ? [] : listCommentGroups({ filter, replyId })
+  const shariPeople = listShariPeople()
+  const shariTodo = shariPeople.filter(p => p.doneAt === null).length
+  const groups = shariView || (query.reply !== undefined && !replyId) ? [] : listCommentGroups({ filter, replyId })
   const stats = commentStats()
   const syncProgress = listReplySyncForView()
   const settings = getSettings()
@@ -168,19 +174,32 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
 
         {query.reply === undefined ? (
           <nav aria-label="댓글 필터" className="flex flex-wrap items-center gap-1.5">
-            <FilterLink href="/replies" active={filter === 'all'} label="전체" count={stats.total} title="내 글을 뺀 모든 댓글. 오른쪽 칸들의 합과 같습니다" />
+            <FilterLink href="/replies" active={filter === 'all' && !shariView} label="전체" count={stats.total} title="내 글을 뺀 모든 댓글. 오른쪽 칸들의 합과 같습니다" />
             <span aria-hidden className="text-xs text-muted-foreground">=</span>
             {BUCKETS.map((b, i) => (
               <span key={b.key} className="flex items-center gap-1.5">
                 {i > 0 ? <span aria-hidden className="text-xs text-muted-foreground">+</span> : null}
-                <FilterLink href={`/replies?filter=${b.key}`} active={filter === b.key} label={b.label}
+                <FilterLink href={`/replies?filter=${b.key}`} active={!shariView && filter === b.key} label={b.label}
                   count={stats.buckets[b.key]} title={b.hint} tone={BUCKET_TONE[b.key]} />
               </span>
             ))}
+            <span aria-hidden className="mx-1 h-6 w-px bg-border" />
+            <Link href="/replies?filter=shari" aria-current={shariView ? 'true' : undefined}
+              title="스하리·반하리 댓글을 단 사람 — 반하리를 가고 '반하리 완료'를 누릅니다. 답글은 따로 달립니다"
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border px-2.5 text-xs font-semibold transition-colors duration-[180ms] md:min-h-[32px] ${
+                shariView ? 'border-pink-500 bg-pink-500 text-white' : 'border-pink-300 bg-pink-50 text-pink-700 hover:bg-pink-100'}`}>
+              <HeartHandshake size={14} aria-hidden />스하리
+              <span className="tnum font-mono">{shariTodo}</span>
+            </Link>
           </nav>
         ) : null}
 
-        {groups.length > 0 ? (
+        {shariView ? (
+          <ShariList people={shariPeople}
+            timeLabels={Object.fromEntries(shariPeople.flatMap(p => p.comments.map(c => [c.id, `${timeAgo(c.at)} 작성`])))} />
+        ) : null}
+
+        {!shariView && groups.length > 0 ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <p aria-label="색 구분" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {LEGEND.map((l) => (
@@ -193,7 +212,7 @@ export default async function RepliesPage({ searchParams }: { searchParams: Prom
           </div>
         ) : null}
 
-        {groups.length === 0 ? (
+        {shariView ? null : groups.length === 0 ? (
           <Card>
             <EmptyState
               icon={MessageCircle}
