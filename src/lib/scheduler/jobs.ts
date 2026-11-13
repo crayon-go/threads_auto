@@ -24,6 +24,8 @@ import { ensureCoupangLinks, fillCoupangSlot } from '@/lib/coupang/posts'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
 import { GENERATION_WINDOW, generationSlotTiming } from '@/lib/scheduler/generation-window'
+import { screenMinute } from '@/lib/scheduler/screen-schedule'
+export { nextScreenRun } from '@/lib/scheduler/screen-schedule'
 export { planToday } from '@/lib/scheduler/planner'
 import { runScan } from '@/lib/services/inbox-scan'
 import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
@@ -44,6 +46,7 @@ import {
   parseDbTime,
   nowIso,
   seoulDateKey,
+  seoulParts,
   seoulToUtc,
   sqlTime,
   toIso,
@@ -61,7 +64,7 @@ export type JobDef = {
   /** 설정 화면에서 묶어 보여 줄 역할 그룹 */
   group: JobGroup
   /** 어느 스위치가 켜져 있어야 도는지 — posts: 게시글 자동화, replies: 댓글 자동화, any: 둘 중 하나 */
-  needs: 'posts' | 'replies' | 'any'
+  needs: 'posts' | 'replies' | 'any' | 'screen'
   run: () => Promise<void>
 }
 
@@ -372,6 +375,24 @@ export async function screenMedia(): Promise<void> {
   await screenPending(200)
 }
 
+/**
+ * 사진 자동 검사 — 5분마다 보고, 정한 시각이 지났는데 오늘 아직 안 돌았으면 한 번 돈다 (2026-11-13 사용자).
+ * 예전엔 03:40 고정 cron 이라 맥이 자는 동안 지나가면 그날은 건너뛰었다 (11/10 이후 238장이 쌓였다).
+ */
+export async function screenMediaIfDue(now = new Date()): Promise<boolean> {
+  const settings = getSettings()
+  if (!settings.media_screen_auto) return false
+  const today = seoulDateKey(now)
+  if (settings.media_screen_last_date === today) return false
+  const local = seoulParts(now)
+  if (local.hour * 60 + local.minute < screenMinute(settings.media_screen_time)) return false
+  // 먼저 적는다 — 검사 도중 실패해도 같은 날 5분마다 다시 비용을 쓰지 않게 (남은 것은 버튼으로)
+  setSetting('media_screen_last_date', today)
+  await screenMedia()
+  return true
+}
+
+
 /* ── 5. variation-maker ───────────────────────────────────── */
 
 /**
@@ -520,14 +541,15 @@ export const JOBS: JobDef[] = [
   },
   {
     name: 'media-screener',
-    needs: 'posts',
+    // 게시글·댓글 자동화와 따로 켜고 끈다 (미디어 메뉴의 '사진 자동 검사')
+    needs: 'screen',
     label: '사진 검사',
-    // 새벽에 몰아서 — 낮에 게시할 사진은 이미 판정이 끝나 있어야 한다
-    cron: '40 3 * * *',
-    every: '매일 03:40',
+    // 5분마다 보고 정한 시각(설정)이 지나면 하루 한 번 — 맥이 자는 동안 지나가도 깨어난 뒤 돈다
+    cron: '*/5 * * * *',
+    every: '매일 정한 시각',
     description: '게시하면 안 되는 사진을 걸러 낸다',
     group: 'media',
-    run: screenMedia,
+    run: async () => { await screenMediaIfDue() },
   },
   {
     name: 'variation-maker',

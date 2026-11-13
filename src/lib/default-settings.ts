@@ -33,6 +33,15 @@ export type Settings = {
    * Claude 키가 없을 때도 같은 경로를 타므로, 검사 때문에 게시가 멈추는 일은 없다.
    */
   media_screen_enabled: boolean
+  /**
+   * 사진 자동 검사(미검사 사진을 매일 정한 시각에 검사) — 게시글·댓글 자동화와 따로 켜고 끈다 (2026-11-13 사용자).
+   * 끄면 미디어 화면의 '사진 검사' 버튼으로만 검사한다. media_screen_enabled(검사를 거쳐야 쓸 수 있다)와는 다르다.
+   */
+  media_screen_auto: boolean
+  /** 사진 자동 검사 시각 'HH:MM' (한국 시간). 그 시각에 맥이 잠들어 있었으면 그날 깨어난 뒤 한 번 돈다 */
+  media_screen_time: string
+  /** 사진 자동 검사를 마지막으로 돌린 날 (YYYY-MM-DD) — 하루 한 번만 돌게 */
+  media_screen_last_date: string
   /** 기본 항목 외에 추가로 막고 싶은 것. 검사 프롬프트 뒤에 그대로 붙는다. */
   media_screen_extra_rules: string
   /**
@@ -155,6 +164,9 @@ export const DEFAULT_SETTINGS: Settings = {
     '인물의 얼굴, 체형, 옷차림은 절대 바꾸지 마세요. 텍스트나 워터마크를 넣지 마세요.',
   image_variation_enabled: true,
   media_screen_enabled: true,
+  media_screen_auto: true,
+  media_screen_time: '03:40',
+  media_screen_last_date: '',
   media_screen_extra_rules: '',
   generate_angle: '',
   generate_voice: '',

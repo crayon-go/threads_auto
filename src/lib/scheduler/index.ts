@@ -14,8 +14,9 @@
 import cron, { type ScheduledTask } from 'node-cron'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { TZ } from '@/lib/time'
-import { isPostAutomationEnabled, isReplyAutomationEnabled } from '@/lib/env'
-import { JOBS, planToday, recoverStuckPublishing, type JobDef } from './jobs'
+import { isPostAutomationEnabled, isReplyAutomationEnabled, isScreenAutomationEnabled } from '@/lib/env'
+import { getSetting } from '@/lib/settings'
+import { JOBS, nextScreenRun, planToday, recoverStuckPublishing, type JobDef } from './jobs'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 
 declare global {
@@ -51,6 +52,7 @@ export type JobStatus = {
 export function jobEnabled(job: Pick<JobDef, 'needs'>): boolean {
   const posts = isPostAutomationEnabled()
   const replies = isReplyAutomationEnabled()
+  if (job.needs === 'screen') return isScreenAutomationEnabled()
   return job.needs === 'posts' ? posts : job.needs === 'replies' ? replies : posts || replies
 }
 
@@ -166,10 +168,12 @@ export function schedulerStatus(): JobStatus[] {
       nextRun = null
     }
     const enabled = jobEnabled(job)
+    // 사진 검사는 5분마다 보지만 실제로는 하루 한 번, 정한 시각에 돈다
+    if (job.name === 'media-screener' && task) nextRun = nextScreenRun().toISOString()
     return {
       name: job.name,
       label: job.label,
-      every: job.every,
+      every: job.name === 'media-screener' ? `매일 ${getSetting('media_screen_time')}` : job.every,
       description: job.description,
       group: job.group,
       nextRun: enabled ? nextRun : null,

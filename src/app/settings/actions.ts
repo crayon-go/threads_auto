@@ -126,6 +126,9 @@ export async function saveSchedule(
 const operationSchema = z.object({
   scheduler_enabled: z.boolean(),
   reply_scheduler_enabled: z.boolean(),
+  // 사진 자동 검사 (미디어 메뉴) — 두 자동화와 따로
+  media_screen_auto: z.boolean(),
+  media_screen_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '검사 시각은 00:00~23:59 로 넣어 주세요.'),
   threads_mock: z.boolean(),
   media_host: z.enum(['r2', 'tunnel']),
   // 비우면 터널을 쓸 수 없다. 자격증명·쿼리가 붙은 주소는 받지 않는다
@@ -153,6 +156,16 @@ export async function updateOperationAction(patch: OperationPatch): Promise<Acti
   logInfo('settings', '운영 설정 변경', data)
 
   let message = '저장했습니다.'
+  if (data.media_screen_auto !== undefined || data.media_screen_time !== undefined) {
+    const scheduler = await import('@/lib/scheduler')
+    const { isSchedulerEnabled } = await import('@/lib/env')
+    if (isSchedulerEnabled() && !scheduler.isSchedulerRunning()) scheduler.startScheduler()
+    if (!isSchedulerEnabled() && scheduler.isSchedulerRunning()) await scheduler.stopScheduler()
+    message = data.media_screen_auto === undefined ? `사진 자동 검사 시각을 ${data.media_screen_time} 로 바꿨습니다.`
+      : data.media_screen_auto ? '사진 자동 검사를 켰습니다.' : '사진 자동 검사를 껐습니다. 사진 검사 버튼으로는 계속 검사할 수 있습니다.'
+    revalidatePath('/', 'layout')
+    return { ok: true, message }
+  }
   if (data.scheduler_enabled !== undefined || data.reply_scheduler_enabled !== undefined) {
     // 둘 중 하나라도 켜져 있으면 스케줄러를 돌리고, 각 잡은 돌 때마다 자기 스위치를 본다
     const scheduler = await import('@/lib/scheduler')

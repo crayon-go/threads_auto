@@ -31,6 +31,8 @@ vi.mock('../src/app/media/actions', async (importOriginal) => ({
 vi.mock('@/components/action-notice', () => ({ ACTION_NETWORK_ERROR: 'network', useActionNotice: () => ({ notify: mocks.notify }) }))
 vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: mocks.prepare }) }))
 vi.mock('@/lib/settings', () => ({ getSettings: () => mocks.settings }))
+// 머리의 '사진 자동 검사' 스위치는 라우터가 있어야 그려진다 — 이 테스트는 사진 목록만 본다
+vi.mock('../src/app/media/screen-auto', () => ({ ScreenAuto: () => null }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn() }))
 vi.mock('@/lib/services/media-bindings', () => ({ invalidateMediaPost: vi.fn(), bindActiveVariantToPendingPosts: vi.fn() }))
 vi.mock('@/lib/clients/azure-image', () => ({

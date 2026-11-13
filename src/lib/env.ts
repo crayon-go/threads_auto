@@ -30,9 +30,14 @@ export function isReplyAutomationEnabled(): boolean {
   return setting('reply_scheduler_enabled')
 }
 
-/** 스케줄러를 돌릴지 — 두 자동화 중 하나라도 켜져 있으면 돈다 */
+/** 사진 자동 검사 — 두 자동화와 따로 켜고 끈다 */
+export function isScreenAutomationEnabled(): boolean {
+  return setting('media_screen_auto')
+}
+
+/** 스케줄러를 돌릴지 — 게시글·댓글 자동화·사진 자동 검사 중 하나라도 켜져 있으면 돈다 */
 export function isSchedulerEnabled(): boolean {
-  return isPostAutomationEnabled() || isReplyAutomationEnabled()
+  return isPostAutomationEnabled() || isReplyAutomationEnabled() || isScreenAutomationEnabled()
 }
 
 export function mediaHost(): 'r2' | 'tunnel' {

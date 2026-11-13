@@ -13,7 +13,7 @@ const JOB_GROUPS: { key: JobGroup; title: string; summary: string; icon: LucideI
 ]
 
 /** 스케줄러가 돌리는 자동 작업과 다음 실행 시각 */
-const NEEDS_LABEL = { posts: '게시글 자동화', replies: '댓글 자동화', any: '자동화' } as const
+const NEEDS_LABEL = { posts: '게시글 자동화', replies: '댓글 자동화', any: '자동화', screen: '사진 자동 검사' } as const
 
 export function JobsCard({ jobs, schedulerOn, replyIntervalMin }: { jobs: JobStatus[]; schedulerOn: boolean; replyIntervalMin: number }) {
   const settings = { reply_check_interval_min: replyIntervalMin }

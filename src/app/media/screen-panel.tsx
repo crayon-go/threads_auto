@@ -33,6 +33,7 @@ export function ScreenPanel({
   running,
   uncategorized,
   categorizing,
+  autoTime,
 }: {
   pending: number
   blocked: number
@@ -44,6 +45,8 @@ export function ScreenPanel({
   /** 검사는 끝났는데 카테고리가 비어 있는, 인물 없는 사진 수 */
   uncategorized: number
   categorizing: boolean
+  /** 사진 자동 검사 시각. 꺼져 있으면 null */
+  autoTime?: string | null
 }) {
   const refresh = useDashboardRefresh()
   const read = useDashboardStatus()
@@ -172,7 +175,7 @@ export function ScreenPanel({
           </div>
         ) : null}
         <p className="text-muted-foreground">
-          매일 03:40 검사 · <strong>다른 항공사 승무복</strong>, <strong>본인 아닌 이름</strong>이 보이면 격리합니다.
+          {autoTime ? `매일 ${autoTime} 자동 검사` : '자동 검사 꺼짐 — 버튼으로 검사'} · <strong>다른 항공사 승무복</strong>, <strong>본인 아닌 이름</strong>이 보이면 격리합니다.
         </p>
 
         {!claudeReady ? (

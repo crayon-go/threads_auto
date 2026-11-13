@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { db } from './setup'
+
+// 검사 자체(Claude)는 부르지 않는다 — 언제 도는지만 본다
+vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => false }))
 
 const { dailyCapReached } = await import('@/lib/scheduler/jobs')
 const { absorbTodaySlot } = await import('@/lib/services/stale-refresh')
@@ -40,5 +43,26 @@ describe('하루 상한과 넘어온 글 (#546)', () => {
     expect(absorbTodaySlot({ id: 997, kind: null })).toBeNull()
     expect(getPost(written)!.status).toBe('approved')
     expect(getPost(past)!.status).toBe('draft')
+  })
+})
+
+describe('사진 자동 검사 시각', () => {
+  it('runs once a day after the chosen time, catches up when the Mac slept through it, and stays off when switched off', async () => {
+    const { screenMediaIfDue } = await import('@/lib/scheduler/jobs')
+    const { nextScreenRun } = await import('@/lib/scheduler/screen-schedule')
+    const { getSettings } = await import('@/lib/settings')
+    // 가짜 시각 2026-01-15T12:00Z = 한국 21:00. 검사 시각 22:00 이면 아직
+    setSettings({ media_screen_auto: true, media_screen_time: '22:00', media_screen_last_date: '' })
+    expect(await screenMediaIfDue()).toBe(false)
+    expect(nextScreenRun().toISOString()).toBe('2026-01-15T13:00:00.000Z')
+    // 03:40 은 이미 지났다 — 자는 동안 지나갔어도 지금 한 번 돈다, 그리고 오늘은 다시 안 돈다
+    setSettings({ media_screen_time: '03:40' })
+    expect(await screenMediaIfDue()).toBe(true)
+    expect(getSettings().media_screen_last_date).toBe('2026-01-15')
+    expect(await screenMediaIfDue()).toBe(false)
+    expect(nextScreenRun().toISOString()).toBe('2026-01-15T18:40:00.000Z')
+    // 끄면 돌지 않는다
+    setSettings({ media_screen_auto: false, media_screen_last_date: '' })
+    expect(await screenMediaIfDue()).toBe(false)
   })
 })

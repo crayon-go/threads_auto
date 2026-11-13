@@ -24,11 +24,13 @@ import {
 } from '@/lib/services/media-screener'
 import { variationProgress } from '@/lib/services/variation-queue'
 import { getSettings } from '@/lib/settings'
-import { timeAgo } from '@/lib/time'
+import { formatSeoul, timeAgo } from '@/lib/time'
+import { nextScreenRun } from '@/lib/scheduler/screen-schedule'
 import { AssetCard, type AssetView } from './asset-card'
 import { CategoryDelete } from './category-delete'
 import { ConfirmSelection } from './confirm-selection'
 import { ScreenPanel } from './screen-panel'
+import { ScreenAuto } from './screen-auto'
 import { UploadForm } from './upload-form'
 import { VariationBar, VariationTracker } from './variation-tracker'
 import { ArchivedMedia } from './archived-media'
@@ -273,6 +275,8 @@ export default async function MediaPage({
       <PageHeader
         title="미디어"
         description="media/inbox_person = 인물 · media/inbox = 인물 없음"
+        action={<ScreenAuto on={settings.media_screen_auto} time={settings.media_screen_time}
+          next={settings.media_screen_auto ? formatSeoul(nextScreenRun().toISOString()) : null} />}
       />
 
       <div className="flex flex-col gap-3">
@@ -325,6 +329,7 @@ export default async function MediaPage({
           running={isBulkScreenRunning()}
           uncategorized={countUncategorized()}
           categorizing={isBulkCategorizeRunning()}
+          autoTime={settings.media_screen_auto ? settings.media_screen_time : null}
         />
 
         <Card as="section">
