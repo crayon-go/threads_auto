@@ -215,6 +215,19 @@ describe('picking a product', () => {
     expect(prompt).toContain('[검색: 자동 장우산] 상품 1')
   })
 
+  it('still picks from the best lists when it cannot plan search keywords (#543)', async () => {
+    aiAnswers(0)
+    const answer = mocks.structured.getMockImplementation()!
+    mocks.structured.mockImplementation(async (...args: Parameters<typeof answer>) => {
+      if ((args[3] as { toolName?: string }).toolName === 'coupang_keywords') throw new Error('응답이 스키마와 다릅니다')
+      return answer(...args)
+    })
+    const client = { ...fakeClient([product(1)]), async discover() { return [product(31, { ratingCount: 3_000 })] } }
+    const pick = await pickCoupangProduct(client, { angle: 'daily' })
+    expect(client.searched).toEqual([])
+    expect(pick.product.productId).toBe(31)
+  })
+
   it('searches only the given keyword when a person types one', async () => {
     aiAnswers(0)
     const client = fakeClient([product(1)])
@@ -284,16 +297,28 @@ describe('coupang posts', () => {
     expect(await refreshStaleAutoPosts()).toBeNull()
     expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('자동 장우산') })
 
-    // 08:10 — 지금 날씨에 맞는 상품으로 다시 골라 승인까지 한다
+    // 08:10 — 지금 날씨에 맞는 상품으로 다시 골라 승인까지 한다. 오늘 쿠팡 자리 하나를 대신해 하루 글 수를 지킨다
     vi.setSystemTime(new Date('2026-11-10T23:10:00Z'))
+    const todaySlot = slotAt(240)
     aiAnswers(0)
     posts.setCoupangClientFactory(async () => fakeClient([product(2)]))
     expect(await refreshStaleAutoPosts()).toBe(late.id)
+    expect(getPost(todaySlot.id)).toMatchObject({ status: 'rejected', error: expect.stringContaining(`#${late.id}`) })
     expect(getPost(late.id)).toMatchObject({ status: 'approved', error: null, content_checked_at: '2026-11-10T23:10:00Z' })
     expect(db.prepare('SELECT product_id FROM coupang_posts WHERE post_id=?').get(late.id)).toEqual({ product_id: 2 })
     expect(await refreshStaleAutoPosts()).toBeNull()
     expect(getPost(edited.id)).toMatchObject({ status: 'approved', text: '내가 직접 고친 글' })
     setSettings({ auto_publish: false })
+  })
+
+  it('keeps the coupang slot and tries again while there is time, and only falls back at the last chance (#543)', async () => {
+    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
+    posts.setCoupangClientFactory(async () => { throw new Error('쿠팡 응답 없음') })
+    const slot = slotAt(25)
+    expect(await posts.fillCoupangSlot(slot, { lastChance: false })).toEqual({ ok: false, error: '쿠팡 응답 없음', retry: true })
+    expect(getPost(slot.id)).toMatchObject({ kind: 'coupang', text: '', status: 'draft', generation_token: null })
+    expect(await posts.fillCoupangSlot(getPost(slot.id)!, { lastChance: true })).toEqual({ ok: false, error: '쿠팡 응답 없음' })
+    expect(getPost(slot.id)).toMatchObject({ kind: null, text: '', status: 'draft' })
   })
 
   it('turns the slot into a normal post when coupang cannot be reached', async () => {

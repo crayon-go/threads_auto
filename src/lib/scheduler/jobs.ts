@@ -43,6 +43,8 @@ import {
   SQL_NOW,
   parseDbTime,
   nowIso,
+  seoulDateKey,
+  seoulToUtc,
   sqlTime,
   toIso,
 } from '@/lib/time'
@@ -81,7 +83,26 @@ const MAX_GEN_ATTEMPTS = GENERATION_WINDOW.maxAttempts
 const MAX_PUBLISH_PER_CYCLE = 3
 /** 'publishing' 에 이만큼 머물러 있으면 프로세스가 중단된 것으로 본다 */
 const STUCK_PUBLISH_MINUTES = 30
+/** 쿠팡글을 다시 골라 볼 수 있는 마지막 시각 (예정 시각 몇 분 전). 이때도 못 고르면 일반글로 채운다 */
+const COUPANG_LAST_CHANCE_MINUTES = 10
 /* ── 2. content-generator ─────────────────────────────────── */
+
+/**
+ * 이 슬롯을 쓰면 그날 본글 상한을 넘는가. 올린 글 + 승인돼 올라갈 글을 센다 (이 슬롯은 빼고).
+ * @returns 넘으면 사유, 아니면 null
+ */
+export function dailyCapReached(slot: Pick<PostRow, 'id' | 'scheduled_at'>): string | null {
+  const max = getSettings().posts_per_day_max
+  const at = parseDbTime(slot.scheduled_at) ?? new Date()
+  const day = seoulDateKey(at)
+  const start = toIso(seoulToUtc(day, 0, 0))
+  const end = toIso(seoulToUtc(day, 24, 0))
+  const { n } = getDb().prepare(`SELECT COUNT(*) AS n FROM posts WHERE id<>@id AND type='post'
+      AND (status='published' AND ${sqlTime('published_at')} >= julianday(@start) AND ${sqlTime('published_at')} < julianday(@end)
+        OR status IN ('approved','publishing') AND (scheduled_at IS NULL OR ${sqlTime('scheduled_at')} < julianday(@end)))`)
+    .get({ id: slot.id, start, end }) as { n: number }
+  return n >= max ? `오늘 본글 상한(${max}개)을 이미 채워 이 자리는 쓰지 않습니다.` : null
+}
 
 /** 채울 수 없게 된 슬롯을 닫는다 (승인 큐에서 사라지고 이력에는 사유가 남는다) */
 function dropSlot(slot: PostRow, reason: string): void {
@@ -172,11 +193,17 @@ export async function generateDueSlots(): Promise<void> {
       if (timing !== 'future') dropSlot(current, timing === 'invalid' ? '예약 시각이 올바르지 않아 생성하지 않습니다.' : `예정 시각이 ${SLOT_STALE_MINUTES}분 넘게 지나 건너뜁니다.`)
       continue
     }
+    // 하루 상한을 이미 채웠으면 쓰지 않는다 — 써 봐야 못 올리고, 다음 날로 넘어가 그날 자리를 또 밀어낸다
+    // (2026-11-12 #546: 상한을 5→4 로 낮춘 날 다섯째 글을 쓰고 밤새 묶였다)
+    const cap = dailyCapReached(current)
+    if (cap) { dropSlot(current, cap); continue }
     // 쿠팡글 자리면 상품을 골라 쓴다. 쿠팡에 들어가지 못하면 그 자리는 일반글로 돌아와 아래에서 채운다.
+    // 아직 시간이 있으면 쿠팡 자리를 지키고 다음 주기에 다시 고른다 (fillCoupangSlot 의 lastChance)
     let target = current
     if (current.kind === 'coupang') {
-      const coupang = await fillCoupangSlot(current)
-      if (coupang.ok) continue
+      const lastChance = (parseDbTime(current.scheduled_at)?.getTime() ?? 0) - Date.now() <= COUPANG_LAST_CHANCE_MINUTES * 60_000
+      const coupang = await fillCoupangSlot(current, { lastChance })
+      if (coupang.ok || coupang.retry) continue
       const again = getPost(slot.id)
       if (!again || again.kind || again.text || again.status !== 'draft' || again.generation_token) continue
       target = again

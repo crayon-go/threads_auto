@@ -107,6 +107,12 @@ function deferPublication(post: PostRow, gate: PublicationGate, claimed = false)
     return { ok: false, retryable: false,
       error: current ? mutationBlocked(current) ?? '글 상태가 변경됐습니다. 현재 내용을 다시 확인하세요.' : '게시물을 찾을 수 없습니다.' }
   }
+  // 사유가 바뀔 때만 남긴다 — 2분마다 같은 사유를 쌓지 않게 숫자(남은 분 등)는 빼고 비교한다.
+  // 예전엔 남기지 않아, 밤새 묶인 글(#546)의 사유를 다음 날 알 수 없었다.
+  const sameReason = (a: string | null) => (a ?? '').replace(/\d+/g, '#')
+  if (sameReason(post.error) !== sameReason(gate.message)) {
+    logInfo('publisher', `#${post.id} 게시를 미룹니다: ${gate.message}`, { postId: post.id, kind: gate.kind })
+  }
   return { ok: false, error: gate.message, retryable: gate.kind === 'wait' }
 }
 

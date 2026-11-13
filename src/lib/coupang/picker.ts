@@ -14,6 +14,7 @@
  * - 첫 글은 글만. 상품 사진은 이어쓰기 링크의 카드로 보인다.
  */
 import { z } from 'zod'
+import { logWarn } from '@/lib/activity-log'
 import { generateStructured, withRetry } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { getPersona, personaPrompt } from '@/lib/services/persona'
@@ -283,7 +284,12 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const ctx: PickContext = { postAt: opts.postAt ?? new Date(), weather: opts.weather ?? null }
   const angle: CoupangAngle = opts.angle ?? (Math.random() < (opts.crewRatio ?? 0.3) ? 'crew' : 'daily')
   const recent = recentPicks()
-  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx)
+  // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다
+  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx).catch((error) => {
+    if (!client.discover) throw error
+    logWarn('coupang', '검색어를 정하지 못해 쿠팡 베스트 목록에서만 고릅니다', { error: error instanceof Error ? error.message : String(error) })
+    return [] as string[]
+  })
 
   const seen = new Set<number>()
   const pool: Candidate[] = []

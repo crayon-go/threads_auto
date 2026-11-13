@@ -98,9 +98,13 @@ function demoteSlot(postId: number, reason: string): void {
 
 /**
  * 예약된 쿠팡글 슬롯을 채운다 (스케줄러).
- * @returns ok 면 쿠팡글을 썼다 (자동 게시 모드면 승인됨, 아니면 승인 큐). 아니면 슬롯을 일반글로 돌렸으니 호출한 쪽이 일반글로 채운다.
+ * 쿠팡글이 앱의 목적이라 한 번 실패로 일반글로 돌리지 않는다 — lastChance 가 아니면 쿠팡 자리를 지키고
+ * retry 를 돌려 다음 주기(5분 뒤)에 다시 고른다 (2026-11-12 #543: 검색어 형식 오류 한 번에 일반글이 됐다).
+ * 로그인 정보가 없으면 기다려도 소용없어 바로 돌린다.
+ * @returns ok 면 쿠팡글을 썼다 (자동 게시 모드면 승인됨, 아니면 승인 큐). retry 면 다음 주기에 다시.
+ *   둘 다 아니면 슬롯을 일반글로 돌렸으니 호출한 쪽이 일반글로 채운다.
  */
-export async function fillCoupangSlot(slot: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function fillCoupangSlot(slot: PostRow, opts: { lastChance?: boolean } = {}): Promise<{ ok: true } | { ok: false; error: string; retry?: boolean }> {
   if (!coupangReady()) {
     const error = '쿠팡 로그인 정보가 없습니다. 쿠팡 파트너스 메뉴에서 아이디와 비밀번호를 저장하세요.'
     demoteSlot(slot.id, error)
@@ -120,6 +124,11 @@ export async function fillCoupangSlot(slot: PostRow): Promise<{ ok: true } | { o
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     endGeneration(slot.id, claim.token, claim.revision)
+    if (opts.lastChance === false) {
+      logWarn('coupang', `쿠팡글 슬롯 #${slot.id} 을 채우지 못해 다음 주기에 다시 고릅니다: ${error.slice(0, 200)}`)
+      setLastError(error)
+      return { ok: false, error, retry: true }
+    }
     demoteSlot(slot.id, error)
     return { ok: false, error }
   } finally {
