@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { CalendarCheck2, CircleDot, Clock, MessageCircle, ShoppingBag, Sparkles } from 'lucide-react'
+import { ArrowUpRight, CalendarCheck2, CircleDot, Clock, MessageCircle, ShoppingBag, Sparkles } from 'lucide-react'
 import { Card } from '@/components/ui'
 import { postStage, type ScheduleOverview } from '@/lib/services/schedule-overview'
 import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, timeAgo } from '@/lib/time'
@@ -124,15 +124,27 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
           <ListTitle icon={MessageCircle}>오늘 단 답글</ListTitle>
           {o.replies.length === 0 ? <p className="text-xs text-muted-foreground">오늘 단 답글이 없습니다.</p> : (
             <ol className="flex flex-col gap-1.5">
-              {o.replies.slice(0, 8).map((r) => (
-                <li key={r.id} className="flex items-start gap-2.5 rounded-xl border-l-4 border-l-[var(--chart-4)] bg-muted px-2.5 py-2 text-xs">
-                  <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(r.at)}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="line-clamp-1 text-muted-foreground">{r.author ? `@${r.author}` : '댓글'}: {r.comment ?? '(내용 없음)'}</span>
-                    <span className="line-clamp-1">↳ {r.reply}</span>
-                  </span>
-                </li>
-              ))}
+              {o.replies.slice(0, 8).map((r) => {
+                const body = (
+                  <>
+                    <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(r.at)}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-1 text-muted-foreground">{r.author ? `@${r.author}` : '댓글'}: {r.comment ?? '(내용 없음)'}</span>
+                      <span className="line-clamp-1">↳ {r.reply}</span>
+                    </span>
+                    {r.permalink ? <ArrowUpRight size={14} aria-hidden className="mt-1 shrink-0 text-muted-foreground" /> : null}
+                  </>
+                )
+                const row = 'flex items-start gap-2.5 rounded-xl border-l-4 border-l-[var(--chart-4)] bg-muted px-2.5 py-2 text-xs'
+                return (
+                  <li key={r.id}>
+                    {r.permalink ? (
+                      <a href={r.permalink} target="_blank" rel="noreferrer noopener" title="Threads에서 이 답글 보기"
+                        className={`${row} transition hover:brightness-95 focus-visible:outline-2 focus-visible:outline-primary`}>{body}</a>
+                    ) : <div className={row}>{body}</div>}
+                  </li>
+                )
+              })}
             </ol>
           )}
         </Card>

@@ -95,7 +95,7 @@ export function scheduleOverview(now = new Date()): ScheduleOverview {
       error: r.error as string | null,
     }))
 
-  const replies = db.prepare(`SELECT p.id, p.published_at AS at, p.text AS reply, p.permalink, i.author_username AS author, i.text AS comment
+  const replies = db.prepare(`SELECT p.id, p.published_at AS at, p.text AS reply, COALESCE(p.permalink, i.permalink) AS permalink, i.author_username AS author, i.text AS comment
     FROM posts p LEFT JOIN incoming_replies i ON i.threads_reply_id=p.reply_to_threads_id
     WHERE p.type='reply' AND p.status='published'
       AND julianday(p.published_at) >= julianday(@start) AND julianday(p.published_at) < julianday(@end)
