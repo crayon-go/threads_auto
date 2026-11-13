@@ -112,7 +112,8 @@ function recentPicks(): Recent {
 }
 
 const KeywordPlan = z.object({
-  keywords: z.array(z.object({ keyword: z.string().min(1).max(30), why: z.string().max(200) })).min(3).max(8),
+  // 3개 미만이면 쿠팡글을 일반글로 돌려 버렸다 (2026-11-12 #543) — 하나만 있어도 고를 수 있다
+  keywords: z.array(z.object({ keyword: z.string().min(1).max(30), why: z.string().max(200) })).min(1).max(8),
 })
 
 const KEYWORD_SCHEMA = {
@@ -120,7 +121,7 @@ const KEYWORD_SCHEMA = {
   properties: {
     keywords: {
       type: 'array',
-      minItems: 3,
+      minItems: 1,
       maxItems: 8,
       items: {
         type: 'object',

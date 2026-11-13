@@ -32,6 +32,8 @@ export type ActivityItem = { at: string; level: 'info' | 'warn' | 'error'; categ
 
 export type ScheduleOverview = {
   dayKey: string
+  /** 오늘을 보고 있는가. 지난 날이면 그날 한 일만 의미가 있다 (지금 하는 일·대기 수는 오늘 것) */
+  isToday: boolean
   planned: boolean
   /** 오늘 뽑은 하루 글 수 (모르면 null) */
   target: number | null
@@ -51,10 +53,11 @@ export type ScheduleOverview = {
   activity: ActivityItem[]
 }
 
-function todayTarget(dayKey: string): number | null {
+function todayTarget(dayKey: string, isToday: boolean): number | null {
   const settings = getSettings()
-  if (settings.last_planned_date !== dayKey) return null
-  if (settings.last_planned_target >= 0) return settings.last_planned_target
+  // 오늘은 설정에 남긴 계획이 기준이다 — 지난 날은 그날 계획 로그에서 읽는다
+  if (isToday && settings.last_planned_date !== dayKey) return null
+  if (settings.last_planned_date === dayKey && settings.last_planned_target >= 0) return settings.last_planned_target
   // 목표를 저장하기 전에 세운 계획 — 로그에서 읽는다
   const row = getDb().prepare("SELECT message FROM activity_log WHERE category='scheduler' AND message LIKE ? ORDER BY id DESC LIMIT 1")
     .get(`오늘(${dayKey}) 게시 계획 %`) as { message: string } | undefined
@@ -64,14 +67,20 @@ function todayTarget(dayKey: string): number | null {
 
 /** 활동 로그 중 진행 현황에 보여 줄 것 — 사진 정리 같은 잔일은 빼고 글·댓글·쿠팡·스케줄러 위주, 경고는 모두 */
 const ACTIVITY_SQL = `SELECT at, level, category, message FROM activity_log
-  WHERE (level IN ('warn','error') AND category NOT IN ('media','azure-image'))
-     OR (category IN ('scheduler','publisher','coupang','replies','metrics') AND message NOT LIKE '스케줄러 시작%')
-  ORDER BY id DESC LIMIT ?`
+  WHERE ((level IN ('warn','error') AND category NOT IN ('media','azure-image'))
+     OR (category IN ('scheduler','publisher','coupang','replies','metrics') AND message NOT LIKE '스케줄러 시작%'))
+    AND at >= @from AND at < @until
+  ORDER BY id DESC LIMIT @limit`
 
-export function scheduleOverview(now = new Date()): ScheduleOverview {
+/**
+ * @param opts.dayKey 볼 날 (YYYY-MM-DD, 한국 날짜). 없으면 오늘 — 스케줄링 관리의 날짜 바꾸기 (2026-11-13 사용자)
+ */
+export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {}): ScheduleOverview {
   const db = getDb()
   const settings = getSettings()
-  const dayKey = seoulDateKey(now)
+  const today = seoulDateKey(now)
+  const dayKey = opts.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(opts.dayKey) ? opts.dayKey : today
+  const isToday = dayKey === today
   const start = toIso(seoulToUtc(dayKey, 0, 0))
   const end = toIso(seoulToUtc(dayKey, 24, 0))
 
@@ -118,10 +127,12 @@ export function scheduleOverview(now = new Date()): ScheduleOverview {
   const interval = effectiveReplyIntervalMin(now)
   const next = last ? new Date(Math.max(last.getTime() + interval.minutes * 60_000, now.getTime())) : null
 
+  const target = todayTarget(dayKey, isToday)
   return {
     dayKey,
-    planned: settings.last_planned_date === dayKey,
-    target: todayTarget(dayKey),
+    isToday,
+    planned: settings.last_planned_date === dayKey || (!isToday && (target !== null || posts.length > 0)),
+    target,
     posts,
     replies,
     running,
@@ -131,7 +142,8 @@ export function scheduleOverview(now = new Date()): ScheduleOverview {
     nextReplyCheck: next ? next.toISOString() : null,
     freshReplyCheck: interval.fresh,
     held: heldReplies(now),
-    activity: db.prepare(ACTIVITY_SQL).all(12) as ActivityItem[],
+    // 오늘은 최근 것(어제 밤 일 포함), 지난 날은 그날 것만
+    activity: db.prepare(ACTIVITY_SQL).all(isToday ? { from: '', until: '9999', limit: 12 } : { from: start, until: end, limit: 30 }) as ActivityItem[],
   }
 }
 

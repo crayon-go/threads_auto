@@ -13,7 +13,8 @@ import { seoulDateKey } from '@/lib/time'
 import { ScheduleForm } from '../settings/schedule-form'
 import { JobsCard } from './jobs-card'
 import { AutoRefresh } from './auto-refresh'
-import { LiveStatus } from './live-status'
+import { LiveStatus, dayLabel } from './live-status'
+import { DayPicker } from './day-picker'
 import { scheduleOverview } from '@/lib/services/schedule-overview'
 
 export const dynamic = 'force-dynamic'
@@ -89,17 +90,21 @@ async function CoupangPlan({ weekend, startHour, endHour, on }: { weekend: boole
   )
 }
 
-export default async function SchedulePage() {
+export default async function SchedulePage({ searchParams }: { searchParams: Promise<{ date?: string | string[] }> }) {
+  const query = await searchParams
   const settings = getSettings()
+  const today = seoulDateKey()
+  // 오늘 이후·잘못된 날짜는 오늘로
+  const dayKey = typeof query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(query.date) && query.date < today ? query.date : today
   const schedulerOn = isSchedulerRunning()
   const weekend = isWeekend(seoulDateKey())
 
   return (
     <>
-      <PageHeader title="스케줄링 관리" />
+      <PageHeader title="스케줄링 관리" action={<DayPicker dayKey={dayKey} today={today} label={dayLabel(dayKey)} />} />
       <AutoRefresh seconds={20} />
       <div className="flex flex-col gap-3">
-        <LiveStatus o={scheduleOverview()} automation={automationRunning()}
+        <LiveStatus o={scheduleOverview(new Date(), { dayKey })} automation={automationRunning()}
           switches={{ posts: settings.scheduler_enabled, replies: settings.reply_scheduler_enabled }}
           startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
 

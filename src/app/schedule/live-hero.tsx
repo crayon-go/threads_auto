@@ -19,6 +19,8 @@ export type HeroTone = 'done' | 'active' | 'ready' | 'wait' | 'todo' | 'bad'
 export type HeroPost = { id: number; minute: number; time: string; coupang: boolean; series: boolean; tone: HeroTone; label: string; href: string }
 export type HeroReply = { id: number; minute: number; time: string; reply: string }
 export type HeroProps = {
+  /** 지난 날을 보고 있다 — 지금 선·대기 수·다음 댓글 확인을 숨긴다 */
+  past?: boolean
   /** 머리 오른쪽 — 자동화 스위치. 없으면 켜짐/꺼짐 표시만 */
   controls?: ReactNode
   nowMinute: number
@@ -98,15 +100,19 @@ export function LiveHero(p: HeroProps) {
               </span>
             </div>
             <span className="flex flex-col gap-0.5">
-              <span className="text-[15px] font-semibold">오늘 올림</span>
+              <span className="text-[15px] font-semibold">{p.past ? '올림' : '오늘 올림'}</span>
               <span className="text-[14px] text-muted-foreground">{p.target === null ? (p.planned ? '목표 미정' : '아직 계획 전') : `목표 ${p.target}개`}</span>
               {p.coupangCount ? <span className="inline-flex items-center gap-1 text-[14px]" style={{ color: COUPANG }}><ShoppingBag size={14} aria-hidden />쿠팡 {p.coupangCount}개</span> : null}
             </span>
           </div>
-          <Stat icon={Hourglass} color={TONE.wait.color} label="승인 대기 글" value={p.waitingPosts} href="/queue" alert={p.waitingPosts > 0} />
-          <Stat icon={MessageCircle} color={TONE.wait.color} label="승인 대기 답글" value={p.waitingReplies} href="/reply-queue" alert={p.waitingReplies > 0} />
-          <Stat icon={MessageCircleReply} color={REPLY} label="오늘 단 답글" value={p.replies.length} href="/my-replies" />
-          <Stat icon={Radar} color={REPLY} label="다음 댓글 확인" text={p.nextReplyCheck.time} sub={p.nextReplyCheck.sub} />
+          {p.past ? (
+            <Stat icon={MessageCircleReply} color={REPLY} label="단 답글" value={p.replies.length} />
+          ) : <>
+            <Stat icon={Hourglass} color={TONE.wait.color} label="승인 대기 글" value={p.waitingPosts} href="/queue" alert={p.waitingPosts > 0} />
+            <Stat icon={MessageCircle} color={TONE.wait.color} label="승인 대기 답글" value={p.waitingReplies} href="/reply-queue" alert={p.waitingReplies > 0} />
+            <Stat icon={MessageCircleReply} color={REPLY} label="오늘 단 답글" value={p.replies.length} href="/my-replies" />
+            <Stat icon={Radar} color={REPLY} label="다음 댓글 확인" text={p.nextReplyCheck.time} sub={p.nextReplyCheck.sub} />
+          </>}
         </div>
 
         {p.coupangPending.length ? (
@@ -129,7 +135,7 @@ export function LiveHero(p: HeroProps) {
           <div className="relative h-[86px]">
             <span aria-hidden className="absolute top-[30px] right-0 left-0 h-1.5 -translate-y-1/2 rounded-full bg-slate-200" />
             <span aria-hidden className="absolute top-[30px] left-0 h-1.5 -translate-y-1/2 rounded-full bg-slate-400" style={{ width: `${pos(p.nowMinute)}%` }} />
-            <NowLine left={pos(p.nowMinute)} label={p.nowLabel} />
+            {p.past ? null : <NowLine left={pos(p.nowMinute)} label={p.nowLabel} />}
             {p.posts.map((x, i) => <Marker key={x.id} post={x} left={pos(x.minute)} index={i} />)}
           </div>
 
@@ -139,7 +145,7 @@ export function LiveHero(p: HeroProps) {
               <span key={r.id} title={`${r.time} 답글 · ${r.reply}`}
                 className="absolute top-1/2 -mt-[6px] -ml-[6px] h-3 w-3 rounded-full ring-2 ring-white" style={{ left: `${pos(r.minute)}%`, background: REPLY }} />
             ))}
-            {p.automation.replies && p.nextReplyCheck.minute !== null ? (
+            {!p.past && p.automation.replies && p.nextReplyCheck.minute !== null ? (
               <span title={`다음 댓글 확인 ${p.nextReplyCheck.time}`} className="absolute top-1/2 -mt-[6px] -ml-[6px] h-3 w-3 rotate-45 border-2 bg-card"
                 style={{ left: `${pos(p.nextReplyCheck.minute)}%`, borderColor: REPLY }} />
             ) : null}

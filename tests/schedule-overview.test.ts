@@ -38,6 +38,19 @@ describe('schedule overview', () => {
     expect(scheduleOverview()).toMatchObject({ planned: false, target: null })
   })
 
+  it('shows a past day — its own posts, replies and activity, with the target from that day\'s plan log', () => {
+    // 가짜 시각은 2026-01-15. 어제(01-14) 를 본다
+    db.prepare("INSERT INTO activity_log(level,category,message,at) VALUES ('info','scheduler','오늘(2026-01-14) 게시 계획 3개: 기존 0개, 새 예약 3개','2026-01-13T15:00:05Z')").run()
+    db.prepare("INSERT INTO activity_log(level,category,message,at) VALUES ('info','publisher','게시 성공 (#1)','2026-01-14T03:00:00Z')").run()
+    db.prepare("INSERT INTO activity_log(level,category,message,at) VALUES ('info','publisher','게시 성공 (#2)','2026-01-15T03:00:00Z')").run()
+    db.prepare("INSERT INTO posts(type,status,text,published_at) VALUES ('post','published','어제 글','2026-01-14T03:00:00Z')").run()
+    const o = scheduleOverview(undefined, { dayKey: '2026-01-14' })
+    expect(o).toMatchObject({ dayKey: '2026-01-14', isToday: false, planned: true, target: 3 })
+    expect(o.posts.map((p) => p.text)).toEqual(['어제 글'])
+    expect(o.activity.map((a) => a.message)).toEqual(['게시 성공 (#1)', '오늘(2026-01-14) 게시 계획 3개: 기존 0개, 새 예약 3개'])
+    expect(scheduleOverview().isToday).toBe(true)
+  })
+
   it('says how many automatic replies are waiting for the morning when the posting hours are over', () => {
     // 가짜 시각은 한국 21:00 — 게시 가능 시간을 9~10시로 두면 지금은 닫혀 있다
     setSettings({ active_hours_start: 9, active_hours_end: 10 })

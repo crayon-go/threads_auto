@@ -26,6 +26,12 @@ const minuteOf = (iso: string) => {
   const p = seoulParts(parseDbTime(iso) ?? new Date(iso))
   return p.hour * 60 + p.minute
 }
+const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토']
+/** '11월 12일 (목)' */
+export function dayLabel(dayKey: string): string {
+  const [y, m, d] = dayKey.split('-').map(Number)
+  return `${m}월 ${d}일 (${WEEKDAY[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`
+}
 const postHref = (p: { id: number; status: string }) => p.status === 'published' ? `/posts?post=${p.id}#post-${p.id}` : `/queue?post=${p.id}#post-${p.id}`
 
 export function LiveStatus({ o, automation, switches, startHour, endHour, now = new Date() }: {
@@ -34,12 +40,22 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
   switches?: { posts: boolean; replies: boolean }
 }) {
   const schedulerOn = automation.posts || automation.replies
+  const past = !o.isToday
+  // 지난 날은 그날 끝난 대로 — 안 올라간 글은 '올리지 않음'
+  const stageOf = (p: ScheduleOverview['posts'][number]) => !past ? postStage(p, now)
+    : p.status === 'published' ? { label: '게시됨', tone: 'done' as const }
+      : p.status === 'failed' ? { label: '실패', tone: 'bad' as const }
+        : { label: '올리지 않음', tone: 'todo' as const }
+  const day = dayLabel(o.dayKey)
+  const published = o.posts.filter((p) => p.status === 'published').length
   const remaining = o.posts.filter((p) => p.status !== 'published')
   const next = remaining.find((p) => (parseDbTime(p.at)?.getTime() ?? 0) >= now.getTime() - 5 * 60_000) ?? remaining[0]
   const done = o.planned && o.target !== null && remaining.length === 0
 
   // 지금 한 줄 — 하고 있는 일, 없으면 다음 일
-  const headline: HeroProps['headline'] = !schedulerOn
+  const headline: HeroProps['headline'] = past
+    ? { tone: 'done', text: `${day} 기록`, sub: `글 ${published}개를 올리고 답글 ${o.replies.length}개를 달았습니다` }
+    : !schedulerOn
     ? { tone: 'off', text: '게시글·댓글 자동화가 모두 꺼져 있습니다', sub: '아래 스위치로 켜세요' }
     : o.held.replies && o.held.resumeAt
       ? { tone: 'wait', text: `게시 가능 시간이 끝나 답글 ${o.held.replies}개가 기다리는 중`, sub: `${formatSeoul(o.held.resumeAt)}에 순서대로 이어서 올립니다` }
@@ -57,8 +73,9 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
   const nextCheckToday = o.nextReplyCheck && seoulDateKey(parseDbTime(o.nextReplyCheck)!) === o.dayKey ? minuteOf(o.nextReplyCheck) : null
 
   const hero: HeroProps = {
+    past,
     controls: switches ? <AutomationToggles postsOn={switches.posts} repliesOn={switches.replies} /> : undefined,
-    nowMinute,
+    nowMinute: past ? to : nowMinute,
     nowLabel: hhmm(now.toISOString()),
     headline,
     automation,
@@ -72,12 +89,12 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
       minute: automation.replies && nextCheckToday !== null && nextCheckToday <= to ? nextCheckToday : null,
       sub: `${o.freshReplyCheck ? '새 글 직후 15분마다 · ' : ''}${o.lastReplyCheck ? `마지막 ${timeAgo(o.lastReplyCheck)}` : '아직 확인 안 함'}`,
     },
-    coupangPending: o.coupangPending.map((c) => ({ id: c.id, label: `#${c.id}${c.at ? ` ${hhmm(c.at)}` : ''}` })),
-    doneNote: done
+    coupangPending: past ? [] : o.coupangPending.map((c) => ({ id: c.id, label: `#${c.id}${c.at ? ` ${hhmm(c.at)}` : ''}` })),
+    doneNote: done && !past
       ? o.target === 0 ? '오늘은 쉬는 날로 뽑혔습니다.' : `오늘 목표 ${o.target}개를 다 채웠습니다.`
       : null,
     posts: o.posts.map((p) => {
-      const stage = postStage(p, now)
+      const stage = stageOf(p)
       return { id: p.id, minute: minuteOf(p.at), time: hhmm(p.at), coupang: p.coupang, series: p.series, tone: stage.tone, label: stage.label, href: postHref(p) }
     }),
     replies: o.replies.map((r) => ({ id: r.id, minute: minuteOf(r.at), time: hhmm(r.at), reply: r.reply })),
@@ -91,11 +108,11 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
 
       <div className="grid gap-3 lg:grid-cols-3">
         <Card as="section" className="flex flex-col gap-2">
-          <ListTitle icon={CalendarCheck2}>오늘 글</ListTitle>
-          {o.posts.length === 0 ? <p className="text-xs text-muted-foreground">{o.planned ? '오늘 올릴 글이 없습니다.' : '아직 오늘 계획이 없습니다.'}</p> : (
+          <ListTitle icon={CalendarCheck2}>{past ? '이날 글' : '오늘 글'}</ListTitle>
+          {o.posts.length === 0 ? <p className="text-xs text-muted-foreground">{past ? '이날 올린 글이 없습니다.' : o.planned ? '오늘 올릴 글이 없습니다.' : '아직 오늘 계획이 없습니다.'}</p> : (
             <ol className="flex flex-col gap-1.5">
               {o.posts.map((p) => {
-                const stage = postStage(p, now)
+                const stage = stageOf(p)
                 const color = TONE_COLOR[stage.tone]
                 return (
                   <li key={p.id}>
@@ -121,10 +138,10 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
         </Card>
 
         <Card as="section" className="flex flex-col gap-2">
-          <ListTitle icon={MessageCircle}>오늘 단 답글</ListTitle>
-          {o.replies.length === 0 ? <p className="text-xs text-muted-foreground">오늘 단 답글이 없습니다.</p> : (
+          <ListTitle icon={MessageCircle}>{past ? '이날 단 답글' : '오늘 단 답글'}</ListTitle>
+          {o.replies.length === 0 ? <p className="text-xs text-muted-foreground">{past ? '이날' : '오늘'} 단 답글이 없습니다.</p> : (
             <ol className="flex flex-col gap-1.5">
-              {o.replies.slice(0, 8).map((r) => {
+              {o.replies.slice(0, past ? 20 : 8).map((r) => {
                 const body = (
                   <>
                     <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(r.at)}</span>
@@ -151,13 +168,14 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
         </Card>
 
         <Card as="section" className="flex flex-col gap-2">
-          <ListTitle icon={Clock} action={<Link href="/logs" className="text-xs font-normal text-primary underline">활동 로그</Link>}>최근 활동</ListTitle>
+          <ListTitle icon={Clock} action={<Link href="/logs" className="text-xs font-normal text-primary underline">활동 로그</Link>}>{past ? '이날 활동' : '최근 활동'}</ListTitle>
           <ol className="flex flex-col gap-1.5">
-            {o.activity.slice(0, 8).map((a, i) => (
+            {o.activity.length === 0 ? <li className="text-xs text-muted-foreground">기록된 활동이 없습니다.</li> : null}
+            {o.activity.slice(0, past ? 30 : 8).map((a, i) => (
               <li key={`${a.at}-${i}`} className="flex items-start gap-2 text-xs">
                 <CircleDot size={14} aria-hidden className="mt-1 shrink-0"
                   style={{ color: a.level === 'error' ? 'var(--status-failed)' : a.level === 'warn' ? 'var(--status-pending)' : 'var(--status-published)' }} />
-                <span className="w-14 shrink-0 text-muted-foreground">{timeAgo(a.at)}</span>
+                <span className="tnum w-14 shrink-0 text-muted-foreground">{past ? hhmm(a.at) : timeAgo(a.at)}</span>
                 <span className="line-clamp-2 min-w-0 flex-1">{a.message}</span>
               </li>
             ))}
