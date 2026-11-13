@@ -116,20 +116,32 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
                 const color = TONE_COLOR[stage.tone]
                 return (
                   <li key={p.id}>
-                    <Link href={postHref(p)} className="flex items-start gap-2.5 rounded-xl border-l-4 bg-muted px-2.5 py-2 transition hover:brightness-95"
-                      style={{ borderLeftColor: color }}>
-                      <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(p.at)}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-1.5 text-xs">
-                          {p.coupang ? <Kind color="#e8590c" icon={ShoppingBag}>쿠팡</Kind> : p.series ? <Kind color="#db2777" icon={Sparkles}>스하리</Kind> : <Kind color="var(--c-muted-foreground)">일반</Kind>}
-                          <span className="font-semibold" style={{ color }}>{stage.label}</span>
-                        </span>
-                        <span className="line-clamp-1 text-xs text-muted-foreground">
-                          {p.text ? `${p.title ? `${p.title} · ` : ''}${p.text.split('\n')[0]}` : '아직 쓰지 않음'}
-                        </span>
-                        {p.error && p.status !== 'published' ? <span className="line-clamp-2 text-xs text-destructive">{p.error}</span> : null}
-                      </span>
-                    </Link>
+                    {(() => {
+                      const body = (
+                        <>
+                          <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(p.at)}</span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex flex-wrap items-center gap-1.5 text-xs">
+                              {p.coupang ? <Kind color="#e8590c" icon={ShoppingBag}>쿠팡</Kind> : p.series ? <Kind color="#db2777" icon={Sparkles}>스하리</Kind> : <Kind color="var(--c-muted-foreground)">일반</Kind>}
+                              <span className="font-semibold" style={{ color }}>{stage.label}</span>
+                            </span>
+                            <span className="line-clamp-1 text-xs text-muted-foreground">
+                              {p.text ? `${p.title ? `${p.title} · ` : ''}${p.text.split('\n')[0]}` : '아직 쓰지 않음'}
+                            </span>
+                            {p.error && p.status !== 'published' ? <span className="line-clamp-2 text-xs text-destructive">{p.error}</span> : null}
+                          </span>
+                          {p.permalink ? <ArrowUpRight size={14} aria-hidden className="mt-1 shrink-0 text-muted-foreground" /> : null}
+                        </>
+                      )
+                      const row = 'flex items-start gap-2.5 rounded-xl border-l-4 px-2.5 py-2 transition hover:brightness-95'
+                      // 올라간 글은 Threads 로 바로 — 배경은 '오늘 단 답글' 의 열어 본 답글과 같은 짙은 파랑 (2026-11-13 사용자)
+                      return p.permalink ? (
+                        <a href={p.permalink} target="_blank" rel="noreferrer noopener" title="Threads에서 이 글 보기"
+                          className={`${row} bg-[#d3dffa] focus-visible:outline-2 focus-visible:outline-primary`} style={{ borderLeftColor: color }}>{body}</a>
+                      ) : (
+                        <Link href={postHref(p)} className={`${row} bg-muted`} style={{ borderLeftColor: color }}>{body}</Link>
+                      )
+                    })()}
                   </li>
                 )
               })}

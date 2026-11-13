@@ -24,6 +24,8 @@ export type TimelinePost = {
   generating: boolean
   queued: boolean
   error: string | null
+  /** 올라간 글의 Threads 주소 */
+  permalink: string | null
 }
 
 export type TodayReply = { id: number; at: string; author: string | null; comment: string | null; reply: string; permalink: string | null }
@@ -84,7 +86,7 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
   const start = toIso(seoulToUtc(dayKey, 0, 0))
   const end = toIso(seoulToUtc(dayKey, 24, 0))
 
-  const posts = (db.prepare(`SELECT p.id, p.kind, p.status, p.text, p.scheduled_at, p.published_at, p.generation_token,
+  const posts = (db.prepare(`SELECT p.id, p.kind, p.status, p.text, p.scheduled_at, p.published_at, p.generation_token, p.permalink,
       p.publish_requested_at, COALESCE(p.publish_error, p.error) AS error, c.title
     FROM posts p LEFT JOIN coupang_posts c ON c.post_id=p.id
     WHERE p.type='post' AND p.status<>'rejected'
@@ -102,6 +104,7 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
       generating: r.generation_token !== null,
       queued: r.publish_requested_at !== null,
       error: r.error as string | null,
+      permalink: r.status === 'published' ? r.permalink as string | null : null,
     }))
 
   const replies = db.prepare(`SELECT p.id, p.published_at AS at, p.text AS reply, COALESCE(p.permalink, i.permalink) AS permalink, i.author_username AS author, i.text AS comment
