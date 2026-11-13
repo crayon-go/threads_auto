@@ -135,12 +135,13 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
                     {r.permalink ? <ArrowUpRight size={14} aria-hidden className="mt-1 shrink-0 text-muted-foreground" /> : null}
                   </>
                 )
+                // 한 번 열어 본 답글은 배경이 짙어진다 — 브라우저의 방문 기록(:visited)이라 따로 저장하지 않는다 (2026-11-13 사용자)
                 const row = 'flex items-start gap-2.5 rounded-xl border-l-4 border-l-[var(--chart-4)] bg-muted px-2.5 py-2 text-xs'
                 return (
                   <li key={r.id}>
                     {r.permalink ? (
                       <a href={r.permalink} target="_blank" rel="noreferrer noopener" title="Threads에서 이 답글 보기"
-                        className={`${row} transition hover:brightness-95 focus-visible:outline-2 focus-visible:outline-primary`}>{body}</a>
+                        className={`${row} transition visited:bg-[#d3dffa] hover:brightness-95 focus-visible:outline-2 focus-visible:outline-primary`}>{body}</a>
                     ) : <div className={row}>{body}</div>}
                   </li>
                 )
