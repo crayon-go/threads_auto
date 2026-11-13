@@ -7,7 +7,7 @@ import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
-import { GENERATED_DIR } from '@/lib/media/paths'
+import { GENERATED_DIRS } from '@/lib/media/paths'
 import { REFINE_GUIDE_MAX } from '@/lib/media/refine'
 import { formatBytes } from '@/lib/media/spec'
 import { isUploadKey, validateBrowserUploads } from '../../lib/media/upload-rules'
@@ -160,7 +160,11 @@ export async function applyOriginalAction(assetId: number): Promise<ActionResult
   const { applyOriginalCopy } = await import('@/lib/services/media-variants')
   const r = await applyOriginalCopy(asset)
   // AI 변형본이 생겼을 때와 같이, 이 사진을 붙인 미게시 글을 새 사본으로 맞춘다
-  if (r.status === 'created') getDb().transaction(() => bindActiveVariantToPendingPosts(assetId)).immediate()
+  if (r.status === 'created') {
+    getDb().transaction(() => bindActiveVariantToPendingPosts(assetId)).immediate()
+    const { organizeAsset } = await import('@/lib/services/media-folders')
+    await organizeAsset(assetId).catch(() => 'skipped')
+  }
   revalidatePath('/media')
   revalidatePath('/queue')
   if (r.status === 'created') return { ok: true, message: '원본 사본을 게시용으로 등록했습니다. 위치·기기 정보는 지웠습니다.' }
@@ -226,7 +230,7 @@ export async function selectVariant(assetId: number, variantId: number): Promise
   const db = getDb()
   const variant = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?').get(variantId, assetId) as
     | MediaVariantRow | undefined
-  if (!variant || path.dirname(path.resolve(variant.path)) !== path.resolve(GENERATED_DIR)) {
+  if (!variant || !GENERATED_DIRS.map((d) => path.resolve(d)).includes(path.dirname(path.resolve(variant.path)))) {
     return { ok: false, message: '변형 결과를 찾을 수 없습니다.' }
   }
   const bytesOk = await fileDigest(variant.path).then((hash) => hash === variant.sha256, () => false)

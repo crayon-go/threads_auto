@@ -282,6 +282,9 @@ async function runJob(job: Job) {
     // Registered variants are immutable history. Never unlink them from queue completion.
     if ((r.status === 'created' || r.status === 'cached') && !job.controller.signal.aborted) {
       getDb().transaction(() => bindActiveVariantToPendingPosts(job.assetId)).immediate()
+      // 변형이 끝난 원본은 origin 으로, 예전 변형본은 하위 폴더로 (글에 붙어 있으면 올라간 뒤에)
+      const { organizeAsset } = await import('@/lib/services/media-folders')
+      await organizeAsset(job.assetId).catch((error) => logError('media', `사진 #${job.assetId} 폴더 정리 실패`, { error }))
     }
     remember({ assetId: job.assetId, ...describe(r, job.filename, Boolean(job.refine)) })
   } catch (e) {

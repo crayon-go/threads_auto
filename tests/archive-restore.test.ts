@@ -465,6 +465,23 @@ describe('archive purge', () => {
     expect(await purgeArchivedAssets()).toMatchObject({ ok: true, message: '삭제함이 이미 비어 있습니다.', purged: 0 })
   })
 
+  it('deletes the original from origin/<folder> and the variant from generated/<folder> once photos are sorted into folders', async () => {
+    const src = '/synthetic/media/origin/inbox_person/sorted.png'
+    const srcBytes = Buffer.from('sorted original')
+    mock.files.set(src, srcBytes)
+    const id = Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,bytes,status,source_sha256,deleted_at,subject)
+      VALUES ('sorted.png',?,'image',1,'inbox',?,'2026-01-14T10:00:00Z','person')`).run(src, digest(srcBytes)).lastInsertRowid)
+    const out = '/synthetic/media/generated/inbox_person/asset-sorted.png'
+    const outBytes = Buffer.from('sorted variant')
+    mock.files.set(out, outBytes)
+    const v = Number(db.prepare(`INSERT INTO media_variants(asset_id,source_sha256,sha256,path) VALUES (?,?,?,?)`)
+      .run(id, digest(srcBytes), digest(outBytes), out).lastInsertRowid)
+    db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(v, id)
+    expect(await purgeArchivedAssets()).toMatchObject({ ok: true, purged: 1 })
+    expect(mock.files.has(src)).toBe(false)
+    expect(mock.files.has(out)).toBe(false)
+  })
+
   it.each(['published', 'legacy-path', 'variant-path', 'owner'])('keeps rows and files referenced by %s post history', async (reference) => {
     const id = archived()
     variant(id)

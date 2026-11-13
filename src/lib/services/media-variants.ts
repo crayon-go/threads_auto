@@ -5,7 +5,7 @@ import { ContentFilterError, editImage, isAbortError, isAzureImageConfigured } f
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
-import { GENERATED_DIR, isInsideMedia } from '@/lib/media/paths'
+import { GENERATED_DIR, GENERATED_DIRS, generatedDir, isInsideMedia, mediaFolderOf } from '@/lib/media/paths'
 import { refinePrompt, withRealismGuard } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
@@ -54,14 +54,16 @@ function sameAsset(before: MediaAssetRow, after: MediaAssetRow | undefined): boo
   return !!after && (Object.keys(before) as (keyof MediaAssetRow)[]).every((key) => before[key] === after[key])
 }
 
-async function checkFile(filePath: string, checkCurrent: () => void, directory?: string): Promise<void> {
+/** directory 를 주면 파일이 그 폴더(들) 바로 아래에 있어야 한다 */
+async function checkFile(filePath: string, checkCurrent: () => void, directory?: string | readonly string[]): Promise<void> {
   checkCurrent()
-  if (!isInsideMedia(filePath) || (directory && path.dirname(path.resolve(filePath)) !== path.resolve(directory))) {
+  const allowed = directory === undefined ? null : (typeof directory === 'string' ? [directory] : directory).map((d) => path.resolve(d))
+  if (!isInsideMedia(filePath) || (allowed && !allowed.includes(path.dirname(path.resolve(filePath))))) {
     throw new Error('미디어 저장 폴더 밖의 파일은 사용할 수 없습니다.')
   }
   const real = await fs.realpath(filePath)
   checkCurrent()
-  if (!isInsideMedia(real) || (directory && path.dirname(real) !== path.resolve(directory))) {
+  if (!isInsideMedia(real) || (allowed && !allowed.includes(path.dirname(real)))) {
     throw new Error('미디어 저장 폴더 밖으로 연결된 파일은 사용할 수 없습니다.')
   }
   const stat = await fs.stat(filePath)
@@ -102,7 +104,7 @@ async function verifiedVariationPath(assetPath: string, checkOperation?: () => v
   }
   try {
     await checkFile(asset.path, checkCurrent)
-    await checkFile(variant.path, checkCurrent, GENERATED_DIR)
+    await checkFile(variant.path, checkCurrent, GENERATED_DIRS)
     checkCurrent()
     if (await fileDigest(asset.path) !== variant.source_sha256) return null
     checkCurrent()
@@ -197,7 +199,7 @@ export async function ensureVariation(
         if (!base || base.source_sha256 !== sourceHash) {
           return { status: 'skipped', reason: '기준 변형본을 확인할 수 없습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.' }
         }
-        await checkFile(base.path, assertCurrent, GENERATED_DIR)
+        await checkFile(base.path, assertCurrent, GENERATED_DIRS)
         assertCurrent()
         if (await fileDigest(base.path) !== base.sha256) {
           return { status: 'skipped', reason: '기준 변형본 파일이 변경됐습니다. 다른 결과를 선택해 주세요.' }
@@ -237,7 +239,10 @@ export async function ensureVariation(
       assertCurrent()
       const { ext, sha256: hash } = await verifyImage(fitted.path)
       assertCurrent()
-      const finalPath = path.join(GENERATED_DIR, `asset-${snapshot.id}-${sourceHash}-${hash}-${randomUUID()}.${ext}`)
+      // 변형본은 원본이 들어온 폴더 이름의 하위 폴더에 (generated/inbox · generated/inbox_person)
+      const outDir = generatedDir(mediaFolderOf(snapshot))
+      await fs.mkdir(outDir, { recursive: true })
+      const finalPath = path.join(outDir, `asset-${snapshot.id}-${sourceHash}-${hash}-${randomUUID()}.${ext}`)
       await fs.rename(fitted.path, finalPath)
       output = finalPath
       assertCurrent()
@@ -367,7 +372,9 @@ export async function applyOriginalCopy(asset: MediaAssetRow): Promise<Variation
     const fitted = await prepareImage(input, staging, { reencode: true })
     await checkFile(fitted.path, assertCurrent, staging)
     const { ext, sha256: hash } = await verifyImage(fitted.path)
-    const finalPath = path.join(GENERATED_DIR, `asset-${snapshot.id}-${sourceHash}-${hash}-original-${randomUUID()}.${ext}`)
+    const outDir = generatedDir(mediaFolderOf(snapshot))
+    await fs.mkdir(outDir, { recursive: true })
+    const finalPath = path.join(outDir, `asset-${snapshot.id}-${sourceHash}-${hash}-original-${randomUUID()}.${ext}`)
     await fs.rename(fitted.path, finalPath)
     output = finalPath
     if (await fileDigest(finalPath) !== hash) throw new Error('등록 전에 사본 파일이 변경됐습니다.')

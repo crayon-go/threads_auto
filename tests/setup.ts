@@ -133,6 +133,8 @@ vi.mock('@/lib/services/variation-queue', () => ({
   enqueueNextAutoVariation: () => boundary.deny('automatic variation'),
 }))
 vi.mock('@/lib/services/content-generator', () => ({ generateNewPost: () => boundary.deny('generate content') }))
+// 사진 폴더 정리는 실제 파일을 옮긴다 — media-folders.test.ts 만 임시 폴더에서 진짜로 돌린다
+vi.mock('@/lib/services/media-folders', () => ({ organizeAsset: async () => 'nothing', organizeMediaFolders: async () => ({ moved: 0, skipped: 0 }) }))
 vi.mock('@/lib/services/metrics-collector', () => ({ collectMetrics: () => boundary.deny('collect metrics') }))
 vi.mock('@/lib/services/reply-monitor', () => ({
   draftPendingReplies: () => boundary.deny('draft replies'),

@@ -5,6 +5,7 @@
  * 버튼은 시작만 하고, 화면은 scanProgress() 를 물어 몇 개째인지와 지금 보는 파일을 보여 준다.
  * 10분마다 도는 스캔 잡도 같은 실행을 쓴다 — 두 스캔이 같은 파일을 동시에 등록하지 않게.
  */
+import { logError } from '@/lib/activity-log'
 import { inBackground } from '@/lib/services/background-work'
 import { trackMenuWork } from './menu-work'
 import type { ScanResult, ScanStep } from '@/lib/services/media-manager'
@@ -40,6 +41,9 @@ export function runScan(): Promise<ScanResult> {
     try {
       const { scanInbox } = await import('@/lib/services/media-manager')
       const r = await scanInbox((step) => { state.step = step })
+      // 변형본이 생긴 사진의 원본·변형본을 origin·generated 하위 폴더로 — 글에 붙은 것은 올라간 뒤 다음 스캔에서
+      const { organizeMediaFolders } = await import('@/lib/services/media-folders')
+      await organizeMediaFolders().catch((error) => logError('media', '사진 폴더 정리에 실패했습니다', { error }))
       state.last = { ...scanMessage(r), finishedAt: new Date().toISOString() }
       return r
     } catch (e) {

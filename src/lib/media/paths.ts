@@ -3,7 +3,11 @@
  *
  * 사용자는 Finder 로 media/inbox(인물 없음) 또는 media/inbox_person(인물 있음)에
  * 파일을 넣는다. 브라우저 업로드는 스캐너와 분리된 uploads 에 저장한다.
- * 등록된 원본과 변형 파일은 이동하지 않으며 검사·게시·보관 상태는 DB에서 관리한다.
+ *
+ * 변형본이 생긴 사진은 정리한다 (2026-11-13 사용자, media-folders.ts):
+ *   원본   → media/origin/inbox, media/origin/inbox_person
+ *   변형본 → media/generated/inbox, media/generated/inbox_person
+ * 그래서 inbox 에는 아직 변형하지 않은 사진만 남는다. 옮길 때 DB 경로를 함께 바꾸고, 검사·게시·보관 상태는 DB가 관리한다.
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -20,12 +24,30 @@ export const INBOX_DIR = path.join(ROOT, 'media', 'inbox')
  *
  * 폴더로 나누는 이유: 인물 유무는 사용자가 사진을 넣는 순간 이미 알고 있는 사실이라,
  * AI 판정보다 "어느 폴더에 넣었나" 가 정확하다. 등록 후 분류와 사용 상태는 DB가
- * 기억하며 파일 경로를 바꾸지 않는다.
+ * 기억한다. 변형본이 생기면 원본은 origin/inbox_person 으로 옮긴다 (mediaFolderOf 가 폴더를 기억한다).
  */
 export const INBOX_PERSON_DIR = path.join(ROOT, 'media', 'inbox_person')
 /** Browser copies stay outside the inbox scanner, including while validation is in flight. */
 export const UPLOAD_DIR = path.join(ROOT, 'media', 'uploads')
+/** 변형본 폴더. 바로 아래(예전 변형본·이미지 생성 결과)와 inbox·inbox_person 하위 폴더를 쓴다 */
 export const GENERATED_DIR = path.join(ROOT, 'media', 'generated')
+/** 변형본이 생긴 사진의 원본 보관소 */
+export const ORIGIN_DIR = path.join(ROOT, 'media', 'origin')
+
+/** 사진이 들어온 폴더 — 원본·변형본을 같은 이름의 하위 폴더에 둔다 */
+export type MediaFolder = 'inbox' | 'inbox_person'
+export const originDir = (folder: MediaFolder) => path.join(ORIGIN_DIR, folder)
+export const generatedDir = (folder: MediaFolder) => path.join(GENERATED_DIR, folder)
+/** 변형본이 있어도 되는 폴더 (예전 변형본은 generated 바로 아래에 있다) */
+export const GENERATED_DIRS: readonly string[] = [GENERATED_DIR, generatedDir('inbox'), generatedDir('inbox_person')]
+
+/** 이 원본은 어느 폴더에서 왔나 — 넣은 폴더가 정답이고, 모르면 인물 분류로 정한다 */
+export function mediaFolderOf(asset: { path: string; subject?: string | null }): MediaFolder {
+  const dir = path.dirname(path.resolve(asset.path))
+  if (dir === INBOX_PERSON_DIR || dir === originDir('inbox_person')) return 'inbox_person'
+  if (dir === INBOX_DIR || dir === originDir('inbox')) return 'inbox'
+  return asset.subject === 'person' ? 'inbox_person' : 'inbox'
+}
 /**
  * 이미지 생성 화면(/studio)의 결과 보관소.
  *
@@ -43,6 +65,10 @@ export async function ensureMediaDirs(): Promise<void> {
       INBOX_PERSON_DIR,
       UPLOAD_DIR,
       GENERATED_DIR,
+      generatedDir('inbox'),
+      generatedDir('inbox_person'),
+      originDir('inbox'),
+      originDir('inbox_person'),
       STUDIO_DIR,
       STUDIO_SRC_DIR,
     ].map((d) => fs.mkdir(d, { recursive: true })),

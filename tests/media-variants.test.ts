@@ -24,6 +24,9 @@ vi.mock('@/lib/settings', () => ({ getSettings: state.settings }))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: state.digest }))
 vi.mock('@/lib/media/paths', () => ({
   GENERATED_DIR: '/synthetic/generated',
+  GENERATED_DIRS: ['/synthetic/generated', '/synthetic/generated/inbox', '/synthetic/generated/inbox_person'],
+  generatedDir: (folder: string) => `/synthetic/generated/${folder}`,
+  mediaFolderOf: (asset: { path: string }) => asset.path.includes('/inbox_person/') ? 'inbox_person' : 'inbox',
   isInsideMedia: (file: string) => {
     const resolved = path.resolve(file)
     return resolved.startsWith('/synthetic/')
@@ -961,7 +964,7 @@ describe('using an original scene photo without AI', () => {
     expect(state.edit).not.toHaveBeenCalled()
     const [v] = variants() as { path: string; guide: string; asset_id: number }[]
     expect(v).toMatchObject({ asset_id: 1, guide: ORIGINAL_COPY_GUIDE })
-    expect(v.path).toMatch(/^\/synthetic\/generated\/asset-1-.*-original-.*\.jpg$/)
+    expect(v.path).toMatch(/^\/synthetic\/generated\/inbox\/asset-1-.*-original-.*\.jpg$/)
     expect(state.files.get(v.path)?.toString()).toBe('jpeg:clean-copy-of-source.jpg')
     expect(getAsset()).toMatchObject({ variation_token: null })
     // 등록 경로가 같아 게시 직전 확인(variationPath)도 그대로 통과한다
