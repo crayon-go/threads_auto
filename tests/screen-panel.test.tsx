@@ -31,16 +31,22 @@ it('shows how many of the total it has screened while running, and cancels on th
   const actions = await import('../src/app/media/actions')
   vi.mocked(actions.bulkProgress).mockResolvedValue({
     categorize: { running: false, total: 0, done: 0, failed: 0 },
-    screen: { running: true, remaining: 1571, total: 1911, done: 338, failed: 2, cancelling: false },
+    screen: { running: true, remaining: 1571, total: 1911, done: 338, failed: 2, cancelling: false, waitingUntil: null, stopped: null },
   })
   vi.mocked(actions.cancelScreenAll).mockResolvedValue({ ok: true, message: 'stopping' })
   const { act, fireEvent } = await import('@testing-library/react/pure')
   render(<ScreenPanel {...props} pending={1911} running />)
   await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-  expect(screen.getByText('검사 중 — 340 / 1911장')).toBeDefined()
+  expect(screen.getByText('검사 중 — 338 / 1911장')).toBeDefined()
   expect(screen.getByText(/실패 2장/)).toBeDefined()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '검사 취소' })) })
   expect(actions.cancelScreenAll).toHaveBeenCalledOnce()
   // 성공 알림은 띄우지 않는다
   expect(screen.queryByText('stopping')).toBeNull()
+})
+
+it('says why the last bulk run stopped, so a Bedrock outage is not a silent stall', () => {
+  render(<ScreenPanel {...props} pending={1747} stopped="Bedrock 과부하가 이어져 검사를 멈췄습니다." />)
+  expect(screen.getByText('Bedrock 과부하가 이어져 검사를 멈췄습니다.')).toBeDefined()
+  expect(screen.getByRole('button', { name: '미검사 1747장 검사' })).toBeDefined()
 })

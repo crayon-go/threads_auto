@@ -18,7 +18,9 @@
  *    `Use "thinking.type.adaptive"` 라고 안내한다. `{type:'adaptive'}` 와
  *    `{type:'disabled'}` 만 유효하다.
  * 4. `output_config.effort` 는 받아들여지지만 위 1번 때문에 `format` 과는 같이 못 쓴다.
- * 5. Bedrock 은 token counting·Batch API·prompt caching 을 지원하지 않는다(SDK 타입에서도 제외됨).
+ * 5. Bedrock 은 token counting·Batch API 를 지원하지 않는다(SDK 타입에서도 제외됨).
+ *    prompt caching 은 된다 — 2026-11-14 application inference profile 에서 system 블록 cache_control 로
+ *    두 번째 호출이 cache_read_input_tokens 로 잡히는 것을 확인했다 (generateStructured 의 cacheSystem).
  *
  * 모든 Claude 작업은 CLAUDE_MODEL(Opus)을 사용한다. 이전 CLAUDE_FAST_MODEL 분기는 제거했다.
  * Opus 5.5는 thinking disabled와 강제 tool_choice(tool/any)를 거부하므로,
@@ -263,7 +265,15 @@ export async function generateStructured<T>(
   prompt: string,
   jsonSchema: Tool.InputSchema,
   schema: z.ZodType<T>,
-  opts: GenerateOptions & { toolName?: string; toolDescription?: string } = {},
+  opts: GenerateOptions & {
+    toolName?: string
+    toolDescription?: string
+    /**
+     * system 을 캐시한다. 같은 지침을 장마다 보내는 일괄 작업(사진 검사)용 — 지침은 system 에,
+     * 호출마다 다른 것(사진·이번 사진의 사정)은 prompt 에 둔다. tools → system 이 매번 같아야 캐시가 맞는다.
+     */
+    cacheSystem?: boolean
+  } = {},
 ): Promise<T> {
   const mdl = model()
   const name = opts.toolName ?? 'respond'
@@ -275,7 +285,9 @@ export async function generateStructured<T>(
       model: mdl,
       max_tokens: opts.maxTokens ?? 4096,
       thinking: { type: 'adaptive' },
-      ...(system ? { system } : {}),
+      ...(system
+        ? { system: opts.cacheSystem ? [{ type: 'text' as const, text: system, cache_control: { type: 'ephemeral' as const } }] : system }
+        : {}),
       tools: [
         {
           name,
@@ -309,6 +321,8 @@ export async function generateStructured<T>(
     logInfo('claude', `구조화 생성 (${mdl})`, {
       in: res.usage.input_tokens,
       out: res.usage.output_tokens,
+      ...(res.usage.cache_read_input_tokens ? { cacheRead: res.usage.cache_read_input_tokens } : {}),
+      ...(res.usage.cache_creation_input_tokens ? { cacheWrite: res.usage.cache_creation_input_tokens } : {}),
       tool: name,
     })
     finishAiCall(call, 'success')

@@ -50,6 +50,7 @@ vi.mock('@/lib/services/media-manager', () => ({
 }))
 vi.mock('@/lib/services/media-screener', () => ({
   countUncategorized: () => 0, isBulkCategorizeRunning: () => false, isBulkScreenRunning: () => false,
+  bulkScreenProgress: () => ({ stopped: null }),
   screenFlagLabels: () => [],
 }))
 vi.mock('@/lib/services/variation-queue', () => ({ enqueueVariation: mocks.enqueue, variationProgress: () => ({}) }))

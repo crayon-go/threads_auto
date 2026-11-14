@@ -666,13 +666,78 @@ describe('source identity and screening CAS', () => {
     db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(id)
     mock.ai.mockResolvedValueOnce({ verdict: 'block', flags: ['ai_look'], reason: '간판 글자가 뭉개져 있다', category: 'city' })
     const result = await screener.screenAsset(asset(id))
-    const [prompt, , , options] = mock.ai.mock.calls.at(-1) as [string, unknown, unknown, { images: unknown[] }]
+    const [prompt, , , options] = mock.ai.mock.calls.at(-1) as [string, unknown, unknown, { images: unknown[]; system: string; cacheSystem: boolean }]
     // 원본과 올라갈 변형본 두 장을 보내고, 판정은 변형본 기준이다
     expect(options.images).toHaveLength(2)
     expect(prompt).toContain('둘째가 실제로 올라갈 사진')
-    expect(prompt).toContain('flag: ai_look')
+    // 매번 같은 지침은 캐시하는 system 에, 이번 사진의 사정만 prompt 에 둔다
+    expect(options.system).toContain('flag: ai_look')
+    expect(options.cacheSystem).toBe(true)
+    expect(prompt).not.toContain('flag: ai_look')
     expect(result).toMatchObject({ state: 'blocked', flags: ['ai_look'] })
     expect(screener.screenFlagLabels(asset(id).screen_flags)).toEqual(['AI 생성·합성 티가 남'])
+  })
+
+  it('sends the same cached rules for every photo so the prefix can be reused', async () => {
+    const a = addAsset('a.png')
+    const b = addAsset('b.png', 'inbox_person')
+    addVariant(b)
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id IN (?,?)").run(a, b)
+    mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'food' })
+    await screener.screenAsset(asset(a))
+    await screener.screenAsset(asset(b))
+    const systems = mock.ai.mock.calls.slice(-2).map((c) => (c[3] as { system: string }).system)
+    expect(systems[0]).toBe(systems[1])
+    mock.ai.mockReset()
+  })
+
+  it('does not judge AI look on a person original — the face variant is screened later', async () => {
+    const id = addAsset('crew.png', 'inbox_person')
+    db.prepare("UPDATE media_assets SET subject='person', screen_state='pending' WHERE id=?").run(id)
+    mock.ai.mockResolvedValueOnce({ verdict: 'block', flags: ['ai_look'], reason: '명찰 글자가 뭉개져 있다', category: 'etc' })
+    const result = await screener.screenAsset(asset(id))
+    const [prompt] = mock.ai.mock.calls.at(-1) as [string]
+    expect(prompt).toContain('3번(AI 티)은 보지 않는다')
+    expect(result).toMatchObject({ state: 'passed', flags: [] })
+    expect(asset(id)).toMatchObject({ screen_state: 'passed', ai_look_state: null })
+    // 이름은 원본에서도 그대로 본다
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(id)
+    mock.ai.mockResolvedValueOnce({ verdict: 'block', flags: ['ai_look', 'name'], reason: '명찰에 다른 이름', category: 'etc' })
+    expect(await screener.screenAsset(asset(id))).toMatchObject({ state: 'blocked', flags: ['name'] })
+  })
+
+  describe('Bedrock overload', () => {
+    const overload = Object.assign(new Error('503 Bedrock is unable to process your request.'), { status: 503 })
+    const pendingAssets = (n: number) => Array.from({ length: n }, (_, i) => {
+      const id = addAsset(`p${i}.png`)
+      db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(id)
+      return id
+    })
+    afterEach(() => mock.ai.mockReset())
+
+    it('stops picking photos after a few overload errors in a row instead of sending the whole batch', async () => {
+      pendingAssets(20)
+      mock.ai.mockRejectedValue(overload)
+      const r = await screener.screenPending(200)
+      expect(r.overloaded).toBe(true)
+      // 동시 요청 3개라 차단기가 걸린 뒤 이미 보낸 몇 장만 더 받는다
+      expect(mock.ai.mock.calls.length).toBeLessThanOrEqual(5)
+      expect(r.failedIds).toEqual([])
+      expect(r.remaining).toBe(20)
+    })
+
+    it('remembers non-overload failures so a bulk run does not retry the same photo every batch', async () => {
+      const [bad, good] = pendingAssets(2)
+      mock.ai.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { images: { base64: string }[] }) => {
+        if (Buffer.from(opts.images[0].base64, 'base64').toString().includes('p0.png')) throw new Error('broken output')
+        return { verdict: 'pass', flags: [], reason: '', category: 'food' }
+      })
+      const r = await screener.screenPending(30)
+      expect(r).toMatchObject({ passed: 1, failed: 1, failedIds: [bad], remaining: 0, overloaded: false })
+      expect(asset(good).screen_state).toBe('passed')
+      const again = await screener.screenPending(30, { skip: new Set(r.failedIds) })
+      expect(again).toMatchObject({ passed: 0, failed: 0, remaining: 0 })
+    })
   })
 
   describe('AI look', () => {

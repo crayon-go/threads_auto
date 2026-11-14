@@ -64,6 +64,18 @@ export async function passAsset(assetId: number): Promise<ActionResult> {
 }
 
 /**
+ * 고른 곳을 모자이크하고 바로 다시 검사한다 (본인 아닌 이름이 읽혀 격리된 사진을 살린다).
+ * 검사까지 기다린다 — 장당 10초 남짓이고, 누른 사람이 결과를 바로 봐야 한다.
+ */
+export async function mosaicAction(assetId: number, rects: unknown): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '사진 번호가 올바르지 않습니다.' }
+  const { mosaicAsset } = await import('@/lib/services/media-mosaic')
+  const r = await mosaicAsset(assetId, rects)
+  revalidatePath('/media')
+  return r
+}
+
+/**
  * 미검사 사진을 전부 검사한다.
  *
  * 응답을 기다리지 않는다 — 수백 장이면 수십 분이라 Server Action 안에서 끝낼 수 없다.
@@ -482,7 +494,7 @@ export async function cancelCategorize(): Promise<ActionResult> {
 
 export type BulkProgress = {
   categorize: { running: boolean; total: number; done: number; failed: number }
-  screen: { running: boolean; remaining: number; total: number; done: number; failed: number; cancelling: boolean }
+  screen: { running: boolean; remaining: number; total: number; done: number; failed: number; cancelling: boolean; waitingUntil: string | null; stopped: string | null }
 }
 
 /**

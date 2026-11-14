@@ -126,6 +126,7 @@ vi.mock('@/lib/services/media-screener', () => ({
   blockedAttachmentReason: media.blockedAttachmentReason,
   countPendingScreen: () => boundary.deny('count screening'),
   screenPending: () => boundary.deny('screen media'),
+  screenDaily: () => boundary.deny('screen media'),
 }))
 vi.mock('@/lib/services/variation-queue', () => ({
   enqueueVariation: media.enqueueVariation,

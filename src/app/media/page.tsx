@@ -20,6 +20,7 @@ import {
   countUncategorized,
   isBulkCategorizeRunning,
   isBulkScreenRunning,
+  bulkScreenProgress,
   screenFlagLabels,
 } from '@/lib/services/media-screener'
 import { variationProgress } from '@/lib/services/variation-queue'
@@ -154,6 +155,8 @@ export default async function MediaPage({
       screen: a.screen_state,
       screenReason: a.screen_reason,
       screenFlags: previews ? screenFlagLabels(a.screen_flags) : [],
+      canMosaic: a.screen_state === 'blocked' && a.kind === 'image' && a.status === 'inbox' && a.used_by_post_id === null
+        && (a.screen_flags ?? '').includes('"name"'),
       aiLook: a.ai_look_state ? { state: a.ai_look_state, reason: a.ai_look_reason ?? null } : null,
       subject: a.subject,
       category: a.category,
@@ -330,6 +333,7 @@ export default async function MediaPage({
           uncategorized={countUncategorized()}
           categorizing={isBulkCategorizeRunning()}
           autoTime={settings.media_screen_auto ? settings.media_screen_time : null}
+          stopped={bulkScreenProgress().stopped}
         />
 
         <Card as="section">

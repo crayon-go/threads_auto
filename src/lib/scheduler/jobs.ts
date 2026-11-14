@@ -29,7 +29,7 @@ export { nextScreenRun } from '@/lib/scheduler/screen-schedule'
 export { planToday } from '@/lib/scheduler/planner'
 import { runScan } from '@/lib/services/inbox-scan'
 import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
-import { countPendingScreen, screenPending } from '@/lib/services/media-screener'
+import { countPendingScreen, screenDaily, type ScreenRunResult } from '@/lib/services/media-screener'
 import { collectMetricsIfDue } from '@/lib/services/metrics-autorun'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
 import { kickPublishQueue, msUntilActiveHours, requestPublish } from '@/lib/services/background-work'
@@ -366,14 +366,18 @@ export async function scanMedia(): Promise<void> {
  * 다음 잡들이 밀린다. 실측 22장 73초라 200장은 11분 안팎이다. 남은 장수는 로그에 남고
  * 다음 날 이어서 처리된다.
  */
-export async function screenMedia(): Promise<void> {
+export async function screenMedia(): Promise<ScreenRunResult | null> {
   const settings = getSettings()
-  if (!settings.media_screen_enabled) return
-  if (!isClaudeConfigured()) return
-  if (countPendingScreen() === 0) return
+  if (!settings.media_screen_enabled) return null
+  if (!isClaudeConfigured()) return null
+  if (countPendingScreen() === 0) return null
 
-  await screenPending(200)
+  // 전체 검사가 돌고 있으면 그쪽이 다 본다 — 같은 사진을 두 번 보내지 않는다
+  return screenDaily(200)
 }
+
+/** 과부하로 접힌 날 다시 해 보기까지 기다리는 시간 */
+const SCREEN_OVERLOAD_RETRY_MS = 30 * 60_000
 
 /**
  * 사진 자동 검사 — 5분마다 보고, 정한 시각이 지났는데 오늘 아직 안 돌았으면 한 번 돈다 (2026-11-13 사용자).
@@ -386,10 +390,24 @@ export async function screenMediaIfDue(now = new Date()): Promise<boolean> {
   if (settings.media_screen_last_date === today) return false
   const local = seoulParts(now)
   if (local.hour * 60 + local.minute < screenMinute(settings.media_screen_time)) return false
+  if ((globalThis.__threadsAutoScreenRetryAt ?? 0) > now.getTime()) return false
   // 먼저 적는다 — 검사 도중 실패해도 같은 날 5분마다 다시 비용을 쓰지 않게 (남은 것은 버튼으로)
+  const previous = settings.media_screen_last_date
   setSetting('media_screen_last_date', today)
-  await screenMedia()
+  const result = await screenMedia()
+  // Bedrock 과부하로 일찍 접힌 날은 '오늘 검사함' 을 되돌리고 30분 뒤 다시 해 본다 (11/14: 03:40 회차가 전부 503 으로
+  // 실패했는데 그날은 다시 돌지 않았다). 거절된 요청은 과금되지 않고, 차단기가 몇 장 만에 접는다.
+  if (result?.overloaded) {
+    setSetting('media_screen_last_date', previous)
+    globalThis.__threadsAutoScreenRetryAt = now.getTime() + SCREEN_OVERLOAD_RETRY_MS
+    logWarn('scheduler', 'Bedrock 과부하로 사진 자동 검사를 멈췄습니다. 30분 뒤 다시 해 봅니다.')
+  }
   return true
+}
+
+declare global {
+  /** 과부하로 접힌 사진 자동 검사를 다시 해 볼 시각 (ms) */
+  var __threadsAutoScreenRetryAt: number | undefined
 }
 
 

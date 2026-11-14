@@ -9,6 +9,7 @@ import {
   Check,
   BookmarkCheck,
   Download,
+  Grid3x3,
   Image as ImageIcon,
   Loader2,
   Mountain,
@@ -46,6 +47,7 @@ import {
 } from './actions'
 import { useVariationJob } from './variation-tracker'
 import { useConfirmSelection } from './confirm-selection'
+import { MosaicDialog } from './mosaic-dialog'
 
 /** 한 사진의 변형 결과 하나. 원본에서 바로 만든 것은 parentId·guide 가 없다. */
 export type VariantView = {
@@ -73,6 +75,8 @@ export type AssetView = {
   screenReason: string | null
   /** 걸린 항목 한글 라벨 */
   screenFlags: string[]
+  /** 본인 아닌 이름이 읽혀 격리됐고, 아직 글에 안 쓴 사진 — 가릴 곳을 골라 모자이크할 수 있다 */
+  canMosaic?: boolean
   /** AI 티 처리 — retrying(다시 만드는 중)·fixed(다시 만들어 해결)·failed(다시 만들어도 남음) */
   aiLook: { state: 'retrying' | 'fixed' | 'failed'; reason: string | null } | null
   /** 인물 유무. null 은 미분류 — 카드에서 지정할 수 있다 */
@@ -145,6 +149,7 @@ export function AssetCard({
   const [hoverCancel, setHoverCancel] = useState(false)
   const [compare, setCompare] = useState(false)
   const [zoomed, setZoomed] = useState(false)
+  const [mosaic, setMosaic] = useState(false)
   const variation = useVariationJob(asset.id)
   const status = STATUS[asset.status]
   const screen = SCREEN[asset.screen]
@@ -412,6 +417,18 @@ export function AssetCard({
             </Button>
           ) : null}
 
+          {screenable && asset.canMosaic && asset.fullUrl ? (
+            <Button
+              size="sm"
+              icon={Grid3x3}
+              disabled={pending}
+              title="이름이 보이는 곳을 골라 모자이크하고 다시 검사합니다. 원본은 media/origin/before-mosaic 에 남습니다"
+              onClick={() => setMosaic(true)}
+            >
+              모자이크
+            </Button>
+          ) : null}
+
           {asset.status === 'rejected' || asset.status === 'missing' ? (
             <Button
               size="sm"
@@ -614,6 +631,17 @@ export function AssetCard({
             className="max-h-full max-w-full rounded-[var(--radius-md)] object-contain"
           />
         </Overlay>
+      ) : null}
+
+      {mosaic && asset.fullUrl ? (
+        <MosaicDialog
+          assetId={asset.id}
+          filename={asset.filename}
+          imageUrl={asset.fullUrl}
+          reason={asset.screenReason}
+          onDone={(r) => { setMosaic(false); setResult({ at: Date.now(), r }) }}
+          onClose={() => setMosaic(false)}
+        />
       ) : null}
 
       {compare && asset.variationUrl && asset.fullUrl && asset.activeVariantId !== null ? (

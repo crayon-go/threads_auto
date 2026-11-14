@@ -532,6 +532,8 @@ async function purgeOne(assetId: number): Promise<'purged' | 'kept' | 'failed'> 
     return true
   }).immediate()
   if (!done) { release(); return 'kept' }
+  // 모자이크 전 사본 (media/origin/before-mosaic) — 남겨 둘 이유가 없다
+  await import('@/lib/services/media-mosaic').then((m) => m.removeMosaicBackups(assetId)).catch(() => {})
   return 'purged'
 }
 

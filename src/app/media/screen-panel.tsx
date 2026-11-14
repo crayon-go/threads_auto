@@ -34,6 +34,7 @@ export function ScreenPanel({
   uncategorized,
   categorizing,
   autoTime,
+  stopped: stoppedProp = null,
 }: {
   pending: number
   blocked: number
@@ -47,6 +48,8 @@ export function ScreenPanel({
   categorizing: boolean
   /** 사진 자동 검사 시각. 꺼져 있으면 null */
   autoTime?: string | null
+  /** 지난 전체 검사가 끝나지 못하고 멈춘 이유 (Bedrock 과부하 등) */
+  stopped?: string | null
 }) {
   const refresh = useDashboardRefresh()
   const read = useDashboardStatus()
@@ -81,6 +84,10 @@ export function ScreenPanel({
 
   const cat = progress?.categorize
   const screen = progress?.screen
+  const stopped = screen ? (screen.running ? null : screen.stopped) : stoppedProp
+  const waitMin = screen?.waitingUntil
+    ? Math.max(1, Math.ceil((Date.parse(screen.waitingUntil) - Date.now()) / 60_000))
+    : null
   const catLabel = catRunning
     ? cat && cat.total > 0
       ? `분류 중 ${cat.done + cat.failed}/${cat.total}장`
@@ -134,12 +141,15 @@ export function ScreenPanel({
               <div className="min-w-0 flex-1">
                 <p className="tnum font-semibold">
                   {screenRunning && screen
-                    ? `${screen.cancelling ? '멈추는 중' : '검사 중'} — ${screen.done + screen.failed} / ${screen.total}장`
+                    ? `${screen.cancelling ? '멈추는 중' : waitMin ? 'Bedrock 과부하 — 쉬는 중' : '검사 중'} — ${screen.done} / ${screen.total}장`
                     : screenRunning ? '검사 중…' : `검사 대기 ${pending}장`}
                   {screenRunning && screen?.failed ? <span className="ml-2 text-xs font-normal text-destructive">실패 {screen.failed}장 (다음에 다시 봅니다)</span> : null}
                 </p>
+                {stopped && !screenRunning ? <p className="text-xs text-destructive">{stopped}</p> : null}
                 <p className="text-xs text-muted-foreground">
-                  {screenRunning
+                  {screenRunning && waitMin
+                    ? `${waitMin}분 뒤 이어서 검사합니다.`
+                    : screenRunning
                     ? '다시 누르면 멈춥니다. 지금 보내 둔 몇 장만 마저 받고, 검사한 사진은 그대로 남습니다.'
                     : '검사를 마친 사진만 글에 쓰이고, 인물 없는 사진은 이때 카테고리가 매겨집니다. 사진마다 Claude 비용이 듭니다.'}
                 </p>
@@ -169,7 +179,7 @@ export function ScreenPanel({
             {screenRunning && screen && screen.total > 0 ? (
               <div className="h-2 overflow-hidden rounded-full bg-border" aria-hidden>
                 <div className="h-full rounded-full bg-primary transition-[width] duration-500"
-                  style={{ width: `${Math.min(100, Math.round(((screen.done + screen.failed) / screen.total) * 100))}%` }} />
+                  style={{ width: `${Math.min(100, Math.round((screen.done / screen.total) * 100))}%` }} />
               </div>
             ) : null}
           </div>

@@ -143,13 +143,15 @@ async function toVisionInput(filePath: string, width = 1400): Promise<ImageInput
   }
 }
 
-function screenPrompt(extraRules: string, withVariant: boolean): string {
+/**
+ * 검사 지침 — 매번 같은 부분. system 에 두고 캐시한다 (2026-11-14: 장당 입력의 약 70% 가 이 지침이었다).
+ * 호출마다 다른 것(사진 장수·인물 원본 여부)은 여기 넣지 말고 screenRequest 에 둔다 — 한 글자라도 바뀌면 캐시가 깨진다.
+ */
+function screenSystem(extraRules: string): string {
   const persona = getPersona()
   return [
     `이 사진이 "${persona.name}" 본인이 찍은 사진으로 통할 수 있는지만 본다.`,
-    withVariant
-      ? '사진이 두 장이다. 첫째는 원본, **둘째가 실제로 올라갈 사진**(원본을 AI 로 조금 바꾼 변형본)이다. 판정은 둘째 사진 기준이다.'
-      : '',
+    '사진은 한 장 또는 두 장이 온다. 두 장이면 첫째는 원본, **둘째가 실제로 올라갈 사진**(원본을 AI 로 조금 바꾼 변형본)이고 판정은 둘째 기준이다.',
     '검사 범위는 **딱 세 가지**다. 그 외에는 무엇이 찍혀 있든 pass 다.',
     '',
     '## 화자 (판정에 필요한 것만)',
@@ -165,10 +167,10 @@ function screenPrompt(extraRules: string, withVariant: boolean): string {
     `2. **"${persona.name}" 이 아닌 사람을 특정하는 이름이 읽히는 것** (flag: name)`,
     '   명찰·사원증·신분증·이름이 적힌 수하물 택, 받는 사람/보내는 사람이 적힌 카드처럼',
     '   **실제 사람을 가리키는 이름**이 또렷하게 읽힐 때만이다.',
-    `   글자가 실제로 읽혀야 하고, "${persona.name}" 본인 이름이면 pass.`,
+    `   글자가 실제로 읽혀야 하고, "${persona.name}" 본인 이름이면 pass. 모자이크로 가려 읽히지 않는 이름도 pass.`,
     '   **영문 단어를 계정 아이디로 추측하지 마라.** 가게 상호, 브랜드, 제품명, 케이크·컵에 적힌',
     '   장식 문구는 사람 이름이 아니다. 실제로 사람 이름인지 확실하지 않으면 pass 다.',
-    `3. **AI 로 만들거나 합성한 티가 나는 것** (flag: ai_look)${withVariant ? ' — 둘째 사진에서 본다' : ''}`,
+    '3. **AI 로 만들거나 합성한 티가 나는 것** (flag: ai_look) — 두 장이면 둘째 사진에서 본다',
     '   보는 사람이 "AI 사진이네" 하고 알아챌 만한 흔적이 **하나라도 또렷하면** block. 실제로 겪은 일: 꽃 사진에',
     '   "AI티 너무 나", "AI 사진 아냐?" 댓글이 8개 달려 글을 지웠고, 기내 사진에는 "사진에 글자 다 깨져있고" 가 달렸다.',
     '   - 뭉개지거나 뜻 없는 글자: 간판·라벨·표지판·화면·종이의 글자가 녹거나 이상한 기호가 됨',
@@ -176,6 +178,7 @@ function screenPrompt(extraRules: string, withVariant: boolean): string {
     '   - 꽃잎·나뭇잎·음식이 비현실적으로 매끈하거나 같은 모양이 반복됨, 존재하기 어려운 색·형태',
     '   - 피부가 플라스틱처럼 매끈함, 조명·그림자 방향이 서로 맞지 않음',
     '   원래 흐릿한 배경, 필터·보정, 사진이 예쁜 것 자체는 사유가 아니다. 흔적이 확실할 때만 block 한다.',
+    '   요청에 "3번은 보지 않는다" 고 적혀 있으면 3번은 건너뛰고 ai_look 을 쓰지 않는다.',
     '',
     '## 어디를 보나',
     '주제만 보지 말고 배경도 훑어라. 실제로 놓친 사례: 책상 위 기념품이 주제인 사진이었지만',
@@ -198,6 +201,25 @@ function screenPrompt(extraRules: string, withVariant: boolean): string {
     '## 카테고리 (판정과 별개로, pass/block 어느 쪽이든 매긴다)',
     CATEGORY_GUIDE,
     extraRules.trim() ? `\n## 추가 규칙\n${extraRules.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * 이번 사진의 사정 — 호출마다 다르다.
+ * @param personOriginal 변형본이 아직 없는 인물 원본. 인물 사진은 얼굴을 바꾼 변형본으로만 올라가고 그 변형본을
+ *   다시 검사하므로, 원본에서는 AI 티를 보지 않는다 (2026-11-14: 실제 원본 9장의 작은 명찰 글자 번짐을 AI 티로 읽고 영구 격리했다).
+ */
+function screenRequest(withVariant: boolean, personOriginal: boolean): string {
+  return [
+    withVariant
+      ? '사진이 두 장이다. 첫째는 원본, **둘째가 실제로 올라갈 사진**(변형본)이다. 판정은 둘째 사진 기준이다.'
+      : '사진이 한 장이다. 이 사진 기준으로 판정한다.',
+    personOriginal
+      ? '이 사진은 인물 원본이다. 얼굴을 바꾼 변형본으로 올라가고 변형본은 따로 다시 검사하므로, 이번에는 3번(AI 티)은 보지 않는다. 1·2번만 본다.'
+      : '',
+    '지침대로 판정해 screen_photo 툴로 답한다.',
   ]
     .filter(Boolean)
     .join('\n')
@@ -235,9 +257,12 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
     return finish(asset, 'blocked', '올라갈 변형본을 열 수 없어 검사하지 못했습니다.', ['unreadable'])
   }
 
+  const personOriginal = asset.subject === 'person' && !variant
   const verdict = await withRetry(
     () =>
-      generateStructured(screenPrompt(settings.media_screen_extra_rules, Boolean(variant)), VERDICT_SCHEMA, Verdict, {
+      generateStructured(screenRequest(Boolean(variant), personOriginal), VERDICT_SCHEMA, Verdict, {
+        system: screenSystem(settings.media_screen_extra_rules),
+        cacheSystem: true,
         images: variant ? [image, variant] : [image],
         // 기본 모델은 thinking 을 끌 수 없어 생각 토큰이 한도를 같이 쓴다. 1024 에서 사유가 잘렸다.
         maxTokens: 2048,
@@ -247,9 +272,13 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
     2,
   )
 
-  const flags = verdict.flags.filter((f): f is ScreenFlag => f in SCREEN_FLAGS)
+  // 인물 원본의 AI 티는 판정에 넣지 않는다 (screenRequest 의 personOriginal) — 모델이 그래도 붙였을 때의 방어
+  const flags = verdict.flags.filter((f): f is ScreenFlag => f in SCREEN_FLAGS && !(personOriginal && f === 'ai_look'))
   const reason = verdict.reason.trim() || null
   const category = isCategoryKey(verdict.category) ? verdict.category : 'etc'
+  if (verdict.verdict === 'block' && personOriginal && flags.length === 0) {
+    return finish(asset, 'passed', '인물 원본 — AI 티는 변형본에서 봅니다.', [], undefined, category)
+  }
   if (verdict.verdict === 'block' && flags.includes('ai_look') && !flags.some((f) => f === 'uniform' || f === 'name')) {
     return handleAiLook(asset, reason ?? 'AI 로 만든 티가 납니다.', flags, category, Boolean(variant))
   }
@@ -334,20 +363,39 @@ async function finish(
 /** 한 번에 붙이는 동시 요청 수. 비전 호출이라 무겁고, Bedrock 쪽 429 도 피해야 한다. */
 const CONCURRENCY = 3
 
+/**
+ * Bedrock 이 받지 못하는 상태(과부하·한도). 2026-11-13~14 에 503 이 몇 시간 이어졌는데, 그동안 하루 검사가 200장을
+ * 장당 두 번씩 보내 전부 실패했다. 이 오류가 TRIP 번 이어지면 그 회차는 새 사진을 집지 않는다.
+ * (claude 클라이언트의 ClaudeError.status 를 본다 — 테스트 목업이 클라이언트를 통째로 바꿔도 깨지지 않게 여기서 판별한다)
+ */
+const OVERLOAD_STATUSES = new Set([429, 503, 529])
+const OVERLOAD_TRIP = 3
+export function isOverloadError(e: unknown): boolean {
+  const status = typeof e === 'object' && e !== null && 'status' in e ? (e as { status: unknown }).status : null
+  return typeof status === 'number' && OVERLOAD_STATUSES.has(status)
+}
+
 export type ScreenRunResult = {
   passed: number
   blocked: number
   skipped: number
   failed: number
-  /** 남아 있는 미검사 장수. 0 이 아니면 다음 회차에서 이어 한다 */
+  /** 남아 있는 미검사 장수(skip 으로 뺀 것 제외). 0 이 아니면 다음 회차에서 이어 한다 */
   remaining: number
   blockedExamples: { filename: string; reason: string | null }[]
+  /** Bedrock 과부하가 이어져 이 회차를 일찍 접었다 */
+  overloaded: boolean
+  /** 과부하가 아닌 이유로 실패한 사진 — 같은 전체 검사 안에서 다시 집지 않는다 */
+  failedIds: number[]
+  lastError: string | null
 }
 
-export function countPendingScreen(): number {
+const PENDING_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND screen_state='pending'`
+
+export function countPendingScreen(skip?: ReadonlySet<number>): number {
   const row = getDb()
-    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND screen_state='pending'`)
-    .get() as { c: number }
+    .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE ${PENDING_SQL} AND id NOT IN (SELECT value FROM json_each(?))`)
+    .get(JSON.stringify([...(skip ?? [])])) as { c: number }
   return row.c
 }
 
@@ -360,20 +408,24 @@ export function countScreenStates(): Record<ScreenState, number> {
   return out
 }
 
+type ScreenRunHooks = {
+  stop?: () => boolean
+  onDone?: (ok: boolean) => void
+  /** 이번 전체 검사에서 이미 실패한 사진 — 다시 집지 않는다 (ORDER BY id 라 맨 앞에서 매 회차 같은 사진을 되풀이했다) */
+  skip?: ReadonlySet<number>
+}
+
 /**
  * 아직 검사하지 않은 사진을 검사한다 (하루 1회 잡 + 사람이 누르는 '전체 검사').
  *
  * `limit` 을 두는 이유: 273장을 한 번에 돌리면 30분 넘게 붙잡고 있게 된다. 잡은 매일 돌아
  * 남은 것을 이어서 처리하고, 잘린 장수는 로그에 남겨 조용한 누락이 되지 않게 한다.
  */
-export async function screenPending(limit = 200, run?: { stop: () => boolean; onDone: (ok: boolean) => void }): Promise<ScreenRunResult> {
+export async function screenPending(limit = 200, run: ScreenRunHooks = {}): Promise<ScreenRunResult> {
+  const skipJson = JSON.stringify([...(run.skip ?? [])])
   const queue = getDb()
-    .prepare(
-      `SELECT * FROM media_assets
-        WHERE deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND screen_state='pending'
-        ORDER BY id LIMIT ?`,
-    )
-    .all(limit) as MediaAssetRow[]
+    .prepare(`SELECT * FROM media_assets WHERE ${PENDING_SQL} AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?`)
+    .all(skipJson, limit) as MediaAssetRow[]
 
   const result: ScreenRunResult = {
     passed: 0,
@@ -382,82 +434,177 @@ export async function screenPending(limit = 200, run?: { stop: () => boolean; on
     failed: 0,
     remaining: 0,
     blockedExamples: [],
+    overloaded: false,
+    failedIds: [],
+    lastError: null,
   }
   if (queue.length === 0) return result
 
   let cursor = 0
+  let overloadStreak = 0
   const worker = async () => {
     while (cursor < queue.length) {
       // 취소하면 새로 집지 않는다. 이미 보내 둔 것은 끝까지 받는다 (중간에 끊으면 비용만 나간다)
-      if (run?.stop()) break
+      if (run.stop?.() || result.overloaded) break
       const asset = queue[cursor++]
       try {
         const out = await screenAsset(asset)
+        overloadStreak = 0
         result[out.state]++
-        run?.onDone(true)
+        run.onDone?.(true)
         if (out.state === 'blocked' && result.blockedExamples.length < 5) {
           result.blockedExamples.push({ filename: out.filename, reason: out.reason })
         }
       } catch (e) {
         // 실패는 pending 으로 남겨 다음 회차에 다시 본다 (통과로 넘기지 않는다)
         result.failed++
-        run?.onDone(false)
-        logWarn('media', `사진 검사 실패 — 다음 회차에 다시 봅니다: ${asset.filename}`, { error: e })
+        result.lastError = e instanceof Error ? e.message : String(e)
+        run.onDone?.(false)
+        if (isOverloadError(e)) {
+          if (++overloadStreak >= OVERLOAD_TRIP) result.overloaded = true
+        } else {
+          overloadStreak = 0
+          result.failedIds.push(asset.id)
+        }
+        // 과부하가 이어질 때 장마다 경고를 남기면 로그가 수백 줄 쌓인다 — 회차 요약에 모은다
+        if (!result.overloaded) logWarn('media', `사진 검사 실패 — 다음 회차에 다시 봅니다: ${asset.filename}`, { error: e })
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
 
-  result.remaining = countPendingScreen()
+  const skipAfter = new Set([...(run.skip ?? []), ...result.failedIds])
+  result.remaining = countPendingScreen(skipAfter)
   logInfo(
     'media',
     `사진 검사: 통과 ${result.passed}개, 격리 ${result.blocked}개` +
       (result.skipped ? `, 건너뜀 ${result.skipped}개` : '') +
       (result.failed ? `, 실패 ${result.failed}개` : '') +
+      (result.overloaded ? ' — Bedrock 과부하가 이어져 이번 회차를 멈췄습니다' : '') +
       (result.remaining ? ` (남은 ${result.remaining}개는 다음 회차)` : ''),
-    { blocked: result.blockedExamples.length ? result.blockedExamples : undefined },
+    {
+      blocked: result.blockedExamples.length ? result.blockedExamples : undefined,
+      lastError: result.overloaded ? result.lastError : undefined,
+    },
   )
   return result
 }
 
-/** 전체 검사 진행 — 화면이 "340 / 1911장" 을 그린다. total 은 시작할 때 남아 있던 수다 */
-export type BulkScreenProgress = { running: boolean; total: number; done: number; failed: number; cancelling: boolean }
+/**
+ * 전체 검사 진행 — 화면이 "340 / 1911장" 을 그린다.
+ * total 은 끝낸 장수 + 지금 남은 장수로 그때그때 계산한다 — 검사 도중 스캔으로 2,100장이 들어왔는데
+ * 시작할 때 값(669)에 묶여 있었다 (2026-11-14).
+ */
+export type BulkScreenProgress = {
+  running: boolean
+  total: number
+  done: number
+  failed: number
+  cancelling: boolean
+  /** 과부하로 쉬는 중이면 다시 시작할 시각 (ISO) */
+  waitingUntil: string | null
+  /** 끝나지 못하고 멈춘 이유. 다 끝났거나 사람이 취소했으면 null */
+  stopped: string | null
+}
+
+type BulkRun = BulkScreenProgress & { skip: Set<number> }
+
+/** 과부하로 접힌 회차 뒤 쉬는 시간. 다 쉬어도 계속 과부하면 멈추고 화면에 이유를 남긴다 */
+const OVERLOAD_PAUSES_MS = [60_000, 5 * 60_000, 15 * 60_000]
+
+async function pauseUnless(ms: number, stop: () => boolean): Promise<void> {
+  for (let left = ms; left > 0 && !stop(); left -= 1000) {
+    await new Promise((r) => setTimeout(r, Math.min(1000, left)))
+  }
+}
 
 /**
  * 사람이 '전체 검사' 를 누른 경우. 남은 것을 전부 볼 때까지(또는 취소할 때까지) 이어 돈다.
  *
  * `void` 로 띄우고 기다리지 않는다 — 수백 장이면 수십 분이라 Server Action 안에서 끝낼 수 없다.
  * 화면은 bulkScreenProgress() 를 물어 진행을 그린다.
+ *
+ * 하루 자동 검사가 돌고 있으면 그 회차에 새 사진을 그만 집으라고 알리고, 끝나기를 기다렸다가 시작한다 —
+ * 둘이 같은 사진을 동시에 집으면 같은 비용이 두 번 나간다.
  */
 export function startBulkScreen(): { started: boolean; pending: number } {
   const pending = countPendingScreen()
   if (globalThis.__threadsAutoScreenRun?.running) return { started: false, pending }
   if (pending === 0) return { started: false, pending: 0 }
 
-  const run = { running: true, total: pending, done: 0, failed: 0, cancelling: false }
+  const run: BulkRun = { running: true, total: pending, done: 0, failed: 0, cancelling: false, waitingUntil: null, stopped: null, skip: new Set() }
   globalThis.__threadsAutoScreenRun = run
   // 서버가 꺼져도 켜질 때 이어서 검사하도록 적어 둔다 (끝나거나 취소하면 지운다)
   saveResume('bulk-screen', { startedAt: new Date().toISOString() })
   void (async () => {
     try {
+      const daily = globalThis.__threadsAutoScreenDaily
+      if (daily) {
+        globalThis.__threadsAutoScreenYield = true
+        await daily.catch(() => {})
+      }
       // 회차를 나눠 돈다 — 한 배치가 실패해도 다음 배치가 이어서 진행된다.
-      // 한 회차에서 하나도 못 봤으면(전부 실패) 멈춘다 — 같은 실패를 끝없이 되풀이하지 않게
+      let pauses = 0
       while (!run.cancelling) {
         const r = await screenPending(30, {
           stop: () => run.cancelling,
-          onDone: (ok) => { if (ok) run.done++; else run.failed++ },
+          onDone: (ok) => { if (ok) run.done++ },
+          skip: run.skip,
         })
-        if (r.remaining === 0 || r.passed + r.blocked + r.skipped === 0) break
+        for (const id of r.failedIds) run.skip.add(id)
+        run.failed = run.skip.size
+        const progressed = r.passed + r.blocked + r.skipped > 0
+        if (r.overloaded) {
+          if (progressed) pauses = 0
+          if (pauses >= OVERLOAD_PAUSES_MS.length) {
+            run.stopped = 'Bedrock 과부하가 이어져 검사를 멈췄습니다. 남은 사진은 잠시 뒤 다시 누르거나 다음 자동 검사 때 봅니다.'
+            break
+          }
+          const ms = OVERLOAD_PAUSES_MS[pauses++]
+          run.waitingUntil = new Date(Date.now() + ms).toISOString()
+          logWarn('media', `Bedrock 과부하 — 사진 검사를 ${Math.round(ms / 60_000)}분 쉬고 이어 합니다`, { lastError: r.lastError })
+          await pauseUnless(ms, () => run.cancelling)
+          run.waitingUntil = null
+          continue
+        }
+        pauses = 0
+        if (r.remaining === 0) break
+        // 한 회차에서 하나도 못 봤으면(전부 실패) 멈춘다 — 같은 실패를 끝없이 되풀이하지 않게
+        if (!progressed) {
+          run.stopped = `한 회차 ${r.failed}장이 모두 실패해 멈췄습니다: ${r.lastError ?? '알 수 없는 오류'}`
+          break
+        }
       }
-      if (run.cancelling) logInfo('media', `전체 사진 검사 취소: ${run.done}/${run.total}장까지 검사`)
+      if (run.cancelling) logInfo('media', `전체 사진 검사 취소: ${run.done}장까지 검사`)
+      else if (run.stopped) logWarn('media', `전체 사진 검사 중단: ${run.stopped}`, { done: run.done })
     } catch (e) {
+      run.stopped = '검사 중 예외로 멈췄습니다. 활동 로그를 확인하세요.'
       logError('media', '전체 사진 검사 중 예외', { error: e })
     } finally {
       run.running = false
+      run.waitingUntil = null
+      run.total = run.done + countPendingScreen()
       clearResume('bulk-screen')
     }
   })()
   return { started: true, pending }
+}
+
+/**
+ * 하루 자동 검사 한 회차. 전체 검사가 돌고 있으면 그쪽이 다 보므로 돌지 않는다(null).
+ * 돌던 중에 전체 검사가 시작되면 새 사진을 그만 집고 넘겨준다.
+ */
+export async function screenDaily(limit = 200): Promise<ScreenRunResult | null> {
+  if (isBulkScreenRunning() || globalThis.__threadsAutoScreenDaily) return null
+  globalThis.__threadsAutoScreenYield = false
+  const job = screenPending(limit, { stop: () => globalThis.__threadsAutoScreenYield === true })
+  globalThis.__threadsAutoScreenDaily = job
+  try {
+    return await job
+  } finally {
+    globalThis.__threadsAutoScreenDaily = undefined
+    globalThis.__threadsAutoScreenYield = false
+  }
 }
 
 /** 켜질 때 — 꺼지기 전에 돌던 전체 검사를 남은 사진부터 이어서 한다 */
@@ -483,12 +630,21 @@ export function isBulkScreenRunning(): boolean {
 
 export function bulkScreenProgress(): BulkScreenProgress {
   const run = globalThis.__threadsAutoScreenRun
-  return run ? { ...run } : { running: false, total: 0, done: 0, failed: 0, cancelling: false }
+  if (!run) return { running: false, total: 0, done: 0, failed: 0, cancelling: false, waitingUntil: null, stopped: null }
+  return {
+    running: run.running, done: run.done, failed: run.failed, cancelling: run.cancelling,
+    waitingUntil: run.waitingUntil, stopped: run.stopped,
+    total: run.running ? run.done + countPendingScreen() : run.total,
+  }
 }
 
 declare global {
   // dev HMR 로 모듈이 다시 평가돼도 같은 실행이 두 번 뜨지 않게 전역에 둔다
-  var __threadsAutoScreenRun: BulkScreenProgress | undefined
+  var __threadsAutoScreenRun: BulkRun | undefined
+  /** 하루 자동 검사가 돌고 있으면 그 회차 */
+  var __threadsAutoScreenDaily: Promise<ScreenRunResult> | undefined
+  /** 전체 검사가 시작돼 하루 자동 검사에게 새 사진을 그만 집으라고 알린다 */
+  var __threadsAutoScreenYield: boolean | undefined
   var __threadsAutoCategorizing: boolean | undefined
   var __threadsAutoCategorizeState: CategorizeState | undefined
 }

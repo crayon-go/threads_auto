@@ -37,6 +37,9 @@ export const ORIGIN_DIR = path.join(ROOT, 'media', 'origin')
 /** 사진이 들어온 폴더 — 원본·변형본을 같은 이름의 하위 폴더에 둔다 */
 export type MediaFolder = 'inbox' | 'inbox_person'
 export const originDir = (folder: MediaFolder) => path.join(ORIGIN_DIR, folder)
+/** 모자이크하기 전 원본 사본. 사진을 완전 삭제할 때 같이 지운다 (asset-<id>-… 로 찾는다) */
+export const MOSAIC_BACKUP_DIR = path.join(ORIGIN_DIR, 'before-mosaic')
+export const mosaicBackupPrefix = (assetId: number) => `asset-${assetId}-`
 export const generatedDir = (folder: MediaFolder) => path.join(GENERATED_DIR, folder)
 /** 변형본이 있어도 되는 폴더 (예전 변형본은 generated 바로 아래에 있다) */
 export const GENERATED_DIRS: readonly string[] = [GENERATED_DIR, generatedDir('inbox'), generatedDir('inbox_person')]

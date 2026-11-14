@@ -58,6 +58,8 @@ next-env.d.ts
 /media/inbox_person/*
 /media/uploads/*
 /media/generated/*
+# 변형본이 생긴 사진의 원본(인물 사진 포함)과 모자이크 전 원본. 남의 사진이라 커밋하지 않는다.
+/media/origin/*
 # 이미지 생성(/studio) 결과와 업로드 원본. 사용자 사진이라 커밋하지 않는다.
 /media/studio/*
 !/media/*/.gitkeep
