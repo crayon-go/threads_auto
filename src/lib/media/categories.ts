@@ -104,9 +104,9 @@ export const CATEGORY_GROUPS: { key: string; label: string; children: CategoryKe
 export const LEGACY_CATEGORY_KEYS = CATEGORY_GROUPS.filter((g) => g.children.length > 1).map((g) => g.key)
 
 /** 이 카테고리 키(하위 또는 예전 키)가 속한 상위 그룹 */
-export function categoryGroupOf(key: string | null): (typeof CATEGORY_GROUPS)[number] | null {
+export function categoryGroupOf(key: string | null): { key: string; label: string; children: string[] } | null {
   if (!key) return null
-  return CATEGORY_GROUPS.find((g) => g.key === key || (g.children as string[]).includes(key)) ?? null
+  return [...CATEGORY_GROUPS, ...PERSON_GROUPS].find((g) => g.key === key || (g.children as string[]).includes(key)) ?? null
 }
 
 /**
@@ -143,14 +143,41 @@ export function regionLabel(key: string | null): string | null {
  * 인물 없는 사진에도 이 키가 매겨지므로 따로 둔다.
  */
 export const PERSON_CATEGORIES = {
-  stewardess: '스튜어디스',
-  selfie: '셀카',
+  // 거의 모든 인물 사진이 승무복이라(604장 중 583장) '스튜어디스' 한 칸은 나누는 기준이 못 됐다 —
+  // 어디서 무엇을 하는 사진인지로 나눈다 (2026-11-15 사용자)
+  crew_cabin: '기내 근무',
+  crew_lavatory: '기내 화장실 셀카',
+  crew_airport: '공항·출근길',
+  crew_group: '동료와 함께',
+  layover_hotel: '호텔',
+  uniform_mirror: '거울 셀카',
+  uniform_portrait: '상반신·얼굴',
+  casual_selfie: '사복 셀카',
+  person_etc: '기념일·기타',
 } as const
 
 export type PersonCategoryKey = keyof typeof PERSON_CATEGORIES
 
 export function isPersonCategoryKey(v: unknown): v is PersonCategoryKey {
   return typeof v === 'string' && Object.hasOwn(PERSON_CATEGORIES, v)
+}
+
+export const PERSON_CATEGORY_KEYS = Object.keys(PERSON_CATEGORIES) as PersonCategoryKey[]
+
+/** 인물 화면의 2단 구조. 상위 키는 하위 키와 겹치지 않는다 (하위가 하나뿐인 기타는 상위가 곧 하위) */
+export const PERSON_GROUPS: { key: string; label: string; children: PersonCategoryKey[] }[] = [
+  { key: 'work', label: '근무 중', children: ['crew_cabin', 'crew_lavatory', 'crew_airport', 'crew_group'] },
+  { key: 'layover', label: '레이오버', children: ['layover_hotel'] },
+  { key: 'uniform', label: '유니폼 셀카', children: ['uniform_mirror', 'uniform_portrait'] },
+  { key: 'casual', label: '사복', children: ['casual_selfie'] },
+  { key: 'person_etc', label: '기타', children: ['person_etc'] },
+]
+
+/** 이 사진의 카테고리를 다시 매겨야 하나 — 비었거나, 나누기 전 키이거나, 인물·인물 없음 키가 바뀌어 붙은 것 */
+export function needsCategory(subject: string | null, key: string | null): boolean {
+  if (!key) return true
+  if (subject === 'person') return !isPersonCategoryKey(key)
+  return !isCategoryKey(key)
 }
 
 /**

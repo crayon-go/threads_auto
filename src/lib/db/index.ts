@@ -425,6 +425,11 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'region', 'TEXT')
   },
+  // 52) 인물 카테고리를 어디서 무엇을 하는 사진인지로 나눈다 (2026-11-15 사용자). '셀카' 는 승무복 없이 만든 페르소나
+  //     셀카라 '사복 셀카' 로 그대로 옮긴다. '스튜어디스' 와 풍경용 키가 붙은 인물 사진은 다시 분류해 하위로 들어간다.
+  (db) => {
+    db.prepare(`UPDATE media_assets SET category='casual_selfie' WHERE subject='person' AND category='selfie'`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

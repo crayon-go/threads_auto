@@ -20,7 +20,7 @@ import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } fr
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
 import { clearResume, loadResume, saveResume } from '@/lib/services/resume-state'
-import { CATEGORY_KEYS, LEGACY_CATEGORY_KEYS, REGION_KEYS, isCategoryKey, isRegionKey, type CategoryKey, type RegionKey } from '@/lib/media/categories'
+import { CATEGORY_KEYS, PERSON_CATEGORY_KEYS, REGION_KEYS, isCategoryKey, isPersonCategoryKey, isRegionKey, needsCategory, type CategoryKey, type PersonCategoryKey, type RegionKey } from '@/lib/media/categories'
 import { fileDigest } from '@/lib/media/file-hash'
 import { assetLifecycleError, invalidateAssetPosts, recheck } from '@/lib/services/media-manager'
 // personaPrompt 는 쓰지 않는다 — 관심사·말투·추가 지침까지 다 붙어서, 모델이 글쓰기 규칙
@@ -116,6 +116,14 @@ const CATEGORY_GUIDE = [
   '- etc(어디에도 맞지 않을 때)',
   '여러 카테고리에 걸치면 사진에서 가장 크게 찍힌 주제를 따른다. 확신이 없으면 etc.',
   '',
+  '**인물 사진**(요청에 "인물 사진이다" 라고 적혀 있을 때)은 위 키 대신 아래 인물용 키에서 고른다 — 어디서 무엇을 하는 사진인가:',
+  '- crew_cabin(기내 근무 — 갤리·통로·좌석·카트, 기내에서 일하거나 쉬는 모습) / crew_lavatory(기내 화장실 셀카 — 기내 화장실 거울)',
+  '- crew_airport(공항·출근길 — 공항·라운지·게이트·에스컬레이터·캐리어 끌기·브리핑룸·크루 버스·비행기 앞)',
+  '- crew_group(동료와 함께 — 두 사람 이상이 함께 찍힌 사진. 장소보다 이것이 먼저다)',
+  '- layover_hotel(호텔 — 호텔 방·욕실 거울·로비·숙소 창가)',
+  '- uniform_mirror(거울 셀카 — 승무복 차림이고 장소를 알 수 없는 거울 셀카) / uniform_portrait(상반신·얼굴 — 배경이 거의 없는 승무복 상반신·얼굴)',
+  '- casual_selfie(사복 셀카 — 승무복이 아닌 평상복 차림, 여행지·일상) / person_etc(기념일·기타 — 크리스마스트리·생일 등 위에 안 맞는 것)',
+  '',
   '찍은 곳(region)도 하나 고른다: kr(국내) / japan(일본) / china(중국·홍콩·대만·마카오) / sea_asia(동남아) / asia_etc(그 외 아시아) /',
   '  europe(유럽) / americas(미국·캐나다·중남미) / oceania(호주·뉴질랜드·괌·사이판) / mideast_africa(중동·아프리카) / unknown(알 수 없음)',
   '  간판·메뉴·표지판의 글자와 언어, 알려진 명소, 화폐, 차량·도로처럼 사진에 보이는 근거가 있을 때만 정한다.',
@@ -132,7 +140,7 @@ const VERDICT_SCHEMA = {
       description: '걸린 항목 키. pass 면 빈 배열',
     },
     reason: { type: 'string', description: '판단 근거 한 문장 (한국어). 사진에서 본 것을 구체적으로 적는다' },
-    category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
+    category: { type: 'string', enum: [...CATEGORY_KEYS, ...PERSON_CATEGORY_KEYS], description: '사진 주제 카테고리 키 (인물 사진이면 인물용 키)' },
     region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
   },
   required: ['verdict', 'flags', 'reason', 'category', 'region'],
@@ -228,8 +236,9 @@ function screenSystem(extraRules: string): string {
  * @param personOriginal 변형본이 아직 없는 인물 원본. 인물 사진은 얼굴을 바꾼 변형본으로만 올라가고 그 변형본을
  *   다시 검사하므로, 원본에서는 AI 티를 보지 않는다 (2026-11-14: 실제 원본 9장의 작은 명찰 글자 번짐을 AI 티로 읽고 영구 격리했다).
  */
-function screenRequest(withVariant: boolean, personOriginal: boolean): string {
+function screenRequest(withVariant: boolean, personOriginal: boolean, person = false): string {
   return [
+    person ? '인물 사진이다 — 카테고리는 인물용 키에서 고른다.' : '인물 없는 사진이다 — 카테고리는 인물용이 아닌 키에서 고른다.',
     withVariant
       ? '사진이 두 장이다. 첫째는 원본, **둘째가 실제로 올라갈 사진**(변형본)이다. 판정은 둘째 사진 기준이다.'
       : '사진이 한 장이다. 이 사진 기준으로 판정한다.',
@@ -277,7 +286,7 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
   const personOriginal = asset.subject === 'person' && !variant
   const verdict = await withRetry(
     () =>
-      generateStructured(screenRequest(Boolean(variant), personOriginal), VERDICT_SCHEMA, Verdict, {
+      generateStructured(screenRequest(Boolean(variant), personOriginal, asset.subject === 'person'), VERDICT_SCHEMA, Verdict, {
         system: screenSystem(settings.media_screen_extra_rules),
         cacheSystem: true,
         images: variant ? [image, variant] : [image],
@@ -293,7 +302,7 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
   const flags = verdict.flags.filter((f): f is ScreenFlag => f in SCREEN_FLAGS && !(personOriginal && f === 'ai_look'))
   const reason = verdict.reason.trim() || null
   const category: Classified = {
-    category: isCategoryKey(verdict.category) ? verdict.category : 'etc',
+    category: subjectCategory(asset.subject, verdict.category),
     region: isRegionKey(verdict.region) ? verdict.region : 'unknown',
   }
   if (verdict.verdict === 'block' && personOriginal && flags.length === 0) {
@@ -341,11 +350,19 @@ async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[
 }
 
 /** 판정과 같이 받은 카테고리·지역 */
-type Classified = { category: CategoryKey; region: RegionKey }
+type Classified = { category: CategoryKey | PersonCategoryKey; region: RegionKey }
 
-/** 이미 매겨진 카테고리는 덮지 않는다 — 비어 있거나 나누기 전 예전 키(food·animal…)일 때만 채운다 */
-const FILL_CATEGORY_SQL = `category=CASE WHEN @category IS NOT NULL AND (category IS NULL OR category IN (SELECT value FROM json_each(@legacy)))
-  THEN @category ELSE category END`
+/** 인물 사진은 인물용 키, 인물 없는 사진은 그 밖의 키만 받는다. 엉뚱한 쪽 키가 오면 기타로 둔다 */
+function subjectCategory(subject: string | null, key: string): CategoryKey | PersonCategoryKey {
+  if (subject === 'person') return isPersonCategoryKey(key) ? key : 'person_etc'
+  return isCategoryKey(key) ? key : 'etc'
+}
+
+/**
+ * 이미 매겨진 카테고리는 덮지 않는다 — 비었거나, 나누기 전 예전 키(food·stewardess…)이거나, 인물 사진에 풍경용 키가
+ * 붙은 것처럼 needsCategory 일 때만 채운다. @replace 는 부르는 쪽이 지금 값으로 계산하고, 조건부 갱신이 값이 그대로인지 본다.
+ */
+const FILL_CATEGORY_SQL = `category=CASE WHEN @replace AND @category IS NOT NULL THEN @category ELSE category END`
 
 /**
  * 판정을 조건부로 기록한다. 파일과 게시 기록은 변경하지 않는다.
@@ -376,7 +393,7 @@ async function finish(
       AND screen_reason IS @prevReason AND screen_flags IS @prevFlags AND subject IS @subject AND category IS @prevCategory AND note IS @prevNote
       AND active_variant_id IS @variant`)
       .run({ state, reason, flags: flags.length ? JSON.stringify(flags) : null, note: note ?? null,
-        category: classified?.category ?? null, region: classified?.region ?? null, legacy: JSON.stringify(LEGACY_CATEGORY_KEYS),
+        category: classified?.category ?? null, region: classified?.region ?? null, replace: +needsCategory(asset.subject, asset.category),
         id: asset.id, sha: asset.source_sha256, path: asset.path, status: asset.status, owner: asset.used_by_post_id,
         prevState: asset.screen_state, screened: asset.screened_at, prevReason: asset.screen_reason, prevFlags: asset.screen_flags,
         subject: asset.subject, prevCategory: asset.category, prevNote: asset.note, variant: asset.active_variant_id })
@@ -702,31 +719,32 @@ const Classify = z.object({
 const CLASSIFY_SCHEMA = {
   type: 'object' as const,
   properties: {
-    category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
+    category: { type: 'string', enum: [...CATEGORY_KEYS, ...PERSON_CATEGORY_KEYS], description: '사진 주제 카테고리 키 (인물 사진이면 인물용 키)' },
     region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
   },
   required: ['category', 'region'],
 }
 
-/** 분류 지침 — 매번 같으므로 system 에 두고 캐시한다 */
+/** 분류 지침 — 매번 같으므로 system 에 두고 캐시한다. 인물·인물 없음의 차이는 요청 글에 둔다 */
 const CLASSIFY_SYSTEM = `이 사진의 주제 카테고리와 찍은 곳을 고른다.\n${CATEGORY_GUIDE}`
 
 /**
- * 분류를 매길 대상. 인물 사진은 제외한다 — 카테고리(동물·풍경·음식…)는 인물 없는
- * 사진을 갈라 보기 위한 분류라서 셀카에 매겨도 쓸 데가 없고 비전 호출만 낭비된다.
+ * 분류를 매길 대상 — 카테고리가 비었거나 지금 쓰는 키가 아닌 것(나누기 전 키, 인물 사진에 붙은 풍경용 키), 또는 지역이 빈 것.
+ * 인물 사진도 넣는다 (2026-11-15) — 어디서 무엇을 하는 사진인지(기내 근무·호텔·사복…)로 나눠 쓴다.
  */
 const UNCATEGORIZED_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND kind='image'
-    AND (subject IS NULL OR subject='scene')
     AND screen_state IN ('passed','skipped')
-    AND (category IS NULL OR region IS NULL OR category IN (SELECT value FROM json_each(@legacy)))`
+    AND (region IS NULL OR category IS NULL
+      OR (subject='person' AND category NOT IN (SELECT value FROM json_each(@personKeys)))
+      OR ((subject IS NULL OR subject='scene') AND category NOT IN (SELECT value FROM json_each(@sceneKeys))))`
 
-const LEGACY_JSON = JSON.stringify(LEGACY_CATEGORY_KEYS)
+const KEY_PARAMS = { sceneKeys: JSON.stringify(CATEGORY_KEYS), personKeys: JSON.stringify(PERSON_CATEGORY_KEYS) }
 
-/** 카테고리·지역을 아직 매기지 않은(또는 나누기 전 카테고리인), 게시에 쓰일 수 있는 인물 없는 사진 수. */
+/** 카테고리·지역을 다시 매겨야 하는, 게시에 쓰일 수 있는 사진 수 (인물·인물 없음 모두). */
 export function countUncategorized(): number {
   const row = getDb()
     .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE ${UNCATEGORIZED_SQL}`)
-    .get({ legacy: LEGACY_JSON }) as { c: number }
+    .get(KEY_PARAMS) as { c: number }
   return row.c
 }
 
@@ -740,27 +758,30 @@ async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
   }
   const image = await toVisionInput(asset.path, 1024)
   if (!image) throw new Error('이미지를 열 수 없습니다.')
+  const person = asset.subject === 'person'
   const out = await withRetry(
     () =>
-      generateStructured('이 사진을 분류해 classify_photo 툴로 답한다.', CLASSIFY_SCHEMA, Classify, {
-        system: CLASSIFY_SYSTEM,
-        cacheSystem: true,
-        images: [image],
-        maxTokens: 2048,
-        toolName: 'classify_photo',
-        toolDescription: '사진의 주제 카테고리와 찍은 곳을 고른다.',
-      }),
+      generateStructured(
+        `${person ? '인물 사진이다 — 카테고리는 인물용 키에서 고른다.' : '인물 없는 사진이다 — 카테고리는 인물용이 아닌 키에서 고른다.'}\n이 사진을 분류해 classify_photo 툴로 답한다.`,
+        CLASSIFY_SCHEMA, Classify, {
+          system: CLASSIFY_SYSTEM,
+          cacheSystem: true,
+          images: [image],
+          maxTokens: 2048,
+          toolName: 'classify_photo',
+          toolDescription: '사진의 주제 카테고리와 찍은 곳을 고른다.',
+        }),
     2,
   )
-  const category: CategoryKey = isCategoryKey(out.category) ? out.category : 'etc'
+  const category = subjectCategory(asset.subject, out.category)
   const region: RegionKey = isRegionKey(out.region) ? out.region : 'unknown'
   if (await fileDigest(asset.path).catch(() => null) !== hash || assetLifecycleError(asset.id)) return
   // Human classifications and source changes win over a late AI response.
   getDb()
     .prepare(`UPDATE media_assets SET ${FILL_CATEGORY_SQL}, region=COALESCE(region, @region) WHERE id=@id AND ${UNCATEGORIZED_SQL}
       AND source_sha256=@sha AND path=@path AND screened_at IS @screened AND screen_state=@screen AND subject IS @subject AND category IS @prevCategory`)
-    .run({ category, region, legacy: LEGACY_JSON, id: asset.id, sha: hash, path: asset.path, screened: asset.screened_at,
-      screen: asset.screen_state, subject: asset.subject, prevCategory: asset.category })
+    .run({ category, region, replace: +needsCategory(asset.subject, asset.category), ...KEY_PARAMS, id: asset.id, sha: hash, path: asset.path,
+      screened: asset.screened_at, screen: asset.screen_state, subject: asset.subject, prevCategory: asset.category })
 }
 
 /**
@@ -810,7 +831,7 @@ export function startBulkCategorize(): { started: boolean; pending: number } {
     try {
       const queue = getDb()
         .prepare(`SELECT * FROM media_assets WHERE ${UNCATEGORIZED_SQL} ORDER BY id`)
-        .all({ legacy: LEGACY_JSON }) as MediaAssetRow[]
+        .all(KEY_PARAMS) as MediaAssetRow[]
       state.total = queue.length
 
       let cursor = 0

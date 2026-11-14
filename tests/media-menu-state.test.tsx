@@ -190,20 +190,28 @@ it('shows empty categories muted by default and hides them only when asked', asy
   expect(cats().getByRole('link', { name: '동물 0' })).toBeDefined()
 })
 
-it('gives the person view its own categories and ignores scene keys left by screening', async () => {
+it('gives the person view its own two-level categories and ignores scene keys left by screening', async () => {
   mocks.assets.mockReturnValue([
-    { ...row, id: 1, subject: 'person', category: 'stewardess' },
-    { ...row, id: 2, subject: 'person', category: 'fashion' },
+    { ...row, id: 1, subject: 'person', category: 'crew_cabin', region: 'americas' },
+    { ...row, id: 2, subject: 'person', filename: 'b.jpg', category: 'fashion' },
+    { ...row, id: 3, subject: 'person', filename: 'c.jpg', category: 'crew_group' },
   ])
   const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
   const cats = () => within(screen.getByRole('navigation', { name: '카테고리' }))
-  expect(cats().getByRole('link', { name: '스튜어디스 1' }).getAttribute('href')).toBe('/media?view=person&cat=stewardess')
+  expect(cats().getByRole('link', { name: '근무 중 2' }).getAttribute('href')).toBe('/media?view=person&cat=work')
+  // 인물 사진에 붙은 풍경용 키는 인물 카테고리로 치지 않는다 (다시 분류 대상)
   expect(cats().getByRole('link', { name: '카테고리 없음 1' })).toBeDefined()
-  expect(cats().queryByRole('link', { name: /풍경/ })).toBeNull()
-  expect(screen.getByText('스튜어디스', { selector: 'span *, span' })).toBeDefined()
+  expect(cats().queryByRole('link', { name: /패션/ })).toBeNull()
+  expect(screen.getByText('기내 근무 · 미주')).toBeDefined()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', cat: 'work' }) }))
+  const sub = within(screen.getByRole('navigation', { name: '세부 카테고리' }))
+  expect(sub.getByRole('link', { name: '동료와 함께 1' }).getAttribute('href')).toBe('/media?view=person&cat=crew_group')
+  expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(2)
+  expect(within(screen.getByRole('navigation', { name: '지역' })).getByRole('link', { name: '미주 1' })).toBeDefined()
 
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', cat: 'fashion' }) }))
-  expect(cats().getByRole('link', { name: '전체 2' }).getAttribute('aria-current')).toBe('page')
+  expect(cats().getByRole('link', { name: '전체 3' }).getAttribute('aria-current')).toBe('page')
 })
 
 it('lets a missing asset use the existing recheck action after restoring the original file', async () => {

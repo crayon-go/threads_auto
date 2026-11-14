@@ -704,6 +704,26 @@ describe('source identity and screening CAS', () => {
     mock.ai.mockReset()
   })
 
+  it('gives person photos a person category even when a scene key was left on them, and keeps a set one', async () => {
+    const leftover = addAsset('crew1.png', 'inbox_person')
+    const set = addAsset('crew2.png', 'inbox_person')
+    db.prepare("UPDATE media_assets SET subject='person', screen_state='pending', category='fashion' WHERE id=?").run(leftover)
+    db.prepare("UPDATE media_assets SET subject='person', screen_state='pending', category='layover_hotel' WHERE id=?").run(set)
+    mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'crew_cabin', region: 'unknown' })
+    await screener.screenAsset(asset(leftover))
+    await screener.screenAsset(asset(set))
+    const [prompt] = mock.ai.mock.calls.at(-1) as [string]
+    expect(prompt).toContain('인물 사진이다')
+    expect(asset(leftover).category).toBe('crew_cabin')
+    expect(asset(set).category).toBe('layover_hotel')
+    // 인물 사진에 풍경용 키가 오면 기타로 둔다
+    db.prepare("UPDATE media_assets SET screen_state='pending', category=NULL WHERE id=?").run(leftover)
+    mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'fashion', region: 'unknown' })
+    await screener.screenAsset(asset(leftover))
+    expect(asset(leftover).category).toBe('person_etc')
+    mock.ai.mockReset()
+  })
+
   it('does not judge AI look on a person original — the face variant is screened later', async () => {
     const id = addAsset('crew.png', 'inbox_person')
     db.prepare("UPDATE media_assets SET subject='person', screen_state='pending' WHERE id=?").run(id)

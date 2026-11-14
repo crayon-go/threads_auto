@@ -6,7 +6,7 @@ import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
-import { CATEGORY_GROUPS, PERSON_CATEGORIES, REGIONS, categoryGroupOf, categoryLabel, isCategoryKey, isPersonCategoryKey, isRegionKey, regionLabel } from '@/lib/media/categories'
+import { CATEGORY_GROUPS, PERSON_GROUPS, REGIONS, categoryGroupOf, categoryLabel, isCategoryKey, isPersonCategoryKey, isRegionKey, regionLabel } from '@/lib/media/categories'
 import { formatBytes } from '@/lib/media/spec'
 import {
   MAX_VARIATION_ATTEMPTS,
@@ -115,20 +115,21 @@ export default async function MediaPage({
   }
   const view: ViewKey = params.view && Object.hasOwn(VIEWS, params.view) ? (params.view as ViewKey) : 'all'
   const hasCats = view === 'scene' || view === 'person'
-  // 인물 없음은 2단(상위 → 하위), 인물은 한 줄 그대로. cat 에는 상위 키(food) 나 하위 키(food_korean) 가 온다
-  const isScene = view === 'scene'
-  const validCat = (c: string) => view === 'person' ? isPersonCategoryKey(c) : isCategoryKey(c) || CATEGORY_GROUPS.some((g) => g.key === c)
+  // 인물·인물 없음 모두 2단(상위 → 하위). cat 에는 상위 키(food·work) 나 하위 키(food_korean·crew_cabin) 가 온다
+  const isScene = hasCats
+  const subjectKey = view === 'person' ? 'person' : 'scene'
+  const groups: { key: string; label: string; children: string[] }[] = view === 'person' ? PERSON_GROUPS : CATEGORY_GROUPS
+  const validCat = (c: string) => (view === 'person' ? isPersonCategoryKey(c) : isCategoryKey(c)) || groups.some((g) => g.key === c)
   const cat = hasCats && params.cat && (validCat(params.cat) || params.cat === 'none') ? params.cat : null
   const activeGroup = isScene && cat && cat !== 'none' ? categoryGroupOf(cat) : null
   /** 이 카테고리 필터에 드는 키 — 상위면 하위 전부와 나누기 전 예전 키까지 */
   const catKeys = (c: string): string[] => {
-    const g = isScene ? CATEGORY_GROUPS.find((x) => x.key === c) : undefined
+    const g = isScene ? groups.find((x) => x.key === c) : undefined
     return g ? [...new Set<string>([g.key, ...g.children])] : [c]
   }
   const catName = (c: string): string =>
     c === 'none' ? '카테고리 없음'
-      : view === 'person' ? PERSON_CATEGORIES[c as keyof typeof PERSON_CATEGORIES]
-        : CATEGORY_GROUPS.find((g) => g.key === c)?.label ?? categoryLabel(c, 'scene') ?? c
+      : groups.find((g) => g.key === c)?.label ?? categoryLabel(c, subjectKey) ?? c
   const region = isScene && params.region && (isRegionKey(params.region) || params.region === 'none') ? params.region : null
   const regionName = (r: string): string => r === 'none' ? '지역 안 매김' : REGIONS[r as keyof typeof REGIONS] ?? r
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
@@ -413,11 +414,9 @@ export default async function MediaPage({
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     {/* 카테고리를 바꾸면 지역은 푼다 — 지역은 고른 카테고리 안의 하위 조건이다 */}
                     <FilterPill href={href({ cat: null, region: null })} label="전체" count={catViews.length} active={!cat} />
-                    {(isScene
-                      ? CATEGORY_GROUPS.map((g) => ({ key: g.key, label: g.label, n: catKeys(g.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0) }))
-                      : Object.entries(PERSON_CATEGORIES).map(([key, label]) => ({ key, label, n: catCounts.get(key) ?? 0 }))
-                    ).map(({ key, label, n }) => {
-                      const on = isScene ? activeGroup?.key === key : cat === key
+                    {groups.map((g) => ({ key: g.key, label: g.label, n: catKeys(g.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0) }))
+                    .map(({ key, label, n }) => {
+                      const on = activeGroup?.key === key
                       if (onlyFilledCats && n === 0 && !on) return null
                       return (
                         <FilterPill key={key} href={href({ cat: key, region: null })} label={label} count={n} active={on} />
@@ -460,7 +459,7 @@ export default async function MediaPage({
                     <FilterPill href={href({ cat: activeGroup.key, region: null })} label={`${activeGroup.label} 전체`}
                       count={catKeys(activeGroup.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0)} active={cat === activeGroup.key} />
                     {activeGroup.children.map((k) => (
-                      <FilterPill key={k} href={href({ cat: k, region: null })} label={categoryLabel(k, 'scene') ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
+                      <FilterPill key={k} href={href({ cat: k, region: null })} label={categoryLabel(k, subjectKey) ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
                     ))}
                     {catCounts.get(activeGroup.key) ? (
                       <span className="pt-0.5 text-xs text-muted-foreground" title="나누기 전에 분류된 사진입니다. 미디어 머리의 분류 버튼으로 다시 나눕니다">
