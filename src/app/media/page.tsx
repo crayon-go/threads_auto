@@ -458,7 +458,17 @@ export default async function MediaPage({
           ) : null}
 
           {view === 'blocked' && shown.length > 0 ? (
-            <div className="mb-2 flex justify-end">
+            <div className="mb-2 flex flex-wrap justify-end gap-1.5">
+              {/* 한 장씩 지우기 버겁다 (사용자, 2026-11-14) — 지금 보고 있는 쪽만 한 번에 지운다 */}
+              {pageCount > 1 ? (
+                <CategoryDelete
+                  permanent
+                  key={`blocked-page-${page}-${varFilter ?? ''}`}
+                  ids={pageRows.filter((v) => v.status !== 'reserved').map((v) => v.id)}
+                  reserved={pageRows.filter((v) => v.status === 'reserved').length}
+                  label="이 페이지"
+                />
+              ) : null}
               <CategoryDelete
                 permanent
                 key={`blocked-${varFilter ?? ''}`}

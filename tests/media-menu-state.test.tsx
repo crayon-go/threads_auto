@@ -379,3 +379,16 @@ it('deletes quarantined photos for good, one at a time or all at once, after say
   expect(mocks.purge).toHaveBeenCalledExactlyOnceWith([1, 2])
   expect(mocks.bulkDelete).not.toHaveBeenCalled()
 })
+
+it('deletes only the quarantined photos on the page being viewed', async () => {
+  mocks.assets.mockReturnValue(Array.from({ length: 65 }, (_, i) => ({ ...row, id: i + 1, filename: `q${i}.jpg`, screen_state: 'blocked' })))
+  mocks.purge.mockReset().mockResolvedValue({ ok: true, message: 'done', kept: [] })
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked', page: '2' }) }))
+  const onPage = [...view.container.querySelectorAll('[data-asset-id]')].map((el) => Number(el.getAttribute('data-asset-id')))
+  expect(onPage).toHaveLength(5)
+  expect(screen.getByRole('button', { name: '격리 전체 삭제 (65개)' })).toBeDefined()
+  fireEvent.click(screen.getByRole('button', { name: '이 페이지 전체 삭제 (5개)' }))
+  expect(screen.getByText('이 페이지 5개를 원본까지 완전히 지울까요? 되돌릴 수 없습니다.')).toBeDefined()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '5개 완전 삭제' })) })
+  expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(onPage)
+})
