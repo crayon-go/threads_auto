@@ -6,7 +6,7 @@ import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
-import { CATEGORIES, PERSON_CATEGORIES, categoryLabel, isCategoryKey, isPersonCategoryKey } from '@/lib/media/categories'
+import { CATEGORY_GROUPS, PERSON_CATEGORIES, REGIONS, categoryGroupOf, categoryLabel, isCategoryKey, isPersonCategoryKey, isRegionKey, regionLabel } from '@/lib/media/categories'
 import { formatBytes } from '@/lib/media/spec'
 import {
   MAX_VARIATION_ATTEMPTS,
@@ -67,7 +67,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -115,9 +115,21 @@ export default async function MediaPage({
   }
   const view: ViewKey = params.view && Object.hasOwn(VIEWS, params.view) ? (params.view as ViewKey) : 'all'
   const hasCats = view === 'scene' || view === 'person'
-  const catTable: Record<string, string> = view === 'person' ? PERSON_CATEGORIES : CATEGORIES
-  const validCat = view === 'person' ? isPersonCategoryKey : isCategoryKey
+  // 인물 없음은 2단(상위 → 하위), 인물은 한 줄 그대로. cat 에는 상위 키(food) 나 하위 키(food_korean) 가 온다
+  const isScene = view === 'scene'
+  const validCat = (c: string) => view === 'person' ? isPersonCategoryKey(c) : isCategoryKey(c) || CATEGORY_GROUPS.some((g) => g.key === c)
   const cat = hasCats && params.cat && (validCat(params.cat) || params.cat === 'none') ? params.cat : null
+  const activeGroup = isScene && cat && cat !== 'none' ? categoryGroupOf(cat) : null
+  /** 이 카테고리 필터에 드는 키 — 상위면 하위 전부와 나누기 전 예전 키까지 */
+  const catKeys = (c: string): string[] => {
+    const g = isScene ? CATEGORY_GROUPS.find((x) => x.key === c) : undefined
+    return g ? [...new Set<string>([g.key, ...g.children])] : [c]
+  }
+  const catName = (c: string): string =>
+    c === 'none' ? '카테고리 없음'
+      : view === 'person' ? PERSON_CATEGORIES[c as keyof typeof PERSON_CATEGORIES]
+        : CATEGORY_GROUPS.find((g) => g.key === c)?.label ?? categoryLabel(c, 'scene') ?? c
+  const region = isScene && params.region && (isRegionKey(params.region) || params.region === 'none') ? params.region : null
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
   const onlyFilledCats = params.cats === 'has'
 
@@ -161,6 +173,8 @@ export default async function MediaPage({
       subject: a.subject,
       category: a.category,
       categoryLabel: categoryLabel(a.category, a.subject),
+      region: a.region ?? null,
+      regionLabel: regionLabel(a.region ?? null),
       note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
       previewUrl: previews && exists
         ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined, a.source_sha256 ?? undefined) : null,
@@ -214,7 +228,7 @@ export default async function MediaPage({
   }
 
   // 인물·인물 없음 탭의 카테고리 칩. 0개인 카테고리도 기본으로 보여 준다 — 다 지우면 칩이 사라져 카테고리가 없어진 것처럼 보였다.
-  const catViews = hasCats ? byView[view] : []
+  const catViews = hasCats ? byView[view].filter((v) => !region || (v.region ?? 'none') === region) : []
   const catCounts = new Map<string, number>()
   let uncategorized = 0
   for (const v of catViews) {
@@ -223,8 +237,13 @@ export default async function MediaPage({
   }
 
   let shown = byView[view]
+  // 지역 칩 — 카테고리를 고르기 전의 인물 없음 사진에서 센다 (none: 아직 안 매김)
+  const regionCounts = new Map<string, number>()
+  if (isScene) for (const v of shown) regionCounts.set(v.region ?? 'none', (regionCounts.get(v.region ?? 'none') ?? 0) + 1)
+  if (region) shown = shown.filter((v) => (v.region ?? 'none') === region)
   if (hasCats && cat) {
-    shown = cat === 'none' ? shown.filter((v) => !v.categoryLabel) : shown.filter((v) => v.category === cat)
+    const keys = catKeys(cat)
+    shown = cat === 'none' ? shown.filter((v) => !v.categoryLabel) : shown.filter((v) => v.category !== null && keys.includes(v.category))
   }
 
   // 변형 필터 — 현재 화면(인물·카테고리 필터 적용 뒤)의 사진 중에서 센다
@@ -259,11 +278,13 @@ export default async function MediaPage({
   const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
     if (hasCats && nextCat) q.set('cat', nextCat)
+    const nextRegion = patch.region === undefined ? region : patch.region
+    if (isScene && nextRegion) q.set('region', nextRegion)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
     if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
@@ -387,11 +408,14 @@ export default async function MediaPage({
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">카테고리</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
-                    {Object.entries(catTable).map(([key, label]) => {
-                      const n = catCounts.get(key) ?? 0
-                      if (onlyFilledCats && n === 0 && cat !== key) return null
+                    {(isScene
+                      ? CATEGORY_GROUPS.map((g) => ({ key: g.key, label: g.label, n: catKeys(g.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0) }))
+                      : Object.entries(PERSON_CATEGORIES).map(([key, label]) => ({ key, label, n: catCounts.get(key) ?? 0 }))
+                    ).map(({ key, label, n }) => {
+                      const on = isScene ? activeGroup?.key === key : cat === key
+                      if (onlyFilledCats && n === 0 && !on) return null
                       return (
-                        <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={cat === key} />
+                        <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={on} />
                       )
                     })}
                     {uncategorized > 0 || cat === 'none' ? (
@@ -421,6 +445,41 @@ export default async function MediaPage({
                       사진 있는 것만
                     </Link>
                   </span>
+                </nav>
+              ) : null}
+              {/* 2단 — 하위가 있는 상위를 고르면 그 아래 하위 칩이 펼쳐진다 */}
+              {activeGroup && activeGroup.children.length > 1 ? (
+                <nav aria-label="세부 카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">세부</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ cat: activeGroup.key })} label={`${activeGroup.label} 전체`}
+                      count={catKeys(activeGroup.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0)} active={cat === activeGroup.key} />
+                    {activeGroup.children.map((k) => (
+                      <FilterPill key={k} href={href({ cat: k })} label={categoryLabel(k, 'scene') ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
+                    ))}
+                    {catCounts.get(activeGroup.key) ? (
+                      <span className="pt-0.5 text-xs text-muted-foreground" title="나누기 전에 분류된 사진입니다. 미디어 머리의 분류 버튼으로 다시 나눕니다">
+                        나누기 전 {catCounts.get(activeGroup.key)}장
+                      </span>
+                    ) : null}
+                  </div>
+                </nav>
+              ) : null}
+              {/* 찍은 곳 — 카테고리와 따로 고른다 ("일본" + "식사") */}
+              {isScene ? (
+                <nav aria-label="지역" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">지역</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ region: null })} label="전체" count={byView[view].length} active={!region} />
+                    {Object.entries(REGIONS).map(([key, label]) => {
+                      const n = regionCounts.get(key) ?? 0
+                      if (n === 0 && region !== key) return null
+                      return <FilterPill key={key} href={href({ region: key })} label={label} count={n} active={region === key} />
+                    })}
+                    {regionCounts.get('none') || region === 'none' ? (
+                      <FilterPill href={href({ region: 'none' })} label="아직 안 매김" count={regionCounts.get('none') ?? 0} active={region === 'none'} tone="warn" />
+                    ) : null}
+                  </div>
                 </nav>
               ) : null}
               {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
@@ -485,7 +544,7 @@ export default async function MediaPage({
                 key={`${cat}-${varFilter ?? ''}`}
                 ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
                 reserved={shown.filter((v) => v.status === 'reserved').length}
-                label={cat === 'none' ? '카테고리 없음' : catTable[cat]}
+                label={catName(cat)}
               />
             </div>
           ) : null}

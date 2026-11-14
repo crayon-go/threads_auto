@@ -2,8 +2,10 @@ import { listUsableAssets } from '@/lib/services/media-manager'
 import { captureAssetSnapshot, verifyMediaSnapshot, type MediaSnapshot } from './media-integrity'
 import { resolveMediaPlan, visionInputsFor, type MediaPlan } from './content-generator'
 import type { ImageInput } from '@/lib/clients/claude'
+import { categoryGroupOf, regionLabel } from '@/lib/media/categories'
 
-export type TopicMediaContext = { slot: number; kind: 'image' | 'video' | 'none'; images: number[]; categories: (string | null)[] }
+/** regions: 사진마다 찍은 곳 (모르면 null) — "시드니에서" 같은 주제를 잡을 수 있게 기획에 넘긴다 */
+export type TopicMediaContext = { slot: number; kind: 'image' | 'video' | 'none'; images: number[]; categories: (string | null)[]; regions?: (string | null)[] }
 export type PreparedTopicMedia = { media: Exclude<MediaPlan, 'auto'>; snapshots: MediaSnapshot[] }
 
 /** Choose once, show the exact final images to the planner, and pin their identity for writing. */
@@ -26,8 +28,16 @@ export async function prepareCandidateMedia(count: number, requested: MediaPlan,
       plan = need === 0 ? 'none' : plan === 'video' ? 'video' : need as 1 | 2 | 3
     }
     // Prefer related images within a carousel instead of unrelated subjects.
-    const category = available[0]?.category
-    const ordered = category ? [...available.filter(a => a.category === category), ...available.filter(a => a.category !== category)] : available
+    // 같은 카테고리·같은 지역 → 같은 카테고리 → 같은 지역(시드니 숙소·음식·거리) → 같은 상위 그룹 → 나머지 (2026-11-14)
+    const first = available[0]
+    const region = first?.region && first.region !== 'unknown' ? first.region : null
+    const group = categoryGroupOf(first?.category ?? null)?.key ?? null
+    const rank = (a: (typeof available)[number]) => {
+      const sameCat = Boolean(first?.category) && a.category === first.category
+      const sameRegion = region !== null && a.region === region
+      return sameCat && sameRegion ? 0 : sameCat ? 1 : sameRegion ? 2 : group && categoryGroupOf(a.category)?.key === group ? 3 : 4
+    }
+    const ordered = first ? available.map((a, i) => ({ a, i, r: rank(a) })).sort((x, y) => x.r - y.r || x.i - y.i).map(x => x.a) : available
     const chosen = ordered.slice(0, need)
     const snapshots: MediaSnapshot[] = []
     for (const asset of chosen) {
@@ -39,7 +49,7 @@ export async function prepareCandidateMedia(count: number, requested: MediaPlan,
     const positions = visual.map((_, i) => images.length + i + 1)
     images.push(...visual)
     materials.push({ media: plan, snapshots })
-    contexts.push({ slot: index + 1, kind: need === 0 ? 'none' : plan === 'video' ? 'video' : 'image', images: positions, categories: chosen.map(a => a.category) })
+    contexts.push({ slot: index + 1, kind: need === 0 ? 'none' : plan === 'video' ? 'video' : 'image', images: positions, categories: chosen.map(a => a.category), regions: chosen.map(a => regionLabel(a.region ?? null)) })
   }
   for (const material of materials) for (const snapshot of material.snapshots) {
     assertActive()

@@ -20,7 +20,7 @@ import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } fr
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
 import { clearResume, loadResume, saveResume } from '@/lib/services/resume-state'
-import { CATEGORY_KEYS, isCategoryKey, type CategoryKey } from '@/lib/media/categories'
+import { CATEGORY_KEYS, LEGACY_CATEGORY_KEYS, REGION_KEYS, isCategoryKey, isRegionKey, type CategoryKey, type RegionKey } from '@/lib/media/categories'
 import { fileDigest } from '@/lib/media/file-hash'
 import { assetLifecycleError, invalidateAssetPosts, recheck } from '@/lib/services/media-manager'
 // personaPrompt 는 쓰지 않는다 — 관심사·말투·추가 지침까지 다 붙어서, 모델이 글쓰기 규칙
@@ -84,26 +84,42 @@ const Verdict = z.object({
   flags: z.array(z.string()).max(8).default([]),
   reason: z.string().max(300).default(''),
   category: z.string().default('etc'),
+  region: z.string().default('unknown'),
 })
 
-/** 카테고리 판정 지침. 검사 프롬프트와 카테고리 단독 프롬프트가 같은 기준을 쓴다. */
+/** 카테고리·지역 판정 지침. 검사 프롬프트와 분류 단독 프롬프트가 같은 기준을 쓴다. */
 const CATEGORY_GUIDE = [
   '사진의 주제에 가장 가까운 카테고리 키를 하나 고른다:',
-  '- food(식사 — 밥·면·고기 등 끼니 음식, 식당 상차림) / cafe(카페 — 카페 공간이나 커피가 주제) / dessert(디저트·빵 — 케이크·빵·아이스크림) / drink(술·음료 — 술잔·칵테일·병 음료)',
+  '- 식사(끼니 음식·식당 상차림): food_korean(한식·고기 — 찌개·국밥·비빔밥·반찬·육회·삼겹살·고기구이·분식) /',
+  '  food_japanese(일식·해산물 — 초밥·사시미·라멘·우동·돈카츠·오마카세, 굴·성게·새우·문어 같은 해산물 요리) /',
+  '  food_western(양식·브런치 — 파스타·스테이크·피자·버거·샐러드·샌드위치·브런치·파인다이닝 코스) /',
+  '  food_etc(아시아·기타 — 중식·동남아·인도·멕시코 음식, 편의점·도시락처럼 위 셋에 안 맞는 끼니)',
+  '- cafe(카페 — 카페 공간이나 커피·라떼가 주제)',
+  '- 디저트: bakery(빵·베이커리 — 크루아상·소금빵·베이글·도넛·쿠키·빵집 진열) / cake(케이크 — 조각·홀 케이크) /',
+  '  dessert_etc(아이스크림·기타 — 아이스크림·빙수·아사이볼·떡·화과자·티라미수·과일 디저트)',
+  '- 술·음료: wine(와인) / beer_cocktail(맥주·칵테일 — 맥주·칵테일·위스키·하이볼·소주·막걸리) / soft_drink(음료 — 주스·에이드·차·병 음료처럼 술이 아닌 것)',
   '- cooking(요리 — 만드는 과정: 주방·조리·재료 손질)',
   '- sky(하늘·노을 — 낮 하늘·구름·노을이 주인공) / night(밤·야경 — 밤하늘·달·야경) / sea(바다·강 — 바다·강·호수·해변)',
   '- nature(자연·숲 — 산·숲·나무·공원·잔디) / flower(꽃 — 꽃·꽃다발·꽃나무) / city(도시·거리 — 거리·건물·골목)',
-  '- hotel(숙소·리조트 — 호텔 방·리조트·수영장·숙소 창밖)',
-  '- travel_kr(국내 여행지 — 한글 간판·한국 관광지) / travel_abroad(해외 여행지 — 외국 문자·거리·명소) / transport(비행기·교통 — 비행기·기내 창·공항·기차·버스·차창)',
+  '- 숙소: hotel_room(객실 — 침대·욕실·객실 내부) / hotel_pool(수영장·리조트 — 수영장·리조트 시설·해변 선베드) / hotel_view(창밖 뷰 — 숙소 창·발코니 너머 풍경)',
+  '- travel_kr(국내 여행지 — 한글 간판·한국 관광지) / travel_abroad(해외 여행지 — 외국 거리·명소·랜드마크)',
+  '- 비행기: inflight(기내·창밖 — 기내 좌석·기내식·비행기 창밖 구름·날개) / airport(공항·비행기 — 공항·라운지·게이트·비행기 외관, 기차·버스 같은 다른 교통도)',
   '  여행지에서 찍었어도 하늘·바다·음식·숙소가 주인공이면 그 카테고리를 고른다. 여행지라는 것 자체가 주제일 때만 여행을 고른다.',
-  '- animal(동물) / fitness(운동 — 헬스·러닝·요가·등산 등)',
+  '- 동물: dog(강아지) / cat(고양이) / animal_etc(그 외 동물 — 새·청설모·물고기·동물원 동물 등)',
+  '- fitness(운동 — 헬스·러닝·요가·등산 등)',
   '- home(집·인테리어 — 방·침대·소품·창가) / study(공부·작업 — 노트북·필기·책상 작업) / book(책 — 책·독서가 주제)',
-  '- culture(전시·공연 — 전시회·공연·영화관·팝업) / celebration(기념일·선물 — 생일 케이크·초·크리스마스 장식·선물·편지)',
+  '- exhibition(전시·미술관 — 전시회·미술관·박물관·팝업) / show(공연·영화 — 공연·콘서트·뮤지컬·영화관)',
+  '- celebration(기념일·선물 — 생일 케이크·초·크리스마스 장식·선물·편지)',
   '- hobby(취미 — 악기·게임·공예·사진 찍기 등)',
   '- fashion(패션 — 옷·신발·가방·코디) / beauty(뷰티 — 화장품·네일·향수) / shopping(쇼핑·물건 — 산 물건·포장·매장)',
   '- capture(캡처·메모 — 휴대폰 화면 캡처·TV 화면·메모·영수증·글귀가 주인공)',
   '- etc(어디에도 맞지 않을 때)',
   '여러 카테고리에 걸치면 사진에서 가장 크게 찍힌 주제를 따른다. 확신이 없으면 etc.',
+  '',
+  '찍은 곳(region)도 하나 고른다: kr(국내) / japan(일본) / china(중국·홍콩·대만·마카오) / sea_asia(동남아) / asia_etc(그 외 아시아) /',
+  '  europe(유럽) / americas(미국·캐나다·중남미) / oceania(호주·뉴질랜드·괌·사이판) / mideast_africa(중동·아프리카) / unknown(알 수 없음)',
+  '  간판·메뉴·표지판의 글자와 언어, 알려진 명소, 화폐, 차량·도로처럼 사진에 보이는 근거가 있을 때만 정한다.',
+  '  집 안·음식 클로즈업·동물처럼 어디인지 근거가 없으면 unknown. 짐작해서 kr 로 채우지 않는다.',
 ].join('\n')
 
 const VERDICT_SCHEMA = {
@@ -117,8 +133,9 @@ const VERDICT_SCHEMA = {
     },
     reason: { type: 'string', description: '판단 근거 한 문장 (한국어). 사진에서 본 것을 구체적으로 적는다' },
     category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
+    region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
   },
-  required: ['verdict', 'flags', 'reason', 'category'],
+  required: ['verdict', 'flags', 'reason', 'category', 'region'],
 }
 
 /**
@@ -275,7 +292,10 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
   // 인물 원본의 AI 티는 판정에 넣지 않는다 (screenRequest 의 personOriginal) — 모델이 그래도 붙였을 때의 방어
   const flags = verdict.flags.filter((f): f is ScreenFlag => f in SCREEN_FLAGS && !(personOriginal && f === 'ai_look'))
   const reason = verdict.reason.trim() || null
-  const category = isCategoryKey(verdict.category) ? verdict.category : 'etc'
+  const category: Classified = {
+    category: isCategoryKey(verdict.category) ? verdict.category : 'etc',
+    region: isRegionKey(verdict.region) ? verdict.region : 'unknown',
+  }
   if (verdict.verdict === 'block' && personOriginal && flags.length === 0) {
     return finish(asset, 'passed', '인물 원본 — AI 티는 변형본에서 봅니다.', [], undefined, category)
   }
@@ -297,7 +317,7 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
  * 덧붙여), 다시 만든 것도 티가 나면 그때 격리한다. 다시 만드는 동안에는 게시에 쓰이지 않게 격리 상태로 둔다.
  * 사진 카드에는 ai_look_state 로 'AI 티' 표시가 남는다.
  */
-async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[], category: CategoryKey, judgedVariant: boolean): Promise<ScreenOutcome> {
+async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[], category: Classified, judgedVariant: boolean): Promise<ScreenOutcome> {
   const settings = getSettings()
   const canRetry = judgedVariant && !asset.ai_look_retried_at && settings.image_variation_enabled === true && isAzureImageConfigured()
   if (canRetry) {
@@ -320,10 +340,17 @@ async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[
   return outcome
 }
 
+/** 판정과 같이 받은 카테고리·지역 */
+type Classified = { category: CategoryKey; region: RegionKey }
+
+/** 이미 매겨진 카테고리는 덮지 않는다 — 비어 있거나 나누기 전 예전 키(food·animal…)일 때만 채운다 */
+const FILL_CATEGORY_SQL = `category=CASE WHEN @category IS NOT NULL AND (category IS NULL OR category IN (SELECT value FROM json_each(@legacy)))
+  THEN @category ELSE category END`
+
 /**
  * 판정을 조건부로 기록한다. 파일과 게시 기록은 변경하지 않는다.
  * @param note skipped 사유처럼 화면 메모로 남길 문구 (reason 과 별개)
- * @param category 이번 판정에서 같이 받은 카테고리. 없으면 기존 값을 유지한다 —
+ * @param classified 이번 판정에서 같이 받은 카테고리·지역. 없으면 기존 값을 유지한다 —
  *   skipped 나 사람 승인/격리가 이미 매겨진 카테고리를 지우지 않게 하기 위해서다.
  */
 async function finish(
@@ -332,7 +359,7 @@ async function finish(
   reason: string | null,
   flags: string[],
   note?: string,
-  category?: CategoryKey,
+  classified?: Classified,
 ): Promise<ScreenOutcome> {
   const db = getDb()
   if (!asset.source_sha256 || await fileDigest(asset.path).catch(() => null) !== asset.source_sha256) {
@@ -342,15 +369,17 @@ async function finish(
   db.transaction(() => {
     const blocked = assetLifecycleError(asset.id)
     if (blocked) throw new Error(blocked)
-    const changed = db.prepare(`UPDATE media_assets SET screen_state=?, screen_reason=?, screen_flags=?,
-      screened_at=${SQL_NOW}, note=COALESCE(?, note), category=COALESCE(category, ?)
-      WHERE id=? AND deleted_at IS NULL AND variation_token IS NULL AND source_sha256=? AND path=?
-      AND status=? AND used_by_post_id IS ? AND screen_state=? AND screened_at IS ?
-      AND screen_reason IS ? AND screen_flags IS ? AND subject IS ? AND category IS ? AND note IS ?
-      AND active_variant_id IS ?`)
-      .run(state, reason, flags.length ? JSON.stringify(flags) : null, note ?? null, category ?? null,
-        asset.id, asset.source_sha256, asset.path, asset.status, asset.used_by_post_id, asset.screen_state,
-        asset.screened_at, asset.screen_reason, asset.screen_flags, asset.subject, asset.category, asset.note, asset.active_variant_id)
+    const changed = db.prepare(`UPDATE media_assets SET screen_state=@state, screen_reason=@reason, screen_flags=@flags,
+      screened_at=${SQL_NOW}, note=COALESCE(@note, note), ${FILL_CATEGORY_SQL}, region=COALESCE(region, @region)
+      WHERE id=@id AND deleted_at IS NULL AND variation_token IS NULL AND source_sha256=@sha AND path=@path
+      AND status=@status AND used_by_post_id IS @owner AND screen_state=@prevState AND screened_at IS @screened
+      AND screen_reason IS @prevReason AND screen_flags IS @prevFlags AND subject IS @subject AND category IS @prevCategory AND note IS @prevNote
+      AND active_variant_id IS @variant`)
+      .run({ state, reason, flags: flags.length ? JSON.stringify(flags) : null, note: note ?? null,
+        category: classified?.category ?? null, region: classified?.region ?? null, legacy: JSON.stringify(LEGACY_CATEGORY_KEYS),
+        id: asset.id, sha: asset.source_sha256, path: asset.path, status: asset.status, owner: asset.used_by_post_id,
+        prevState: asset.screen_state, screened: asset.screened_at, prevReason: asset.screen_reason, prevFlags: asset.screen_flags,
+        subject: asset.subject, prevCategory: asset.category, prevNote: asset.note, variant: asset.active_variant_id })
     if (!changed.changes) throw new Error('검사 중 자산 상태가 변경돼 이전 판정을 반영하지 않았습니다.')
     if (state === 'blocked') invalidateAssetPosts(asset.id, '첨부 사진이 격리됐습니다. 사진과 본문을 다시 확인하세요.')
   })()
@@ -652,44 +681,52 @@ declare global {
 /* ── 분류 백필 ─────────────────────────────────────────────── */
 
 /**
- * 카테고리는 사진 검사와 같이 정해지지만 — 이 기능이 생기기 **전에** 등록된 사진들은
- * 비어 있고 검사를 다시 받지도 않는다 (pending 이 아니므로). 그 사진들만 분류 전용
- * 호출로 채운다. **이미 있는 값은 덮지 않는다.**
+ * 카테고리·지역은 사진 검사와 같이 정해지지만, 그 기능이 생기기 **전에** 검사를 마친 사진은 비어 있고
+ * 검사를 다시 받지도 않는다 (pending 이 아니므로). 그 사진들만 분류 전용 호출로 채운다.
+ * - 카테고리: 비어 있거나 나누기 전 예전 키(food·animal…)일 때만 채운다. 이미 하위 키면 덮지 않는다.
+ * - 지역: 비어 있을 때만 채운다.
  *
  * 인물 유무(subject)는 AI 가 정하지 않는다. 사용자가 파일을 넣는 폴더(inbox /
  * inbox_person)가 유일한 근거다 — 전에는 여기서 has_person 을 물어 채웠는데, 강아지와
  * 풍경 사진이 인물로 분류돼 '인물' 탭에 섞였다. 사람이 넣을 때 이미 아는 사실을 AI 에게
  * 다시 묻는 구조 자체가 틀렸다.
  *
- * 검사(1400px, 기본 모델)보다 가볍게 간다 — 주제는 사진 전체의 성질이라 768px 로
- * 충분하고, 판정처럼 작은 디테일을 읽을 필요가 없어 fast 모델을 쓴다.
+ * 검사(1400px)보다 작게 보낸다 — 주제는 사진 전체의 성질이다. 다만 지역은 간판 글자를 읽어야 해서 1024px 로 본다.
  */
 
 const Classify = z.object({
   category: z.string().default('etc'),
+  region: z.string().default('unknown'),
 })
 
 const CLASSIFY_SCHEMA = {
   type: 'object' as const,
   properties: {
     category: { type: 'string', enum: CATEGORY_KEYS, description: '사진 주제 카테고리 키' },
+    region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
   },
-  required: ['category'],
+  required: ['category', 'region'],
 }
 
+/** 분류 지침 — 매번 같으므로 system 에 두고 캐시한다 */
+const CLASSIFY_SYSTEM = `이 사진의 주제 카테고리와 찍은 곳을 고른다.\n${CATEGORY_GUIDE}`
+
 /**
- * 카테고리를 매길 대상. 인물 사진은 제외한다 — 카테고리(동물·풍경·음식…)는 인물 없는
+ * 분류를 매길 대상. 인물 사진은 제외한다 — 카테고리(동물·풍경·음식…)는 인물 없는
  * 사진을 갈라 보기 위한 분류라서 셀카에 매겨도 쓸 데가 없고 비전 호출만 낭비된다.
  */
-const UNCATEGORIZED_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND kind='image' AND category IS NULL
+const UNCATEGORIZED_SQL = `deleted_at IS NULL AND variation_token IS NULL AND status='inbox' AND set_aside_at IS NULL AND kind='image'
     AND (subject IS NULL OR subject='scene')
-    AND screen_state IN ('passed','skipped')`
+    AND screen_state IN ('passed','skipped')
+    AND (category IS NULL OR region IS NULL OR category IN (SELECT value FROM json_each(@legacy)))`
 
-/** 카테고리가 비어 있는, 게시에 쓰일 수 있는 인물 없는 사진 수. */
+const LEGACY_JSON = JSON.stringify(LEGACY_CATEGORY_KEYS)
+
+/** 카테고리·지역을 아직 매기지 않은(또는 나누기 전 카테고리인), 게시에 쓰일 수 있는 인물 없는 사진 수. */
 export function countUncategorized(): number {
   const row = getDb()
     .prepare(`SELECT COUNT(*) AS c FROM media_assets WHERE ${UNCATEGORIZED_SQL}`)
-    .get() as { c: number }
+    .get({ legacy: LEGACY_JSON }) as { c: number }
   return row.c
 }
 
@@ -701,30 +738,29 @@ async function categorizeAsset(asset: MediaAssetRow): Promise<void> {
     await recheck(asset.id)
     return
   }
-  const image = await toVisionInput(asset.path, 768)
+  const image = await toVisionInput(asset.path, 1024)
   if (!image) throw new Error('이미지를 열 수 없습니다.')
   const out = await withRetry(
     () =>
-      generateStructured(
-        `이 사진의 주제 카테고리를 고른다.\n${CATEGORY_GUIDE}`,
-        CLASSIFY_SCHEMA,
-        Classify,
-        {
-          images: [image],
-          maxTokens: 2048,
-          toolName: 'classify_photo',
-          toolDescription: '사진의 주제 카테고리를 고른다.',
-        },
-      ),
+      generateStructured('이 사진을 분류해 classify_photo 툴로 답한다.', CLASSIFY_SCHEMA, Classify, {
+        system: CLASSIFY_SYSTEM,
+        cacheSystem: true,
+        images: [image],
+        maxTokens: 2048,
+        toolName: 'classify_photo',
+        toolDescription: '사진의 주제 카테고리와 찍은 곳을 고른다.',
+      }),
     2,
   )
-  const key: CategoryKey = isCategoryKey(out.category) ? out.category : 'etc'
+  const category: CategoryKey = isCategoryKey(out.category) ? out.category : 'etc'
+  const region: RegionKey = isRegionKey(out.region) ? out.region : 'unknown'
   if (await fileDigest(asset.path).catch(() => null) !== hash || assetLifecycleError(asset.id)) return
   // Human classifications and source changes win over a late AI response.
   getDb()
-    .prepare(`UPDATE media_assets SET category=? WHERE id=? AND ${UNCATEGORIZED_SQL}
-      AND source_sha256=? AND path=? AND screened_at IS ? AND screen_state=? AND subject IS ?`)
-    .run(key, asset.id, hash, asset.path, asset.screened_at, asset.screen_state, asset.subject)
+    .prepare(`UPDATE media_assets SET ${FILL_CATEGORY_SQL}, region=COALESCE(region, @region) WHERE id=@id AND ${UNCATEGORIZED_SQL}
+      AND source_sha256=@sha AND path=@path AND screened_at IS @screened AND screen_state=@screen AND subject IS @subject AND category IS @prevCategory`)
+    .run({ category, region, legacy: LEGACY_JSON, id: asset.id, sha: hash, path: asset.path, screened: asset.screened_at,
+      screen: asset.screen_state, subject: asset.subject, prevCategory: asset.category })
 }
 
 /**
@@ -760,6 +796,7 @@ export function cancelBulkCategorize(): { ok: boolean; message: string } {
 /**
  * 분류가 비어 있는 사진을 전부 분류한다 (백그라운드). 검사 백필과 같은 패턴 —
  * 장수가 많으면 Server Action 안에서 끝낼 수 없어 띄워 두고 화면이 진행 상황을 폴링한다.
+ * Bedrock 과부하가 이어지면 검사와 같이 1·5·15분 쉬었다 이어 하고, 그래도 안 되면 멈춘다.
  */
 export function startBulkCategorize(): { started: boolean; pending: number } {
   const pending = countUncategorized()
@@ -773,18 +810,37 @@ export function startBulkCategorize(): { started: boolean; pending: number } {
     try {
       const queue = getDb()
         .prepare(`SELECT * FROM media_assets WHERE ${UNCATEGORIZED_SQL} ORDER BY id`)
-        .all() as MediaAssetRow[]
+        .all({ legacy: LEGACY_JSON }) as MediaAssetRow[]
       state.total = queue.length
 
       let cursor = 0
+      let overloadStreak = 0
+      let pauses = 0
+      let pausing: Promise<void> | null = null
+      let stopped = false
+      // 과부하로 못 본 사진은 다시 줄에 세운다 (동시 작업자가 cursor 를 이미 넘겼을 수 있어 되돌리지 않는다)
+      const retry: MediaAssetRow[] = []
       const worker = async () => {
-        while (cursor < queue.length) {
+        while ((cursor < queue.length || retry.length) && !stopped) {
           if (state.cancel) return
-          const asset = queue[cursor++]
+          if (pausing) { await pausing; continue }
+          const asset = retry.pop() ?? queue[cursor++]
           try {
             await categorizeAsset(asset)
             state.done++
+            overloadStreak = 0
+            pauses = 0
           } catch (e) {
+            if (isOverloadError(e)) {
+              retry.push(asset)
+              if (++overloadStreak >= OVERLOAD_TRIP && !pausing) {
+                if (pauses >= OVERLOAD_PAUSES_MS.length) { stopped = true; return }
+                const ms = OVERLOAD_PAUSES_MS[pauses++]
+                logWarn('media', `Bedrock 과부하 — 카테고리 분류를 ${Math.round(ms / 60_000)}분 쉬고 이어 합니다`)
+                pausing = pauseUnless(ms, () => state.cancel).then(() => { pausing = null; overloadStreak = 0 })
+              }
+              continue
+            }
             state.failed++
             logWarn('media', `카테고리 분류 실패: ${asset.filename}`, { error: e })
           }
@@ -797,7 +853,9 @@ export function startBulkCategorize(): { started: boolean; pending: number } {
         'media',
         state.cancel
           ? `카테고리 분류 취소: ${state.done}/${state.total}장까지 완료${failed}`
-          : `카테고리 분류: ${state.done}장 완료${failed}`,
+          : stopped
+            ? `카테고리 분류 중단 — Bedrock 과부하가 이어졌습니다: ${state.done}/${state.total}장까지 완료${failed}`
+            : `카테고리 분류: ${state.done}장 완료${failed}`,
       )
     } catch (e) {
       logError('media', '카테고리 분류 중 예외', { error: e })

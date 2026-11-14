@@ -392,3 +392,38 @@ it('deletes only the quarantined photos on the page being viewed', async () => {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '5개 완전 삭제' })) })
   expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(onPage)
 })
+
+it('groups scene categories in two levels and filters by where the photo was taken', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, category: 'food_korean', region: 'kr' },
+    { ...row, id: 2, filename: 'b.jpg', category: 'food', region: null },
+    { ...row, id: 3, filename: 'c.jpg', category: 'food_japanese', region: 'japan' },
+    { ...row, id: 4, filename: 'd.jpg', category: 'dog', region: 'unknown' },
+  ])
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
+  const cats = () => within(screen.getByRole('navigation', { name: '카테고리' }))
+  // 상위 칩은 하위와 나누기 전 키를 모두 센다
+  expect(cats().getByRole('link', { name: '식사 3' }).getAttribute('href')).toBe('/media?view=scene&cat=food')
+  expect(cats().getByRole('link', { name: '동물 1' })).toBeDefined()
+  expect(screen.queryByRole('navigation', { name: '세부 카테고리' })).toBeNull()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'food' }) }))
+  const sub = within(screen.getByRole('navigation', { name: '세부 카테고리' }))
+  expect(sub.getByRole('link', { name: '식사 전체 3' }).getAttribute('aria-current')).toBe('page')
+  expect(sub.getByRole('link', { name: '일식·해산물 1' }).getAttribute('href')).toBe('/media?view=scene&cat=food_japanese')
+  expect(sub.getByText('나누기 전 1장')).toBeDefined()
+  expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(3)
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'food_korean' }) }))
+  expect([...view.container.querySelectorAll('[data-asset-id]')].map((el) => el.getAttribute('data-asset-id'))).toEqual(['1'])
+  expect(cats().getByRole('link', { name: '식사 3' }).getAttribute('aria-current')).toBe('page')
+
+  // 지역은 카테고리와 따로 고른다
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', region: 'japan' }) }))
+  const regions = within(screen.getByRole('navigation', { name: '지역' }))
+  expect(regions.getByRole('link', { name: '일본 1' }).getAttribute('aria-current')).toBe('page')
+  expect(regions.getByRole('link', { name: '아직 안 매김 1' })).toBeDefined()
+  expect([...view.container.querySelectorAll('[data-asset-id]')].map((el) => el.getAttribute('data-asset-id'))).toEqual(['3'])
+  expect(cats().getByRole('link', { name: '식사 1' }).getAttribute('href')).toBe('/media?view=scene&cat=food&region=japan')
+  expect(screen.getByText('일식·해산물 · 일본')).toBeDefined()
+})

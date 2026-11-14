@@ -13,6 +13,7 @@ vi.mock('next/navigation', async (importOriginal) => ({ ...await importOriginal<
 vi.mock('../src/app/posts/actions', () => ({ approveAction: vi.fn(), publishNowAction: vi.fn(), rejectAction: vi.fn(), updatePostAction: vi.fn() }))
 vi.mock('../src/app/queue/actions', () => ({ regenerateAction: vi.fn(), generatePostAction: vi.fn(), generateSelfThreadAction: vi.fn(), suggestTagAction: vi.fn() }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => false }))
+vi.mock('@/lib/media/categories', () => import('../src/lib/media/categories'))
 vi.mock('../src/app/replies/actions', () => ({ regenerateReplyAction: vi.fn() }))
 vi.mock('@/lib/media/post-preview', () => ({ postMediaViews: () => new Map() }))
 vi.mock('@/lib/services/media-manager', () => ({ listUsableAssets: () => [] }))

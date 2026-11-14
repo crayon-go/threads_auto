@@ -420,6 +420,11 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'incoming_replies', 'banhari_done_at', 'TEXT')
   },
+  // 51) 인물 없는 사진의 카테고리를 2단으로 나누고, 찍은 곳(region)을 따로 매긴다 (2026-11-14 사용자).
+  //     나누기 전 키(food·animal…)는 그대로 두고 상위 칸에 보인다 — 다시 분류하면 하위 키로 바뀐다.
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'region', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

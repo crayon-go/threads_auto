@@ -691,6 +691,19 @@ describe('source identity and screening CAS', () => {
     mock.ai.mockReset()
   })
 
+  it('moves a photo from a pre-split category into its subcategory and records where it was taken, without overwriting finer ones', async () => {
+    const legacy = addAsset('legacy.png')
+    const fine = addAsset('fine.png')
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id IN (?,?)").run(legacy, fine)
+    db.prepare("UPDATE media_assets SET category='cafe' WHERE id=?").run(fine)
+    mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'food_japanese', region: 'japan' })
+    await screener.screenAsset(asset(legacy))
+    await screener.screenAsset(asset(fine))
+    expect(asset(legacy)).toMatchObject({ category: 'food_japanese', region: 'japan' })
+    expect(asset(fine)).toMatchObject({ category: 'cafe', region: 'japan' })
+    mock.ai.mockReset()
+  })
+
   it('does not judge AI look on a person original — the face variant is screened later', async () => {
     const id = addAsset('crew.png', 'inbox_person')
     db.prepare("UPDATE media_assets SET subject='person', screen_state='pending' WHERE id=?").run(id)

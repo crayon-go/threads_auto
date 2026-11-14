@@ -85,6 +85,10 @@ export type AssetView = {
   category: string | null
   /** 카테고리 한글 라벨 (없으면 null) */
   categoryLabel: string | null
+  /** 찍은 곳 키 (NULL 은 아직 안 매김) */
+  region?: string | null
+  /** 찍은 곳 한글 라벨. 모르거나 안 매겼으면 null */
+  regionLabel?: string | null
   /** rejected 사유 등 */
   note: string | null
   /** 서명된 미리보기 URL. media/ 밖이거나 파일이 없으면 null */
@@ -357,7 +361,7 @@ export function AssetCard({
             </Badge>
           ) : asset.subject === 'scene' ? (
             <Badge tone="neutral" icon={Mountain}>
-              {asset.categoryLabel ?? '인물 없음'}
+              {asset.categoryLabel ?? '인물 없음'}{asset.regionLabel ? ` · ${asset.regionLabel}` : ''}
             </Badge>
           ) : (
             <Badge tone="warn">미분류</Badge>

@@ -36,6 +36,8 @@ export type MediaAssetRow = {
   screened_at: string | null
   subject: AssetSubject
   category: string | null
+  /** 찍은 곳 키 (lib/media/categories.ts REGIONS). NULL 은 아직 안 매김, 'unknown' 은 봤지만 알 수 없음 */
+  region?: string | null
   created_at: string
   used_at: string | null
   source_sha256: string | null

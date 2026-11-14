@@ -367,6 +367,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
   subject      TEXT CHECK (subject IN ('person','scene')),
   -- 인물 없는 사진의 세부 카테고리 키 (lib/media/categories.ts). 사진 검사 때 AI 가 매긴다.
   category     TEXT,
+  -- 찍은 곳 키 (REGIONS). NULL: 아직 안 매김 / 'unknown': 봤지만 사진에 근거가 없음
+  region       TEXT,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   used_at      TEXT,
   source_sha256 TEXT,

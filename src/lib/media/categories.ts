@@ -9,11 +9,18 @@
  * 음식은 완성된 것을 먹는 장면(식당·카페·상차림)이다.
  */
 export const CATEGORIES = {
-  // 먹고 마시는 것
-  food: '식사',
+  // 먹고 마시는 것 — 식사·디저트·술은 2026-11-14 에 하위로 나눴다 (식사 397장 안에서 육회·파스타·라멘이 한 글에 섞였다)
+  food_korean: '한식·고기',
+  food_japanese: '일식·해산물',
+  food_western: '양식·브런치',
+  food_etc: '아시아·기타',
   cafe: '카페',
-  dessert: '디저트·빵',
-  drink: '술·음료',
+  bakery: '빵·베이커리',
+  cake: '케이크',
+  dessert_etc: '아이스크림·기타',
+  wine: '와인',
+  beer_cocktail: '맥주·칵테일',
+  soft_drink: '음료',
   cooking: '요리',
   // 바깥 풍경 — '풍경' 하나로는 너무 넓어 쪼갰다 (사진 1,900장을 훑어 자주 나오는 것으로 나눴다)
   sky: '하늘·노을',
@@ -22,17 +29,23 @@ export const CATEGORIES = {
   nature: '자연·숲',
   flower: '꽃',
   city: '도시·거리',
-  hotel: '숙소·리조트',
+  hotel_room: '객실',
+  hotel_pool: '수영장·리조트',
+  hotel_view: '창밖 뷰',
   travel_kr: '국내여행',
   travel_abroad: '해외여행',
-  transport: '비행기·교통',
+  inflight: '기내·창밖',
+  airport: '공항·비행기',
   // 일상과 취향
-  animal: '동물',
+  dog: '강아지',
+  cat: '고양이',
+  animal_etc: '그 외 동물',
   fitness: '운동',
   home: '집·인테리어',
   study: '공부·작업',
   book: '책',
-  culture: '전시·공연',
+  exhibition: '전시·미술관',
+  show: '공연·영화',
   celebration: '기념일·선물',
   hobby: '취미',
   fashion: '패션',
@@ -47,7 +60,82 @@ export type CategoryKey = keyof typeof CATEGORIES
 export const CATEGORY_KEYS = Object.keys(CATEGORIES) as CategoryKey[]
 
 export function isCategoryKey(v: unknown): v is CategoryKey {
-  return typeof v === 'string' && v in CATEGORIES
+  return typeof v === 'string' && Object.hasOwn(CATEGORIES, v)
+}
+
+/**
+ * 화면의 2단 구조 — 상위 칩을 누르면 하위 칩이 펼쳐진다. 하위가 하나뿐인 것은 상위가 곧 그 카테고리다.
+ *
+ * 하위로 나눈 상위의 키는 **나누기 전 카테고리 키와 같다** (food·animal…). 다시 분류하기 전에 남아 있는
+ * 예전 키의 사진이 상위 칸에 그대로 보이고, 다시 분류하면 하위로 들어간다.
+ */
+export const CATEGORY_GROUPS: { key: string; label: string; children: CategoryKey[] }[] = [
+  { key: 'food', label: '식사', children: ['food_korean', 'food_japanese', 'food_western', 'food_etc'] },
+  { key: 'cafe', label: '카페', children: ['cafe'] },
+  { key: 'dessert', label: '디저트·빵', children: ['bakery', 'cake', 'dessert_etc'] },
+  { key: 'drink', label: '술·음료', children: ['wine', 'beer_cocktail', 'soft_drink'] },
+  { key: 'cooking', label: '요리', children: ['cooking'] },
+  { key: 'sky', label: '하늘·노을', children: ['sky'] },
+  { key: 'night', label: '밤·야경', children: ['night'] },
+  { key: 'sea', label: '바다·강', children: ['sea'] },
+  { key: 'nature', label: '자연·숲', children: ['nature'] },
+  { key: 'flower', label: '꽃', children: ['flower'] },
+  { key: 'city', label: '도시·거리', children: ['city'] },
+  { key: 'hotel', label: '숙소·리조트', children: ['hotel_room', 'hotel_pool', 'hotel_view'] },
+  { key: 'travel_kr', label: '국내여행', children: ['travel_kr'] },
+  { key: 'travel_abroad', label: '해외여행', children: ['travel_abroad'] },
+  { key: 'transport', label: '비행기·교통', children: ['inflight', 'airport'] },
+  { key: 'animal', label: '동물', children: ['dog', 'cat', 'animal_etc'] },
+  { key: 'fitness', label: '운동', children: ['fitness'] },
+  { key: 'home', label: '집·인테리어', children: ['home'] },
+  { key: 'study', label: '공부·작업', children: ['study'] },
+  { key: 'book', label: '책', children: ['book'] },
+  { key: 'culture', label: '전시·공연', children: ['exhibition', 'show'] },
+  { key: 'celebration', label: '기념일·선물', children: ['celebration'] },
+  { key: 'hobby', label: '취미', children: ['hobby'] },
+  { key: 'fashion', label: '패션', children: ['fashion'] },
+  { key: 'beauty', label: '뷰티', children: ['beauty'] },
+  { key: 'shopping', label: '쇼핑·물건', children: ['shopping'] },
+  { key: 'capture', label: '캡처·메모', children: ['capture'] },
+  { key: 'etc', label: '기타', children: ['etc'] },
+]
+
+/** 나누기 전 키 — 다시 분류해야 하는 사진. 상위 그룹의 키와 같다 */
+export const LEGACY_CATEGORY_KEYS = CATEGORY_GROUPS.filter((g) => g.children.length > 1).map((g) => g.key)
+
+/** 이 카테고리 키(하위 또는 예전 키)가 속한 상위 그룹 */
+export function categoryGroupOf(key: string | null): (typeof CATEGORY_GROUPS)[number] | null {
+  if (!key) return null
+  return CATEGORY_GROUPS.find((g) => g.key === key || (g.children as string[]).includes(key)) ?? null
+}
+
+/**
+ * 찍은 곳 (2026-11-14 사용자). 카테고리와 따로 매긴다 — "시드니 숙소·음식·거리" 를 한 글로 묶는 데 쓴다.
+ * 간판 글자·명소·화폐처럼 사진에 보이는 근거가 있을 때만 정하고, 집 안·음식 클로즈업처럼 알 수 없으면 unknown.
+ */
+export const REGIONS = {
+  kr: '국내',
+  japan: '일본',
+  china: '중화권',
+  sea_asia: '동남아',
+  asia_etc: '그 외 아시아',
+  europe: '유럽',
+  americas: '미주',
+  oceania: '호주·대양주',
+  mideast_africa: '중동·아프리카',
+  unknown: '모름',
+} as const
+
+export type RegionKey = keyof typeof REGIONS
+export const REGION_KEYS = Object.keys(REGIONS) as RegionKey[]
+
+export function isRegionKey(v: unknown): v is RegionKey {
+  return typeof v === 'string' && Object.hasOwn(REGIONS, v)
+}
+
+/** 화면용 지역 라벨. 모름·미분류는 null (배지를 달지 않는다) */
+export function regionLabel(key: string | null): string | null {
+  return isRegionKey(key) && key !== 'unknown' ? REGIONS[key] : null
 }
 
 /**
@@ -71,5 +159,7 @@ export function isPersonCategoryKey(v: unknown): v is PersonCategoryKey {
  */
 export function categoryLabel(key: string | null, subject?: string | null): string | null {
   if (subject === 'person') return isPersonCategoryKey(key) ? PERSON_CATEGORIES[key] : null
-  return isCategoryKey(key) ? CATEGORIES[key] : null
+  if (isCategoryKey(key)) return CATEGORIES[key]
+  // 다시 분류하기 전의 예전 키 — 상위 이름으로 보인다
+  return key && LEGACY_CATEGORY_KEYS.includes(key) ? categoryGroupOf(key)!.label : null
 }
