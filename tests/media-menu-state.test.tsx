@@ -427,3 +427,23 @@ it('groups scene categories in two levels and filters by where the photo was tak
   expect(cats().getByRole('link', { name: '식사 1' }).getAttribute('href')).toBe('/media?view=scene&cat=food&region=japan')
   expect(screen.getByText('일식·해산물 · 일본')).toBeDefined()
 })
+
+it('names the region in the bulk delete button and deletes only what the category and region filters show', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, category: 'travel_abroad', region: 'japan' },
+    { ...row, id: 2, filename: 'b.jpg', category: 'travel_abroad', region: 'europe' },
+    { ...row, id: 3, filename: 'c.jpg', category: 'cafe', region: 'japan' },
+  ])
+  mocks.bulkDelete.mockReset().mockResolvedValue({ ok: true, message: 'done', kept: [] })
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'travel_abroad', region: 'japan' }) }))
+  expect(screen.queryByRole('button', { name: /^해외여행 전체 삭제/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '해외여행 · 일본 전체 삭제 (1개)' }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '1개 삭제' })) })
+  expect(mocks.bulkDelete).toHaveBeenCalledExactlyOnceWith([1])
+  // 지역을 고른 동안 카테고리 숫자가 그 지역만 센다는 것을 보이고, 바로 풀 수 있다
+  expect(screen.getByRole('link', { name: '일본만 ✕' }).getAttribute('href')).toBe('/media?view=scene&cat=travel_abroad')
+
+  // 지역만 골라도 그 지역 전체를 지울 수 있다
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', region: 'japan' }) }))
+  expect(screen.getByRole('button', { name: '일본 전체 삭제 (2개)' })).toBeDefined()
+})

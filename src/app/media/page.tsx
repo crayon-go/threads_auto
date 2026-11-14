@@ -130,6 +130,7 @@ export default async function MediaPage({
       : view === 'person' ? PERSON_CATEGORIES[c as keyof typeof PERSON_CATEGORIES]
         : CATEGORY_GROUPS.find((g) => g.key === c)?.label ?? categoryLabel(c, 'scene') ?? c
   const region = isScene && params.region && (isRegionKey(params.region) || params.region === 'none') ? params.region : null
+  const regionName = (r: string): string => r === 'none' ? '지역 안 매김' : REGIONS[r as keyof typeof REGIONS] ?? r
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
   const onlyFilledCats = params.cats === 'has'
 
@@ -405,7 +406,16 @@ export default async function MediaPage({
             <div className="mb-3 divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-muted/40">
               {hasCats ? (
                 <nav aria-label="카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
-                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">카테고리</span>
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">
+                    카테고리
+                    {/* 지역을 고르면 카테고리 숫자도 그 지역 사진만 센다 — 다른 카테고리가 사라진 것처럼 보였다 */}
+                    {region ? (
+                      <Link href={href({ region: null })} className="mt-1 block font-normal text-[var(--status-pending)] hover:underline"
+                        title="카테고리 숫자가 이 지역 사진만 셉니다. 누르면 지역을 풉니다">
+                        {regionName(region)}만 ✕
+                      </Link>
+                    ) : null}
+                  </span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
                     {(isScene
@@ -538,13 +548,15 @@ export default async function MediaPage({
             </div>
           ) : null}
 
-          {cat && shown.length > 0 ? (
+          {/* 지우는 범위 = 지금 화면에 보이는 사진 (카테고리·지역·변형 필터를 모두 건 것). 이름에도 지역을 넣는다 —
+              '해외여행 전체 삭제' 로 보였는데 실제로는 해외여행 중 일본만 지워 헷갈렸다 (2026-11-15 사용자) */}
+          {(cat || region) && shown.length > 0 ? (
             <div className="mb-2 flex justify-end">
               <CategoryDelete
-                key={`${cat}-${varFilter ?? ''}`}
+                key={`${cat ?? ''}-${region ?? ''}-${varFilter ?? ''}`}
                 ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
                 reserved={shown.filter((v) => v.status === 'reserved').length}
-                label={catName(cat)}
+                label={[cat ? catName(cat) : null, region ? regionName(region) : null].filter(Boolean).join(' · ')}
               />
             </div>
           ) : null}
