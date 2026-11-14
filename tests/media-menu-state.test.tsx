@@ -424,7 +424,8 @@ it('groups scene categories in two levels and filters by where the photo was tak
   expect(regions.getByRole('link', { name: '일본 1' }).getAttribute('aria-current')).toBe('page')
   expect(regions.getByRole('link', { name: '아직 안 매김 1' })).toBeDefined()
   expect([...view.container.querySelectorAll('[data-asset-id]')].map((el) => el.getAttribute('data-asset-id'))).toEqual(['3'])
-  expect(cats().getByRole('link', { name: '식사 1' }).getAttribute('href')).toBe('/media?view=scene&cat=food&region=japan')
+  // 카테고리 숫자는 지역과 상관없이 세고, 카테고리를 바꾸면 지역은 풀린다
+  expect(cats().getByRole('link', { name: '식사 3' }).getAttribute('href')).toBe('/media?view=scene&cat=food')
   expect(screen.getByText('일식·해산물 · 일본')).toBeDefined()
 })
 
@@ -440,10 +441,24 @@ it('names the region in the bulk delete button and deletes only what the categor
   fireEvent.click(screen.getByRole('button', { name: '해외여행 · 일본 전체 삭제 (1개)' }))
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '1개 삭제' })) })
   expect(mocks.bulkDelete).toHaveBeenCalledExactlyOnceWith([1])
-  // 지역을 고른 동안 카테고리 숫자가 그 지역만 센다는 것을 보이고, 바로 풀 수 있다
-  expect(screen.getByRole('link', { name: '일본만 ✕' }).getAttribute('href')).toBe('/media?view=scene&cat=travel_abroad')
+  // 지역을 골라도 카테고리 숫자는 그대로다
+  expect(within(screen.getByRole('navigation', { name: '카테고리' })).getByRole('link', { name: '카페 1' })).toBeDefined()
 
   // 지역만 골라도 그 지역 전체를 지울 수 있다
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', region: 'japan' }) }))
   expect(screen.getByRole('button', { name: '일본 전체 삭제 (2개)' })).toBeDefined()
+})
+
+it('counts regions inside the chosen category so a region with no photos there is not offered', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, category: 'travel_abroad', region: 'europe' },
+    { ...row, id: 2, filename: 'b.jpg', category: 'travel_abroad', region: 'europe' },
+    { ...row, id: 3, filename: 'c.jpg', category: 'night', region: 'asia_etc' },
+  ])
+  render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'travel_abroad' }) }))
+  const regions = within(screen.getByRole('navigation', { name: '지역' }))
+  expect(regions.getByRole('link', { name: '전체 2' })).toBeDefined()
+  expect(regions.getByRole('link', { name: '유럽 2' }).getAttribute('href')).toBe('/media?view=scene&cat=travel_abroad&region=europe')
+  // 해외여행에는 없는 '그 외 아시아' 는 보이지 않는다 (전에는 전체에서 세 '1' 로 보였고 누르면 빈 화면이었다)
+  expect(regions.queryByRole('link', { name: /그 외 아시아/ })).toBeNull()
 })

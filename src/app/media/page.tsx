@@ -229,7 +229,8 @@ export default async function MediaPage({
   }
 
   // 인물·인물 없음 탭의 카테고리 칩. 0개인 카테고리도 기본으로 보여 준다 — 다 지우면 칩이 사라져 카테고리가 없어진 것처럼 보였다.
-  const catViews = hasCats ? byView[view].filter((v) => !region || (v.region ?? 'none') === region) : []
+  // 카테고리 숫자는 지역과 상관없이 센다 — 지역을 고르면 숫자가 0 으로 사라져 다른 카테고리가 없어진 것처럼 보였다 (2026-11-15)
+  const catViews = hasCats ? byView[view] : []
   const catCounts = new Map<string, number>()
   let uncategorized = 0
   for (const v of catViews) {
@@ -238,14 +239,16 @@ export default async function MediaPage({
   }
 
   let shown = byView[view]
-  // 지역 칩 — 카테고리를 고르기 전의 인물 없음 사진에서 센다 (none: 아직 안 매김)
-  const regionCounts = new Map<string, number>()
-  if (isScene) for (const v of shown) regionCounts.set(v.region ?? 'none', (regionCounts.get(v.region ?? 'none') ?? 0) + 1)
-  if (region) shown = shown.filter((v) => (v.region ?? 'none') === region)
   if (hasCats && cat) {
     const keys = catKeys(cat)
     shown = cat === 'none' ? shown.filter((v) => !v.categoryLabel) : shown.filter((v) => v.category !== null && keys.includes(v.category))
   }
+  // 지역은 고른 카테고리 안에서 거르는 하위 조건이다 — 숫자도 그 카테고리 안에서 센다 (none: 아직 안 매김).
+  // 전체에서 세면 해외여행에 없는 '그 외 아시아 1' 이 보이고, 누르면 빈 화면이 됐다
+  const regionCounts = new Map<string, number>()
+  const inCategory = shown.length
+  if (isScene) for (const v of shown) regionCounts.set(v.region ?? 'none', (regionCounts.get(v.region ?? 'none') ?? 0) + 1)
+  if (region) shown = shown.filter((v) => (v.region ?? 'none') === region)
 
   // 변형 필터 — 현재 화면(인물·카테고리 필터 적용 뒤)의 사진 중에서 센다
   const varOf = (v: AssetView): VarKey | null =>
@@ -406,18 +409,10 @@ export default async function MediaPage({
             <div className="mb-3 divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-muted/40">
               {hasCats ? (
                 <nav aria-label="카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
-                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">
-                    카테고리
-                    {/* 지역을 고르면 카테고리 숫자도 그 지역 사진만 센다 — 다른 카테고리가 사라진 것처럼 보였다 */}
-                    {region ? (
-                      <Link href={href({ region: null })} className="mt-1 block font-normal text-[var(--status-pending)] hover:underline"
-                        title="카테고리 숫자가 이 지역 사진만 셉니다. 누르면 지역을 풉니다">
-                        {regionName(region)}만 ✕
-                      </Link>
-                    ) : null}
-                  </span>
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">카테고리</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                    <FilterPill href={href({ cat: null })} label="전체" count={catViews.length} active={!cat} />
+                    {/* 카테고리를 바꾸면 지역은 푼다 — 지역은 고른 카테고리 안의 하위 조건이다 */}
+                    <FilterPill href={href({ cat: null, region: null })} label="전체" count={catViews.length} active={!cat} />
                     {(isScene
                       ? CATEGORY_GROUPS.map((g) => ({ key: g.key, label: g.label, n: catKeys(g.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0) }))
                       : Object.entries(PERSON_CATEGORIES).map(([key, label]) => ({ key, label, n: catCounts.get(key) ?? 0 }))
@@ -425,12 +420,12 @@ export default async function MediaPage({
                       const on = isScene ? activeGroup?.key === key : cat === key
                       if (onlyFilledCats && n === 0 && !on) return null
                       return (
-                        <FilterPill key={key} href={href({ cat: key })} label={label} count={n} active={on} />
+                        <FilterPill key={key} href={href({ cat: key, region: null })} label={label} count={n} active={on} />
                       )
                     })}
                     {uncategorized > 0 || cat === 'none' ? (
                       <FilterPill
-                        href={href({ cat: 'none' })}
+                        href={href({ cat: 'none', region: null })}
                         label="카테고리 없음"
                         count={uncategorized}
                         active={cat === 'none'}
@@ -462,10 +457,10 @@ export default async function MediaPage({
                 <nav aria-label="세부 카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">세부</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                    <FilterPill href={href({ cat: activeGroup.key })} label={`${activeGroup.label} 전체`}
+                    <FilterPill href={href({ cat: activeGroup.key, region: null })} label={`${activeGroup.label} 전체`}
                       count={catKeys(activeGroup.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0)} active={cat === activeGroup.key} />
                     {activeGroup.children.map((k) => (
-                      <FilterPill key={k} href={href({ cat: k })} label={categoryLabel(k, 'scene') ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
+                      <FilterPill key={k} href={href({ cat: k, region: null })} label={categoryLabel(k, 'scene') ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
                     ))}
                     {catCounts.get(activeGroup.key) ? (
                       <span className="pt-0.5 text-xs text-muted-foreground" title="나누기 전에 분류된 사진입니다. 미디어 머리의 분류 버튼으로 다시 나눕니다">
@@ -475,12 +470,12 @@ export default async function MediaPage({
                   </div>
                 </nav>
               ) : null}
-              {/* 찍은 곳 — 카테고리와 따로 고른다 ("일본" + "식사") */}
+              {/* 찍은 곳 — 고른 카테고리 안에서 거른다 ("식사" 안의 "일본") */}
               {isScene ? (
                 <nav aria-label="지역" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">지역</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                    <FilterPill href={href({ region: null })} label="전체" count={byView[view].length} active={!region} />
+                    <FilterPill href={href({ region: null })} label="전체" count={inCategory} active={!region} />
                     {Object.entries(REGIONS).map(([key, label]) => {
                       const n = regionCounts.get(key) ?? 0
                       if (n === 0 && region !== key) return null
