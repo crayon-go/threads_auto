@@ -65,6 +65,8 @@ export type JobDef = {
   group: JobGroup
   /** 어느 스위치가 켜져 있어야 도는지 — posts: 게시글 자동화, replies: 댓글 자동화, any: 둘 중 하나 */
   needs: 'posts' | 'replies' | 'any' | 'screen'
+  /** 초 단위로 깨어나 실행 시각을 스스로 판정하는 잡 — 깨우는 시각을 흩뜨리지 않는다 */
+  exact?: boolean
   run: () => Promise<void>
 }
 
@@ -413,8 +415,26 @@ declare global {
 
 /* ── 5. variation-maker ───────────────────────────────────── */
 
+/** 자동 변형 간격 — 13분 ±2분, 초 단위 무작위 (2026-11-16 사용자 결정. 예전에는 30분마다 정각) */
+export const VARIATION_GAP_SEC = { min: 11 * 60, max: 15 * 60 } as const
+
+/** 다음 변형까지의 간격 (ms). 11분 0초 ~ 15분 0초 사이의 초 단위 값 */
+export function nextVariationGapMs(random: () => number = Math.random): number {
+  const { min, max } = VARIATION_GAP_SEC
+  return (min + Math.floor(random() * (max - min + 1))) * 1000
+}
+
+/** 다음 자동 변형 시각 (화면 표시용). 정해진 시각이 없거나 지났으면 지금 */
+export function nextVariationRun(now = new Date()): Date {
+  const due = parseDbTime(getSettings().variation_next_at)
+  return due && due.getTime() > now.getTime() ? due : now
+}
+
 /**
- * 사진 변형본을 미리 만든다 (30분마다 1장).
+ * 사진 변형본을 미리 만든다 (11~15분마다 1장).
+ *
+ * 잡은 1초마다 깨어나 `variation_next_at` 이 지났는지만 본다. cron 으로는 매번 다른 간격을
+ * 줄 수 없어서다. 맥이 자는 동안 시각이 지나가도 깨어난 뒤 1장만 넣고 다시 간격을 둔다.
  *
  * 1장에 ~114초·~$0.26 이라 게시 경로에서는 절대 부르지 않는다. 여기서 만들어 둔
  * 결과를 본문 생성기가 첨부한다. 변형본이 아직 없으면 사진 게시를 보류한다.
@@ -423,9 +443,15 @@ declare global {
  * 동시 실행 상한(5장)을 함께 지키고, 같은 사진을 두 곳에서 만들지 않는다.
  * 잡 자체는 바로 끝나므로 2분짜리 실행이 잡 락을 물고 있지 않는다.
  */
-export async function makeVariations(): Promise<void> {
+export async function makeVariations(now = Date.now()): Promise<void> {
   const settings = getSettings()
   if (!settings.image_variation_enabled || !isAzureImageConfigured()) return
+
+  const due = parseDbTime(settings.variation_next_at)?.getTime()
+  // 시계가 바뀌어 한참 뒤로 잡힌 값은 믿지 않는다 — 최대 간격보다 멀면 지금 넣는다
+  if (due !== undefined && now < due && due - now <= VARIATION_GAP_SEC.max * 1000) return
+  // 다음 시각을 먼저 정한다 — 대기열에 못 넣어도 1초마다 다시 시도하지 않게
+  setSetting('variation_next_at', toIso(new Date(now + nextVariationGapMs())))
 
   const filename = await enqueueNextAutoVariation()
   if (filename) logInfo('scheduler', `사진 변형 대기열에 넣었습니다: ${filename}`)
@@ -573,11 +599,13 @@ export const JOBS: JobDef[] = [
     name: 'variation-maker',
     needs: 'posts',
     label: '사진 변형',
-    cron: '*/30 * * * *',
-    every: '30분마다',
+    // 1초마다 깨어나되 실제로 넣는 시각(11~15분 간격, 초 단위 무작위)은 잡이 정한다
+    cron: '* * * * * *',
+    exact: true,
+    every: '11~15분마다',
     description: '게시에 쓸 변형본을 1장씩 만든다',
     group: 'media',
-    run: makeVariations,
+    run: () => makeVariations(),
   },
   {
     name: 'token-refresher',

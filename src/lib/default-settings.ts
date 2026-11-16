@@ -68,6 +68,11 @@ export type Settings = {
    * 있다. 그래서 잡은 짧은 주기로 깨어나 이 값과 설정을 비교해 실제 실행 여부를 정한다.
    */
   last_reply_check_at: string
+  /**
+   * variation-maker 가 다음에 사진 1장을 대기열에 넣을 시각 (ISO UTC). 넣을 때마다 11~15분 뒤
+   * 초 단위 무작위로 다시 정한다. 서버를 재시작해도 간격이 이어지게 DB 에 둔다. 비어 있으면 곧바로 넣는다.
+   */
+  variation_next_at: string
   threads_access_token: string
   threads_user_id: string
   threads_username: string
@@ -175,6 +180,7 @@ export const DEFAULT_SETTINGS: Settings = {
   last_planned_date: '', // 비어 있으면 첫 부팅 시 오늘 계획을 세운다
   last_planned_target: -1,
   last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다
+  variation_next_at: '',
   threads_access_token: '',
   threads_user_id: '',
   threads_username: '',

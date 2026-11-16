@@ -16,7 +16,7 @@ import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { TZ } from '@/lib/time'
 import { isPostAutomationEnabled, isReplyAutomationEnabled, isScreenAutomationEnabled } from '@/lib/env'
 import { getSetting } from '@/lib/settings'
-import { JOBS, nextScreenRun, planToday, recoverStuckPublishing, type JobDef } from './jobs'
+import { JOBS, nextScreenRun, nextVariationRun, planToday, recoverStuckPublishing, type JobDef } from './jobs'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 
 declare global {
@@ -93,7 +93,7 @@ export function startScheduler(): void {
         timezone: TZ,
         // 한 잡의 이전 실행이 아직 돌고 있으면 이번 틱을 건너뛴다
         noOverlap: true,
-        maxRandomDelay: JITTER_MS,
+        maxRandomDelay: job.exact ? 0 : JITTER_MS,
         // 서버를 재시작한 직후 "놓친 실행" 경고가 쏟아지는 것을 막는다
         suppressMissedWarning: true,
       })
@@ -170,6 +170,7 @@ export function schedulerStatus(): JobStatus[] {
     const enabled = jobEnabled(job)
     // 사진 검사는 5분마다 보지만 실제로는 하루 한 번, 정한 시각에 돈다
     if (job.name === 'media-screener' && task) nextRun = nextScreenRun().toISOString()
+    if (job.name === 'variation-maker' && task) nextRun = nextVariationRun().toISOString()
     return {
       name: job.name,
       label: job.label,
