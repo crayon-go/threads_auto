@@ -4,6 +4,7 @@ import { Alert, Badge, Card, CardTitle, EmptyState, PageHeader, Stat, StatusBadg
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getCoupangCredentialStatus } from '@/lib/coupang/credentials'
 import { coupangWork, listCoupangPosts, type CoupangListItem } from '@/lib/coupang/posts'
+import { COUPANG_HOOKS, type CoupangHook } from '@/lib/coupang/picker'
 import { coupangBusy, coupangLoginBlockReason } from '@/lib/coupang/session'
 import { isMockMode } from '@/lib/env'
 import { getSettings, hasToken } from '@/lib/settings'
@@ -41,6 +42,7 @@ function Row({ item, running, canPublish }: { item: CoupangListItem; running: bo
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <StatusBadge status={item.status} />
         {item.angle ? <Badge>{ANGLE_LABEL[item.angle]}</Badge> : null}
+        {item.hook && item.hook in COUPANG_HOOKS ? <Badge tone="neutral">{COUPANG_HOOKS[item.hook as CoupangHook].label}</Badge> : null}
         {item.keyword ? <span className="text-xs text-muted-foreground">검색어 {item.keyword}</span> : null}
         <LinkStatus item={item} />
         <span className="ml-auto text-xs text-muted-foreground">{when(item)}</span>

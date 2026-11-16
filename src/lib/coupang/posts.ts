@@ -56,16 +56,16 @@ async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; po
 
 function saveProduct(postId: number, pick: CoupangPick): void {
   const p = pick.product
-  getDb().prepare(`INSERT INTO coupang_posts (post_id, keyword, angle, product_id, item_id, vendor_item_id, title, image,
+  getDb().prepare(`INSERT INTO coupang_posts (post_id, keyword, angle, hook, product_id, item_id, vendor_item_id, title, image,
       sales_price, rating_average, rating_count, url, reason, link_post_id, created_at)
-    VALUES (@post_id, @keyword, @angle, @product_id, @item_id, @vendor_item_id, @title, @image,
+    VALUES (@post_id, @keyword, @angle, @hook, @product_id, @item_id, @vendor_item_id, @title, @image,
       @sales_price, @rating_average, @rating_count, @url, @reason, NULL, ${SQL_NOW})
-    ON CONFLICT(post_id) DO UPDATE SET keyword=excluded.keyword, angle=excluded.angle, product_id=excluded.product_id,
+    ON CONFLICT(post_id) DO UPDATE SET keyword=excluded.keyword, angle=excluded.angle, hook=excluded.hook, product_id=excluded.product_id,
       item_id=excluded.item_id, vendor_item_id=excluded.vendor_item_id, title=excluded.title, image=excluded.image,
       sales_price=excluded.sales_price, rating_average=excluded.rating_average, rating_count=excluded.rating_count,
       url=excluded.url, reason=excluded.reason, created_at=excluded.created_at`)
     .run({
-      post_id: postId, keyword: pick.keyword, angle: pick.angle, product_id: p.productId, item_id: p.itemId,
+      post_id: postId, keyword: pick.keyword, angle: pick.angle, hook: pick.hook ?? null, product_id: p.productId, item_id: p.itemId,
       vendor_item_id: p.vendorItemId, title: p.title, image: p.image ?? null, sales_price: p.salesPrice ?? null,
       rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason,
     })
@@ -254,6 +254,8 @@ export type CoupangListItem = {
   publishError: string | null
   keyword: string | null
   angle: CoupangAngle | null
+  /** 첫 줄 훅 키 — 예전 글은 null */
+  hook: string | null
   title: string | null
   image: string | null
   price: number | null
@@ -267,7 +269,7 @@ export type CoupangListItem = {
 export function listCoupangPosts(limit = 100): CoupangListItem[] {
   const rows = getDb().prepare(`SELECT p.id, p.status, p.text, p.scheduled_at, p.published_at, p.permalink, p.created_at,
       p.content_revision, p.generation_token, p.publish_requested_at, p.error, p.publish_error,
-      c.keyword, c.angle, c.title, c.image, c.sales_price, c.rating_average, c.rating_count, c.url, c.reason,
+      c.keyword, c.angle, c.hook, c.title, c.image, c.sales_price, c.rating_average, c.rating_count, c.url, c.reason,
       l.id AS link_id, l.status AS link_status, l.permalink AS link_permalink, COALESCE(l.publish_error, l.error) AS link_error
     FROM posts p LEFT JOIN coupang_posts c ON c.post_id=p.id LEFT JOIN posts l ON l.id=c.link_post_id
     WHERE p.kind='coupang' AND p.type='post' AND p.status<>'rejected'
@@ -287,6 +289,7 @@ export function listCoupangPosts(limit = 100): CoupangListItem[] {
     publishError: r.publish_error as string | null,
     keyword: r.keyword as string | null,
     angle: r.angle as CoupangAngle | null,
+    hook: r.hook as string | null,
     title: r.title as string | null,
     image: r.image as string | null,
     price: r.sales_price as number | null,

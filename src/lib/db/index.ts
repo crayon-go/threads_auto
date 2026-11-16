@@ -430,6 +430,10 @@ const migrations: Migration[] = [
   (db) => {
     db.prepare(`UPDATE media_assets SET category='casual_selfie' WHERE subject='person' AND category='selfie'`).run()
   },
+  // 53) 쿠팡글 첫 줄 훅 (2026-11-16 사용자). 훅별 조회·댓글·클릭을 비교하려고 남긴다. 예전 글은 NULL.
+  (db) => {
+    addColumnIfMissing(db, 'coupang_posts', 'hook', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

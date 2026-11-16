@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS coupang_posts (
   post_id        INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
   keyword        TEXT,                  -- 쿠팡 검색어
   angle          TEXT,                  -- crew(승무원 경험) | daily(일상)
+  hook           TEXT,                  -- 첫 줄 훅 (picker.ts COUPANG_HOOKS). 훅별 반응을 비교한다
   product_id     INTEGER,
   item_id        INTEGER,
   vendor_item_id INTEGER,

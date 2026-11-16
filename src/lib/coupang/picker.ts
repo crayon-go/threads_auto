@@ -37,8 +37,52 @@ export type CoupangPick = {
   /** 왜 이 상품인지 — 목록에서 사람이 본다 */
   reason: string
   angle: CoupangAngle
+  /** 첫 줄 훅 종류 — 훅별 조회·댓글·클릭을 비교하려고 남긴다 */
+  hook: CoupangHook
   text: string
 }
+
+/**
+ * 첫 줄 훅 (2026-11-16 사용자). 쿠팡글 8개가 모두 "날씨·시기 → ~있으면 좋겠다 싶어서 찾아봄 → 링크는 댓글에 둘게요" 로
+ * 시작하고 끝나, 피드에서 첫 줄만 보고 넘어갔다 (11월 평균 조회 115, 일반글 516 / 남이 단 댓글 0).
+ * 글마다 하나를 돌려 쓰고, 최근에 쓴 훅은 피한다. 써 봤다고 단정하지 않는 규칙은 어떤 훅에서도 그대로다.
+ */
+export const COUPANG_HOOKS = {
+  relate: {
+    label: '공감 질문',
+    guide: '첫 줄은 이 상품이 풀어 주는 불편을 겪는 사람에게 던지는 공감 질문이다 (예: "자려고 누웠는데 발만 얼음인 사람 나만 아니죠"). 날씨·시기는 이 질문 안에 녹인다.',
+  },
+  crew_tip: {
+    label: '승무원 시절 팁',
+    guide: '첫 줄은 승무원 시절이라 알게 된 요령을 예고한다 (예: "승무원들 캐리어에 거의 다 들어 있던 거 하나 있음"). 구체적인 사건은 지어내지 않고 배경 사실(시차·기내 건조함·오래 서 있기·캐리어 생활)만 쓴다.',
+  },
+  fact: {
+    label: '의외의 사실',
+    guide: '첫 줄은 이 물건이나 상황에 대한 짧은 의외의 사실·요령이다 (예: "고무장갑 손목 쪽이 먼저 찢어지는 데는 이유가 있더라"). 확인할 수 없는 수치, 의학적 효능은 쓰지 않는다.',
+  },
+  confess: {
+    label: '사소한 고백',
+    guide: '첫 줄은 이 물건과 관련된 사소하고 웃긴 자기 고백이다 (예: "김장철마다 반찬통 6개에 김치 나눠 담는 사람이 나예요"). 써 봤다는 고백이 아니라 불편을 겪는 고백이다.',
+  },
+  versus: {
+    label: '비교·선택',
+    guide: '첫 줄은 두 선택지를 놓고 묻는 질문이다 (예: "전기요 vs 전기장판, 자취방이면 뭐가 나을까"). 본문에서 이 상품 쪽 장점을 짧게 말하고, 끝에서 사람들 생각을 묻는다.',
+  },
+} as const
+
+export type CoupangHook = keyof typeof COUPANG_HOOKS
+export const COUPANG_HOOK_KEYS = Object.keys(COUPANG_HOOKS) as CoupangHook[]
+
+/** 이번 글의 훅. 승무원 팁은 승무원 방향 글에만, 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다 */
+export function pickHook(angle: CoupangAngle, recentHooks: string[], random = Math.random): CoupangHook {
+  const allowed = COUPANG_HOOK_KEYS.filter((h) => angle === 'crew' || h !== 'crew_tip')
+  const fresh = allowed.filter((h) => !recentHooks.slice(0, 2).includes(h))
+  const pool = fresh.length ? fresh : allowed
+  return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))]
+}
+
+/** 여러 글에서 그대로 되풀이된 표현 — 광고 계정처럼 보이게 했다 */
+const STALE_PHRASES = /있으면 좋겠다\s*싶|찾아봄|링크는 댓글에 둘게요|궁금한 사람 댓글에 링크/
 
 /** 효능·건강을 말하게 되거나 SNS 에 올리기 곤란한 상품. 제목에 있으면 뺀다. */
 const BLOCKED_TITLE = /건강기능|영양제|비타민|유산균|프로바이오|오메가|콜라겐|다이어트\s*(약|보조|식품)|체지방|의약|의료기기|약국|한약|홍삼|보충제|단백질\s*쉐이크|성인|19금|콘돔|담배|전자담배|주류|소주|맥주|와인|위스키|복권|도박|총기|칼날|중고|리퍼/
@@ -82,7 +126,7 @@ export function popularity(p: CoupangProduct, best?: { rank: number }): number {
   return reviews * rating + rocket + rank
 }
 
-type Recent = { keywords: string[]; titles: string[]; ids: Set<number> }
+type Recent = { keywords: string[]; titles: string[]; ids: Set<number>; hooks: string[]; openers: string[]; closers: string[] }
 
 /** 상품을 고를 때 보는 지금 상황 — 날짜·시기, 날씨, 글이 올라갈 시간대 */
 export type PickContext = { postAt: Date; weather: string | null }
@@ -105,7 +149,13 @@ function recentPicks(): Recent {
   const rows = getDb().prepare(`SELECT keyword, title, product_id FROM coupang_posts
     WHERE julianday(created_at) >= julianday('now', ?) ORDER BY created_at DESC`)
     .all(`-${PICK_RULES.repeatDays} days`) as { keyword: string | null; title: string | null; product_id: number | null }[]
+  // 훅·첫 줄은 기간과 상관없이 최근 글 몇 개만 본다 — 같은 틀이 되풀이되지 않게
+  const lastPosts = getDb().prepare(`SELECT c.hook, p.text FROM coupang_posts c JOIN posts p ON p.id=c.post_id
+    ORDER BY c.created_at DESC LIMIT 10`).all() as { hook: string | null; text: string | null }[]
   return {
+    hooks: lastPosts.map((r) => r.hook ?? ''),
+    openers: lastPosts.map((r) => (r.text ?? '').split('\n')[0].trim()).filter(Boolean),
+    closers: lastPosts.map((r) => (r.text ?? '').trim().split('\n').at(-1)?.trim() ?? '').filter(Boolean),
     keywords: [...new Set(rows.map((r) => r.keyword).filter((k): k is string => Boolean(k)))].slice(0, 30),
     titles: rows.map((r) => r.title).filter((t): t is string => Boolean(t)).slice(0, 20),
     ids: new Set(rows.map((r) => r.product_id).filter((id): id is number => id !== null)),
@@ -200,6 +250,22 @@ export function emojiCount(text: string): number {
   return graphemes.filter((g) => /\p{Extended_Pictographic}/u.test(g.segment)).length
 }
 
+/** 다시 고쳐 쓰게 할 문제들. 빈 배열이면 그대로 쓴다 */
+export function coupangTextProblems(text: string): string[] {
+  const out: string[] = []
+  const count = emojiCount(text)
+  if (count < MIN_EMOJI) {
+    out.push(`이모지가 ${count}개뿐이다 (마지막 줄의 👇 제외). 날씨·상황·상품에 맞는 이모지를 문장 끝이나 장점 줄 앞에 더해 ${MIN_EMOJI}~4개가 되게 한다. 한 줄에 두 개 넘게 몰지 않고, ✨ 💫 같은 장식용은 쓰지 않는다.`)
+  }
+  const stale = text.match(STALE_PHRASES)
+  if (stale) out.push(`"${stale[0]}" 는 여러 글에서 되풀이된 표현이다. 같은 뜻을 다른 말로 바꾼다.`)
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  if (lines.length && !/[?？]/.test(lines[lines.length - 1])) {
+    out.push('마지막 줄에 읽는 사람에게 묻는 짧은 질문이 없다. 링크가 댓글에 있다는 말은 두고, 같은 줄에 질문을 더한다.')
+  }
+  return out
+}
+
 const Emojified = z.object({ text: z.string().min(20).max(500) })
 const EMOJI_SCHEMA = {
   type: 'object' as const,
@@ -215,7 +281,7 @@ function describe(c: Candidate, i: number): string {
     `평점 ${p.ratingAverage ?? '?'} · 리뷰 ${p.ratingCount?.toLocaleString('ko-KR') ?? 0}개${rocket}`
 }
 
-async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext) {
+async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext, hook: CoupangHook, recent: Pick<Recent, 'openers' | 'closers'>) {
   const persona = getPersona()
   const system = [
     '아래 인물로 한국어 Threads 글을 쓴다.',
@@ -245,16 +311,23 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     ...candidates.map((c, i) => describe(c, i)),
     '',
     '## 글 쓰는 법',
-    '- 3~6줄. 첫 줄은 위 상황(날씨, 시기, 그 시간대에 하고 있을 일) 중 하나로 시작해 "이런 게 있으면 좋겠다" 로 자연스럽게 잇는다. 날씨는 예보에 있는 것만 말한다.',
+    '- 3~6줄. 피드에는 첫 한두 줄만 보인다 — 첫 줄만 읽고도 더 읽고 싶어져야 한다.',
+    `- 첫 줄 (${COUPANG_HOOKS[hook].label}): ${COUPANG_HOOKS[hook].guide}`,
+    '- 날씨·시기·시간대는 첫 줄의 주제가 아니라 재료다. "11월 들어서", "오늘 최저 몇 도", "날씨 봤는데" 처럼 날짜·날씨 보고로 시작하지 않는다. 날씨는 예보에 있는 것만 말한다.',
+    '- 첫 두 줄은 상황과 공감이다. 상품명은 셋째 줄 이후에 처음 나온다 — 읽자마자 광고로 보이면 넘긴다.',
     '- 상품의 장점 두세 가지를 짧게. 사진·상품명만 봐도 누구나 알 수 있는 장점 위주로.',
     '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "한 달째 쓰는 중" 금지). 대신 "이거 편하겠더라", "이런 게 은근 필요함", "~라서 좋아 보임" 처럼 살짝 모호하게.',
     angle === 'crew' ? '- 승무원 시절 이야기는 배경에 있는 사실(시차, 기내 건조함, 오래 서 있기, 캐리어 생활)만 쓴다. 구체적인 사건을 지어내지 않는다.' : '',
     '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지).',
     '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다.',
-    '- 마지막 줄은 링크가 댓글에 있다는 한마디로 끝낸다 (예: "링크는 댓글에 둘게요 👇", "궁금한 사람 댓글에 링크 둠"). 매번 같은 문장이 아니어도 된다.',
+    '- 마지막 줄은 읽는 사람에게 묻는 짧은 질문과, 링크가 댓글에 있다는 말을 한 줄에 자연스럽게 담고 👇 로 끝낸다. 댓글로 답하고 싶어지는 질문이어야 한다.',
+    '  끝맺음 모양은 글마다 바꾼다 — 예시를 그대로 옮기지 않는다 (예: "다들 겨울에 발 어떻게 버텨요? 👇 댓글에 링크", "이거 말고 더 나은 거 있으면 알려줘요, 링크는 댓글 👇", "양말 신고 자는 파 vs 벗고 자는 파? 링크 댓글에 둠 👇").',
+    '- 쓰지 않는 표현 (여러 글에서 그대로 되풀이돼 광고 계정처럼 보였다): "있으면 좋겠다 싶어서 찾아봄", "찾아봄", "링크는 댓글에 둘게요", "궁금한 사람 댓글에 링크 둠".',
+    recent.openers.length ? `- 최근 쿠팡글의 첫 줄이다. 이것들과 비슷하게 시작하지 않는다:\n${recent.openers.slice(0, 8).map((o) => `  - ${o}`).join('\n')}` : '',
+    recent.closers.length ? `- 최근 쿠팡글의 마지막 줄이다. 같은 말투로 끝내지 않는다:\n${recent.closers.slice(0, 5).map((o) => `  - ${o}`).join('\n')}` : '',
     '- 해시태그 금지. 가운데점(·) 금지.',
     // 사용자 요청 (2026-11-08): 쿠팡글은 이모지가 조금 더 있었으면 — 일반글보다 많이, 상품·상황에 맞는 것으로
-    '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 날씨·상황·상품에 맞는 것(예: ☔ ❄️ 🧤 💧 🔥 🏃‍♀️ ✈️ 🛒 😮‍💨 🥹)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다.',
+    '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 날씨·상황·상품에 맞는 것(예: ☔ ❄️ 🧤 💧 🔥 🏃‍♀️ ✈️ 🛒 😮‍💨 🥹)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
     '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
   ].filter(Boolean).join('\n')
   const out = await withRetry(() => generateStructured(prompt, WRITE_SCHEMA, Written, {
@@ -262,16 +335,17 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
   }), 3, { patient: true })
   if (out.pick >= candidates.length) throw new Error(`AI 가 없는 후보 번호(${out.pick})를 골랐습니다.`)
   let text = out.text.trim()
-  // 지시만으로는 인물의 담백한 말투에 밀려 👇 하나만 넣기도 했다 (2026-11-08 실측) — 모자라면 한 번 고쳐 쓰게 한다
-  const count = emojiCount(text)
-  if (count < MIN_EMOJI) {
+  // 지시만으로는 인물의 담백한 말투에 밀려 👇 하나만 넣거나(2026-11-08), 익숙한 끝맺음으로 돌아가기도 한다 —
+  // 걸리는 것이 있으면 한 번 고쳐 쓰게 하고, 고친 쪽이 덜 걸릴 때만 받는다
+  const problems = coupangTextProblems(text)
+  if (problems.length) {
     const fixed = await withRetry(() => generateStructured([
-      `아래 Threads 글에 이모지가 ${count}개뿐이다 (마지막 줄의 👇 제외). 내용과 문장은 그대로 두고 이모지만 더해 ${MIN_EMOJI}~4개가 되게 고친다.`,
-      '날씨·상황·상품에 맞는 것을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
+      '아래 Threads 글을 고친다. 내용·상품·말투는 그대로 두고 아래 문제만 고친다.',
+      ...problems.map((p) => `- ${p}`),
       '',
       text,
     ].join('\n'), EMOJI_SCHEMA, Emojified, { toolName: 'coupang_emoji', system, maxTokens: 2048 }), 3, { patient: true })
-    if (emojiCount(fixed.text) > count) text = fixed.text.trim()
+    if (coupangTextProblems(fixed.text).length < problems.length) text = fixed.text.trim()
   }
   return { ...candidates[out.pick], reason: out.reason.trim(), text }
 }
@@ -325,7 +399,8 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const half = Math.ceil(PICK_RULES.shortlist / 2)
   const shortlist = [...fromSearch.slice(0, fromBest.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
     .slice(0, PICK_RULES.shortlist)
-  const chosen = await chooseAndWrite(shortlist, angle, ctx)
+  const hook = pickHook(angle, recent.hooks)
+  const chosen = await chooseAndWrite(shortlist, angle, ctx, hook, recent)
   const url = await client.issue(chosen.product)
-  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, text: chosen.text }
+  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text }
 }

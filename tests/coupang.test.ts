@@ -21,7 +21,7 @@ const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
-const { eligible, emojiCount, pickCoupangProduct, popularity } = await import('@/lib/coupang/picker')
+const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, coupangTextProblems, eligible, emojiCount, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
 const { setCoupangCredentials, getCoupangCredentials, getCoupangCredentialStatus } = await import('@/lib/coupang/credentials')
@@ -64,7 +64,7 @@ function aiAnswers(pick = 0) {
   mocks.structured.mockImplementation(async (_prompt: string, _schema: unknown, _zod: unknown, opts: { toolName?: string }) =>
     opts.toolName === 'coupang_keywords'
       ? { keywords: [{ keyword: '자동 장우산', why: '장마' }, { keyword: '휴대용 가습기', why: '건조' }, { keyword: '압축팩', why: '여행' }] }
-      : { pick, reason: '리뷰가 많고 지금 필요한 물건', text: '비 오는 날 우산 펴기 귀찮을 때 ☔ 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n링크는 댓글에 둘게요 👇' })
+      : { pick, reason: '리뷰가 많고 지금 필요한 물건', text: '우산 펴다 손 다 젖는 사람 나만 아니죠 ☔\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n다들 우산 뭐 써요? 링크는 댓글에 👇' })
 }
 
 describe('daily plan', () => {
@@ -178,6 +178,35 @@ describe('picking a product', () => {
     expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![3].system).toContain('적용하지 않는다')
   })
 
+  it('rotates the opening hook, keeps the ex-crew tip for crew posts, and avoids the last two hooks', () => {
+    expect(pickHook('daily', [], () => 0.99)).not.toBe('crew_tip')
+    for (let i = 0; i < 20; i++) expect(pickHook('daily', [], () => i / 20)).not.toBe('crew_tip')
+    expect(COUPANG_HOOK_KEYS.map((_, i) => pickHook('crew', [], () => i / COUPANG_HOOK_KEYS.length))).toContain('crew_tip')
+    for (let i = 0; i < 20; i++) expect(['relate', 'fact']).not.toContain(pickHook('daily', ['relate', 'fact', 'versus'], () => i / 20))
+  })
+
+  it('flags plain, stock-phrase and question-less posts for one rewrite', () => {
+    expect(coupangTextProblems('우산 펴다 손 젖는 사람 나만 아니죠 ☔\n자동 장우산 😮‍💨\n다들 뭐 써요? 링크는 댓글에 👇')).toEqual([])
+    const problems = coupangTextProblems('비 와서 우산 있으면 좋겠다 싶어서 찾아봄 ☔\n자동 장우산 😮‍💨\n링크는 댓글에 둘게요 👇')
+    expect(problems).toHaveLength(2)
+    expect(problems[0]).toContain('있으면 좋겠다')
+    expect(problems[1]).toContain('질문')
+  })
+
+  it('tells the writer which hook to open with, bans stock phrases, and shows recent openers to avoid', async () => {
+    const old = createDraft({ type: 'post', text: '11월 들어서 아침에 목이 칼칼함\n둘째 줄', media_type: 'TEXT' }, { forceStatus: 'approved' })
+    if (!old.ok) throw new Error(old.error)
+    db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, hook, title) VALUES (?, '가습기', 'crew', 'relate', '미니 가습기')").run(old.id)
+    aiAnswers(0)
+    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '우산', angle: 'daily' })
+    const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
+    expect(prompt).toContain(`첫 줄 (${COUPANG_HOOKS[pick.hook].label})`)
+    expect(prompt).toContain('셋째 줄 이후')
+    expect(prompt).toContain('있으면 좋겠다 싶어서 찾아봄')
+    expect(prompt).toContain('- 11월 들어서 아침에 목이 칼칼함')
+    expect(pick.hook).not.toBe('relate')
+  })
+
   it('counts emoji the way a reader sees them, leaving out the link pointer', () => {
     expect(emojiCount('비 오는 날 ☔ 러닝 🏃‍♀️\n링크는 댓글에 👇')).toBe(2)
   })
@@ -185,8 +214,8 @@ describe('picking a product', () => {
   it('asks once more for emoji when the post came back too plain', async () => {
     mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { toolName?: string }) =>
       opts.toolName === 'coupang_emoji'
-        ? { text: '비 오는 날 우산 펴기 귀찮을 때 ☔ 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n링크는 댓글에 둘게요 👇' }
-        : { pick: 0, reason: '이유', text: '비 오는 날 우산 펴기 귀찮을 때 이거 편하겠더라\n버튼 하나로 펴지는 자동 장우산\n링크는 댓글에 둘게요 👇' })
+        ? { text: '우산 펴다 손 다 젖는 사람 나만 아니죠 ☔\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n다들 우산 뭐 써요? 링크는 댓글에 👇' }
+        : { pick: 0, reason: '이유', text: '우산 펴다 손 다 젖는 사람 나만 아니죠\n버튼 하나로 펴지는 자동 장우산\n다들 우산 뭐 써요? 링크는 댓글에 👇' })
     const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '우산', angle: 'daily' })
     expect(emojiCount(pick.text)).toBe(2)
     expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post', 'coupang_emoji'])
@@ -276,6 +305,8 @@ describe('coupang posts', () => {
     setSettings({ auto_publish: false })
     expect(getPost(slot.id)!.text).toContain('자동 장우산')
     expect(db.prepare('SELECT product_id, url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ product_id: 1, url: 'https://link.coupang.com/a/x1' })
+    // 훅별 반응을 비교하려고 어떤 훅으로 썼는지 남긴다
+    expect(COUPANG_HOOK_KEYS).toContain((db.prepare('SELECT hook FROM coupang_posts WHERE post_id=?').get(slot.id) as { hook: string }).hook)
   })
 
   it('rewrites an approved post that missed its day instead of asking for approval again (auto mode)', async () => {
