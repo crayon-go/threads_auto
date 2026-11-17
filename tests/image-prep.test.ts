@@ -185,3 +185,25 @@ it('re-saves a compliant photo without its location and camera metadata when ask
   expect(meta.exif).toBeUndefined()
   expect([meta.width, meta.height, meta.format]).toEqual([640, 480, 'jpeg'])
 })
+
+describe('phone finish (2026-11-17)', () => {
+  it('re-encodes an in-spec AI PNG as a JPEG without its provenance metadata and with sensor-like grain', async () => {
+    const file = '/synthetic/ai-result.png'
+    // PNG 안에 출처 표시가 든 메타데이터 — 규격 안이라 예전에는 그대로 올라갔다
+    const bytes = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#6a93c1' } })
+      .withMetadata({ exif: { IFD0: { Software: 'OpenAI c2pa trainedAlgorithmicMedia' } } }).png().toBuffer()
+    expect(bytes.includes('trainedAlgorithmicMedia')).toBe(true)
+    disk.files.set(file, bytes)
+    expect((await prepareImage(file, '/synthetic/out')).created).toBe(false)
+
+    const finished = await prepareImage(file, '/synthetic/out', { phone: true })
+    expect(finished.created).toBe(true)
+    expect(finished.path.endsWith('.jpg')).toBe(true)
+    const out = disk.files.get(finished.path)!
+    expect(out.includes('trainedAlgorithmicMedia')).toBe(false)
+    expect((await sharp(out).metadata()).exif).toBeUndefined()
+    // 단색 배경에 노이즈가 들어가 픽셀이 더는 모두 같지 않다
+    const stats = await sharp(out).stats()
+    expect(stats.channels[0].stdev).toBeGreaterThan(1)
+  })
+})

@@ -149,7 +149,8 @@ export async function prepareImage(
   filePath: string,
   outDir: string,
   /** reencode — 규격에 맞아도 다시 저장한다. 원본을 게시용으로 쓸 때 위치·기기 같은 메타데이터를 지우려고 쓴다 */
-  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean } = {},
+  /** phone — AI 변형본을 휴대폰 사진처럼 마감한다 (phoneFinish 참고). reencode 를 포함한다 */
+  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean; phone?: boolean } = {},
 ): Promise<PreparedImage> {
   const maxWidth = opts.maxWidth ?? IMAGE_MAX_WIDTH
   const maxBytes = opts.maxBytes ?? IMAGE_MAX_BYTES
@@ -167,16 +168,21 @@ export async function prepareImage(
     const ext = path.extname(filePath).toLowerCase()
     const correctExtension = info.format === 'jpeg' ? ['.jpg', '.jpeg'].includes(ext) : ext === '.png'
 
-    if (!opts.reencode && !needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
+    if (!opts.reencode && !opts.phone && !needsResize && !needsRecompress && isJpegOrPng && correctExtension && orientation === 1) {
       return { path: filePath, created: false, info }
     }
 
+    // 휴대폰 마감은 픽셀을 한 번만 만들고 품질만 바꿔 가며 저장한다
+    const phone = opts.phone ? await phoneFinish(input, Math.min(info.width, maxWidth)) : null
     // JPEG 로 통일한다 — PNG 는 사진에서 용량이 커서 8MB 를 넘기기 쉽다.
+    // sharp 는 withMetadata 없이는 EXIF·XMP·C2PA 를 옮기지 않는다 — 다시 저장하면 메타데이터가 지워진다.
     let output: Buffer | undefined
-    for (const quality of [90, 75, 60, 45]) {
-      const candidate = await sharp(input, SHARP_INPUT_OPTIONS)
-        .rotate() // EXIF 회전을 실제 픽셀에 반영 (Threads 는 EXIF 를 안 본다)
-        .resize({ width: Math.min(info.width, maxWidth), withoutEnlargement: true })
+    for (const quality of phone ? [86, 78, 68, 55] : [90, 75, 60, 45]) {
+      const candidate = await (phone
+        ? sharp(phone.data, { raw: phone.raw })
+        : sharp(input, SHARP_INPUT_OPTIONS)
+          .rotate() // EXIF 회전을 실제 픽셀에 반영 (Threads 는 EXIF 를 안 본다)
+          .resize({ width: Math.min(info.width, maxWidth), withoutEnlargement: true }))
         .jpeg({ quality, mozjpeg: true })
         .timeout({ seconds: IMAGE_TRANSFORM_TIMEOUT_SECONDS })
         .toBuffer()
@@ -203,6 +209,32 @@ export async function prepareImage(
 
     return { path: outPath, created: true, info: result }
   })
+}
+
+/**
+ * AI 변형본을 휴대폰으로 찍은 사진처럼 마감한다 (2026-11-17).
+ *
+ * 왜: gpt-image 결과 PNG 에는 OpenAI 의 C2PA 출처 정보(caBX 청크, "AI 생성")가 들어 있고, 규격 안이면 그대로 R2 에
+ * 올라갔다. Meta 는 이 정보를 읽어 'AI 정보' 를 표시한다. 또 결과는 노이즈 하나 없이 매끈하고 채도가 높아 휴대폰 사진과 달랐다.
+ * 그래서 다시 저장해 메타데이터를 지우고, 채도를 조금 낮추고, 휴대폰 센서 같은 옅은 밝기 노이즈를 넣는다.
+ * 값은 2026-10-05 셀카 실험(채도 0.93, 옅은 노이즈, JPEG)에서 가져와 조금 약하게 잡았다.
+ */
+export async function phoneFinish(input: Buffer, width: number, random: () => number = Math.random) {
+  const { data, info } = await sharp(input, SHARP_INPUT_OPTIONS)
+    .rotate()
+    .resize({ width, withoutEnlargement: true })
+    .removeAlpha()
+    .modulate({ saturation: 0.94 })
+    .raw()
+    .timeout({ seconds: IMAGE_TRANSFORM_TIMEOUT_SECONDS })
+    .toBuffer({ resolveWithObject: true })
+  // 밝기 노이즈 — 픽셀마다 RGB 에 같은 값을 더한다 (색 노이즈는 디지털 티가 난다). 삼각 분포, 대략 ±6
+  const channels = info.channels
+  for (let i = 0; i < data.length; i += channels) {
+    const d = Math.round((random() + random() - 1) * 6)
+    for (let c = 0; c < 3; c++) data[i + c] = Math.max(0, Math.min(255, data[i + c] + d))
+  }
+  return { data, raw: { width: info.width, height: info.height, channels } as const }
 }
 
 /**
