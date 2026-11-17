@@ -588,3 +588,38 @@ it('lets everyday stories be made up, keeps them vague, and steers away from dis
   expect(prompt).toContain('## 이번 글에서 쓰지 않는 소재')
   expect(prompt).toContain('## 최근에 사람이 지운 소재 (같은 이야기를 다시 쓰지 않는다)\n1. 기내 화장실 옛날 사진\n2. 점프싯 이야기')
 })
+
+describe('variety (2026-11-17 점검)', () => {
+  it('rolls length, rests recent topic areas and keeps flight comparisons out of ordinary posts', async () => {
+    setSetting('crew_post_ratio', 0)
+    setSetting('recent_topic_areas', JSON.stringify(['people', 'watching', 'opinion', 'outing']))
+    const result = await generateNewPost({ media: 'none', angle: 'daily' })
+    if (!result.ok) throw new Error(result.error)
+    const [prompt, , , options] = fake.ai.mock.calls.at(-1) as [string, unknown, unknown, { system: string }]
+    expect(prompt).toMatch(/## 이번 글의 길이\n\*\*이번 글은 (짧게|보통 길이|조금 길어도)/)
+    expect(prompt).toContain('## 이번 소재 영역')
+    expect(prompt).not.toMatch(/## 이번 소재 영역\n(사람과 주고받은|요즘 보고 듣는|사소한 취향|집 밖)/)
+    expect(prompt).toContain('## 이번 글에서 쓰지 않는 것\n승무원 시절이나 비행과 지금을 비교하는 줄')
+    expect(options.system).toContain('대부분의 글은 가볍게 쓴다')
+    expect(options.system).toContain('"지금 하는 행동 한 줄"로 닫지 않는다')
+    const areas = JSON.parse(String(db.prepare("SELECT value FROM settings WHERE key='recent_topic_areas'").pluck().get()))
+    expect(JSON.parse(areas)).toHaveLength(5)
+  })
+
+  it('picks free and light angles far more often than struggle, and short posts about a third of the time', async () => {
+    const { pickAngle, pickLength, pickTopicArea } = await import('../src/lib/services/content-generator')
+    const angles: Record<string, number> = {}
+    const lengths: Record<string, number> = {}
+    for (let i = 0; i < 4000; i++) {
+      const a = pickAngle(0.25); angles[a] = (angles[a] ?? 0) + 1
+      const l = pickLength(); lengths[l] = (lengths[l] ?? 0) + 1
+    }
+    expect(angles.free).toBeGreaterThan(angles.struggle * 2.5)
+    expect(angles.question / 4000).toBeGreaterThan(0.2)
+    expect(lengths.short / 4000).toBeGreaterThan(0.28)
+    expect(lengths.short / 4000).toBeLessThan(0.42)
+    // 쉬는 영역은 고르지 않는다. 다 쉬고 있으면 아무거나
+    for (let i = 0; i < 200; i++) expect(['people', 'watching', 'opinion', 'outing']).not.toContain(pickTopicArea(['people', 'watching', 'opinion', 'outing']))
+    expect(pickTopicArea(['people'], () => 0)).toBe('watching')
+  })
+})

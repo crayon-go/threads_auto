@@ -38,7 +38,7 @@ import {
   verifyMediaSnapshot, verifyPostMedia, type MediaSnapshot,
 } from '@/lib/services/media-integrity'
 import { getPersona, personaPrompt, type Persona } from '@/lib/services/persona'
-import { getSettings } from '@/lib/settings'
+import { getSettings, setSetting } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { isSharari } from '@/lib/comment-tags'
@@ -84,7 +84,8 @@ export const ANGLES = {
     prompt:
       '요즘의 고민을 솔직하게 쓰는 글. 고민이 드러난 구체적인 순간을 하나 만들어도 된다. 변명이나 자기비하로 흐르지 않게. ' +
       '해결책을 제시하지 않아도 된다. 공감이 목적이니 속마음을 그대로 털어놓는 쪽이 낫다. ' +
-      '마지막에 "다들 이럴 때 어떻게 해?" 처럼 슬쩍 물어도 좋다.',
+      '최근 글에 나온 고민(수입이 없어 불안함, 아무도 일정을 정해 주지 않음, 쉬면 뒤처지는 느낌 등)은 다시 쓰지 않는다. ' +
+      '귀찮음, 사소한 실패, 결정 못 하는 것처럼 가벼운 고민도 고민이다.',
   },
   tip: {
     label: '내가 써 본 방법',
@@ -109,10 +110,72 @@ export type PostAngle = keyof typeof ANGLES
  * 결을 무작위로 고른다. 질문글은 참여 유도 목적이라 설정된 비율만큼 우선 뽑고,
  * 나머지를 다른 결에 균등 분배한다.
  */
-export function pickAngle(questionRatio: number): PostAngle {
-  if (Math.random() < questionRatio) return 'question'
-  const rest: PostAngle[] = ['daily', 'struggle', 'tip', 'progress']
-  return rest[Math.floor(Math.random() * rest.length)]
+export function pickAngle(questionRatio: number, random: () => number = Math.random): PostAngle {
+  if (random() < questionRatio) return 'question'
+  // 2026-11-17 점검: free 가 빠져 있어 한마디·엉뚱한 생각이 한 번도 안 나왔고, struggle(퇴사 뒤 불안)이 열흘에 9개였다.
+  // 가벼운 결을 무겁게, 무거운 고민은 가끔만 (사용자: "글들이 너무 진지해지는 느낌")
+  const rest: [PostAngle, number][] = [['free', 35], ['daily', 30], ['tip', 15], ['progress', 10], ['struggle', 10]]
+  let r = random() * rest.reduce((a, [, w]) => a + w, 0)
+  for (const [angle, w] of rest) if ((r -= w) < 0) return angle
+  return 'free'
+}
+
+/* ── 글 길이 ───────────────────────────────────────────────
+ * 모델에게 "짧아도 된다" 고만 하면 매번 200~350자로 쓴다 (2026-11-17 점검: 열흘 24개 중 120자 미만 0개, 평균 259자).
+ * 반응이 가장 좋았던 글은 81~150자였다. 이모지처럼 코드가 굴려서 이번 글의 길이만 준다.
+ */
+export const POST_LENGTHS = {
+  short: { weight: 35, max: 80, rule: '**이번 글은 짧게: 1~3줄, 80자 이하.** 한마디, 툭 던진 생각, 사진 한 줄 설명처럼. 사연이나 설명을 붙이지 않는다.' },
+  medium: { weight: 45, max: 180, rule: '**이번 글은 보통 길이: 80~180자.** 할 말 하나를 하고 끝낸다.' },
+  long: { weight: 20, max: 280, rule: '**이번 글은 조금 길어도 된다: 180~280자.** 그래도 장면을 늘어놓아 분량을 채우지 않는다.' },
+} as const
+export type PostLength = keyof typeof POST_LENGTHS
+
+export function pickLength(random: () => number = Math.random): PostLength {
+  const entries = Object.entries(POST_LENGTHS) as [PostLength, { weight: number }][]
+  let r = random() * entries.reduce((a, [, v]) => a + v.weight, 0)
+  for (const [key, v] of entries) if ((r -= v.weight) < 0) return key
+  return 'medium'
+}
+
+/* ── 소재 영역 ─────────────────────────────────────────────
+ * 열린 소재로 두면 집·마트·카페에서 혼자 겪은 작은 일만 나왔다 (2026-11-17 점검). 영역을 코드가 고르고,
+ * 최근에 고른 영역은 쉬게 해서 사람들이 실제로 올리는 범위로 넓힌다. 사진·지정 소재·승무원 차례에는 쓰지 않는다.
+ */
+export const TOPIC_AREAS = {
+  people: '사람과 주고받은 말 — 친구, 엄마, 동네 사람, 가게 사장님, 택시 기사님과 나눈 짧은 대화나 들은 한마디',
+  watching: '요즘 보고 듣는 것 — 드라마, 예능, 유튜브, 노래, 웹툰에서 꽂힌 장면이나 대사. 작품 이름과 줄거리는 지어내지 않고 "요즘 보는 드라마" 정도로 쓴다',
+  opinion: '사소한 취향 논쟁 — 사람마다 갈리는 사소한 것에 내 편을 정한다 (찍먹 부먹, 양말 먼저 신기, 알람 몇 개 맞추는지 수준)',
+  outing: '집 밖 — 산책길, 시장, 버스나 지하철, 처음 가 본 동네, 줄 선 가게에서 본 것',
+  routine: '내 관심사 — 아침 루틴, 홈트, 러닝, 카페에서 작업하기, 글쓰기·마케팅 배우는 중에 생긴 일. 소소한 인증이나 작은 성취도 좋다',
+  stuff: '물건과 소비 — 산 것, 살까 말까 고민 중인 것, 오래 쓰다 정든 물건. 브랜드 이름은 쓰지 않는다',
+  phone: '폰 속 생활 — 알림, 사진첩, 검색 기록, 단톡방, 쇼츠, 이상하게 뜨는 광고',
+  silly: '엉뚱한 상상이나 실없는 생각 — 웃기거나 귀여운 공상, 말장난, 혼자 든 의문',
+  season: '요즘 시기라서 하는 것 — 날씨가 바뀌며 생긴 일, 이 계절 음식이나 옷, 다가오는 연말이나 기념일. 실제 날씨 수치는 쓰지 않는다',
+} as const
+export type TopicArea = keyof typeof TOPIC_AREAS
+/** 최근에 고른 영역은 이만큼 쉰다 */
+const TOPIC_AREA_REST = 4
+
+export function pickTopicArea(recentAreas: readonly string[], random: () => number = Math.random): TopicArea {
+  const all = Object.keys(TOPIC_AREAS) as TopicArea[]
+  const resting = new Set(recentAreas.slice(0, TOPIC_AREA_REST))
+  const open = all.filter((a) => !resting.has(a))
+  const pool = open.length ? open : all
+  return pool[Math.floor(random() * pool.length)]
+}
+
+function recentTopicAreas(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(getSettings().recent_topic_areas || '[]')
+    return Array.isArray(parsed) ? parsed.filter((a): a is string => typeof a === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function rememberTopicArea(area: TopicArea): void {
+  setSetting('recent_topic_areas', JSON.stringify([area, ...recentTopicAreas().filter((a) => a !== area)].slice(0, 8)))
 }
 
 /* ── 프롬프트 ─────────────────────────────────────────────── */
@@ -160,11 +223,12 @@ function rejectionLines(rules: Rejection[]): string[] {
  * 최근 글을 보고 확률을 낮추는 이유: 사용자 요청은 "이모티콘도 조금씩 더" 였다. 연속으로
  * 달렸으면 다음 글은 쉬어 가는 게 그 "조금씩" 에 맞는다.
  */
-function wantsEmoji(recent: string[], base = 0.6): boolean {
+function wantsEmoji(recent: string[], base = 0.8): boolean {
   const EMOJI = /\p{Extended_Pictographic}/u
-  const streak = recent.slice(0, 2).filter((t) => EMOJI.test(t)).length
-  // 최근 2개에 연달아 있었으면 이번엔 쉬고, 하나였으면 확률을 낮춘다
-  const p = streak >= 2 ? 0 : streak === 1 ? base / 2 : base
+  // 2026-11-17 사용자: 이모지를 더 쓰고 덜 진지하게. 예전(기본 0.6, 2연속이면 0)에는 열흘 24개 중 이모지 글이 절반이 안 됐다.
+  // 최근 3개에 연달아 있었을 때만 확률을 낮춘다 — 매번 붙으면 그것도 패턴이 된다
+  const streak = recent.slice(0, 3).filter((t) => EMOJI.test(t)).length
+  const p = streak >= 3 ? base / 2 : base
   return Math.random() < p
 }
 
@@ -231,10 +295,10 @@ function systemPrompt(
       ? '- 이모지는 스타일마다 정한다. 넣지 않는 스타일도 있어야 한다. 넣을 때는 😂 😁 🙌 😭 🥹 🫠 처럼 사람들이 실제로 쓰는 것만 쓰고, ' +
         '✨ 💫 🌿 같은 장식용은 쓰지 않는다. 마지막 줄 끝에 습관처럼 붙이지 않는다.'
     : emoji
-      ? '- **이번 글에는 이모지를 1개 넣는다.** 감정이 실제로 나오는 자리에 넣고, ' +
+      ? '- **이번 글에는 이모지를 1~2개 넣는다.** 감정이 실제로 나오는 자리에 넣고, ' +
         '마지막 줄 끝에 습관처럼 붙이지는 않는다 — 문장 중간이 더 자연스러울 때가 많다. ' +
-        '😂 😁 🙌 😭 🥹 🫠 처럼 사람들이 실제로 쓰는 것만 쓰고, ✨ 💫 🌿 같은 장식용은 ' +
-        '홍보 계정처럼 보여서 쓰지 않는다.'
+        '😂 🤣 😁 😆 🙌 😭 🥹 🥲 😮‍💨 🤔 🙄 😳 🫢 🤭 처럼 사람들이 실제로 쓰는 것만 쓰고, 최근 글에 많이 쓴 이모지(🫠 등)는 피한다. ' +
+        '✨ 💫 🌿 같은 장식용은 홍보 계정처럼 보여서 쓰지 않는다.'
       // 전에는 "감정은 ㅋㅋ ;; .. 로 낸다" 라고 적어서, 이모지 없는 답글 27개 중 24개에 ㅋㅋ 가 붙었다.
       : '- **이번 글에는 이모지를 넣지 않는다.** 감정은 말투와 아래 표기 규칙으로 낸다.',
     ...LAUGH_RULES,
@@ -346,13 +410,21 @@ function postContentRules(): string[] {
       '깨달음 투의 닫는 문장을 습관처럼 붙이지 않는다. 진지한 생각은 충분히 말하되 사소한 소재를 억지로 인생 교훈으로 키우지 않는다.',
     '- 사건을 만들기 위한 반전·실수담·남의 대사. 할 말이 짧으면 짧게 끝내도 된다.',
     '',
+    // 2026-11-17 점검: 열흘 24개 대부분이 사건 → 과거와 비교 → 속마음 → 질문 → "지금 하는 행동 한 줄" 로 닫혔다.
+    '### 분위기와 틀 (최근 글이 한 틀로 굳었다)',
+    '- **대부분의 글은 가볍게 쓴다.** 웃기거나 귀엽거나 어이없는 쪽이 기본이다. 진지한 고민은 가끔만, 쓸 때도 짧게.',
+    '- 마지막 줄을 "지금 하는 행동 한 줄"로 닫지 않는다 ("일단 ~하러 감", "~먹는 중", "아직 세 개 남았어", "~는 내가 제일 많이 먹었어" 류). 할 말이 끝나면 거기서 끝낸다.',
+    '- "~해 본 사람 있어? 궁금해", "다들 ~해?" 로 끝내는 질문을 습관처럼 붙이지 않는다. 질문 결이 아니면 묻지 않고 끝내는 게 기본이다.',
+    '- 정밀한 숫자("6.11km, 페이스 6분 13초", "키친타월 네 장", "다섯 번째")는 글에 많아야 1개다. 없어도 된다.',
+    '- "예전엔 ~ 요즘은 ~", "비행할 땐 ~" 처럼 과거와 비교하는 구조를 기본 틀로 쓰지 않는다.',
+    '',
   ]
 }
 
 /** 게시물 본문의 형식 규칙 (길이·줄 나누기·덩어리). 답글에는 걸지 않는다. */
 function postFormatRules(): string[] {
   return [
-    `- 본문은 ${TEXT_LIMIT}자 이하. 짧은 한마디도 좋고, 생각을 풀 때는 보통 60~250자에서 필요한 만큼 쓴다. 최소 길이를 채우지 않는다.`,
+    `- 본문은 ${TEXT_LIMIT}자 이하. 이번 글의 길이가 따로 정해져 있으면 그것을 따른다. 최소 길이를 채우지 않는다.`,
     // 스레드는 좁은 화면에서 읽는다. 문단 단위로만 끊으면 문단 하나가 통째로 벽이 된다.
     // "문단 1~3개" 라고만 했더니 실제로 그렇게 나왔다 → 줄 단위 규칙을 따로 준다.
     '- **한 줄은 짧게 쓴다.** 한 줄에 한 호흡, 길어도 40자 안쪽이다. ' +
@@ -388,6 +460,8 @@ const CREW_TURN = [
   '4년 동안 객실 승무원으로 일하며 알게 된, 승무원이 아니면 잘 모르는 것 하나를 골라 구체적으로 풀어 쓴다.',
   '예: 기내 장비나 좌석(점프싯처럼), 비행 전후 루틴, 손님은 모르는 기내의 작은 규칙과 이유, 체류지에서 보낸 시간, 그만둔 뒤에도 남은 습관.',
   '예전에 반응이 가장 좋았던 글은 점프싯이 뭔지 설명한 글이었다 — 사람들이 궁금했지만 몰랐던 디테일 하나가 핵심이다. 회상·감상보다 정보와 장면 하나.',
+  // 2026-11-17 점검: 기내 침대 2,555·갤리 1,427 조회는 정보가 앞에 있었고, 고민으로 끝난 픽업 글은 345·댓글 0이었다.
+  '지금의 고민이나 "요즘의 나"와 비교해 끝내지 않는다. 그 디테일 자체가 재밌으면 된다. 짧게(250자 이하) 쓴다.',
   '인물 지침의 "모든 소재를 과거 직업이나 루틴에 연결하지 않는다" 는 이번 글에 적용하지 않는다.',
   '실제 항공사의 보안 절차나 내부 규정을 단정해 공개하지 않는다. 특정 승객이나 동료를 깎아내리지 않는다.',
 ]
@@ -410,6 +484,10 @@ function userPrompt(opts: {
   crewTurn?: boolean
   /** 반응이 좋았던 내 글 — 무엇이 먹혔는지 참고 */
   winners?: { text: string; views: number; replies: number | null }[]
+  /** 이번 글의 길이 (코드가 굴린다). 없으면 형식 규칙만 따른다 */
+  length?: PostLength
+  /** 열린 소재일 때 코드가 고른 영역 */
+  area?: TopicArea
 }): string {
   const parts: string[] = []
   parts.push(`## 게시 기준 시각 (한국 시간): ${topicCalendar(opts.publicationAt)}`,
@@ -423,13 +501,19 @@ function userPrompt(opts: {
     '기획은 실제 경험일 수도, 해봤을 법한 일이나 상상일 수도 있다. 경험 근거가 없다는 이유로 버리지 않는다. 사진·인물 고정 사실과 모순되면 조정하고, 관심사로 억지로 되돌리지 않는다.')
   else if (opts.topic) parts.push(`## 이번 소재: ${opts.topic}`, '이 소재를 중심으로 이야기를 고른다. 사진이 있으면 사진과 자연스럽게 이어지는 범위에서 고른다.')
   else if (opts.crewTurn) parts.push(...CREW_TURN)
+  else if (opts.area) parts.push('## 이번 소재 영역', TOPIC_AREAS[opts.area],
+    '이 영역 안에서 소재 하나를 고른다. 최근 글과 다른 대상·논점으로 나가며, 시간·장소·말투만 바꾸는 식으로 반복하지 않는다.')
   else parts.push('## 열린 소재 선택', '관심사 목록 밖에서도 소재를 고른다. 최근 글과 다른 대상·논점으로 나가며, 시간·장소·말투만 바꾸는 식으로 반복하지 않는다.')
-  if (opts.avoidPast && !opts.crewTurn) {
-    // 인물 배경이 승무원 시절·퇴사라 그쪽으로만 모인다 — 최근에 이미 썼으면 이번엔 막는다 (이모지 빈도처럼 코드가 정한다)
-    parts.push('## 이번 글에서 쓰지 않는 소재', '승무원 시절, 비행, 유니폼, 퇴사, 회사를 그만둔 일. 최근 글에 이미 여러 번 나왔다. 지금의 하루에서 고른다.')
+  if (!opts.crewTurn) {
+    // 2026-11-17 점검: 승무원 차례는 3개였는데 열흘 24개 중 15개에 "비행할 땐 / 예전엔" 비교가 들어갔다.
+    // 예전에는 바로 앞 두 글이 모두 과거 이야기일 때만 소재를 막았고, 비교 한 줄은 막지 못했다.
+    parts.push(...(opts.avoidPast
+      ? ['## 이번 글에서 쓰지 않는 소재', '승무원 시절, 비행, 유니폼, 퇴사, 회사를 그만둔 일. 최근 글에 이미 여러 번 나왔다. 지금의 하루에서 고른다.']
+      : ['## 이번 글에서 쓰지 않는 것', '승무원 시절이나 비행과 지금을 비교하는 줄. 이번 소재·사진·사용자 요청이 직접 그 이야기일 때만 쓴다. 인물 배경은 설명하지 않아도 이미 안다.']))
   }
   parts.push(`## 이번 글의 결: ${ANGLES[opts.angle].label}`)
   parts.push(ANGLES[opts.angle].prompt)
+  if (opts.length) parts.push('', '## 이번 글의 길이', POST_LENGTHS[opts.length].rule)
 
   if (opts.hasMedia) {
     parts.push('')
@@ -753,10 +837,21 @@ export async function generateDraftText(opts: {
   }
   assertCurrent()
   const settings = getSettings()
-  const angle = opts.angle ?? pickAngle(settings.question_post_ratio)
   const assets = opts.assets ?? []
   const hasMedia = assets.length > 0 || opts.mediaKind === 'video'
+  const topic = opts.topic ?? null
+  const recent = isClaudeConfigured() ? recentTexts(20, opts.excludePostId) : []
+  const avoidPast = dwellsOnPast(recent)
+  // 승무원 소재 차례 — 정한 소재·사진이 없는 글에서, 바로 앞 두 글이 모두 승무원 이야기가 아닐 때 비율만큼.
+  // 결보다 먼저 정한다 — 승무원 글은 정보형이라 고민·질문 결과 섞지 않는다 (2026-11-17 점검)
+  const crewTurn = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
+    Math.random() < Math.min(1, Math.max(0, settings.crew_post_ratio))
+  const angle = opts.angle ?? (crewTurn ? 'free' : pickAngle(settings.question_post_ratio))
   const voice = opts.voice ?? pickVoice(angle, assets.some((a) => a.kind === 'image'))
+  // 길이는 사용자 요청·시리즈 지시가 없을 때만 굴린다 (스하리 글은 진행 상황을 말해야 한다)
+  const length = opts.extraInstruction ? undefined : pickLength()
+  const area = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !crewTurn
+    ? pickTopicArea(recentTopicAreas()) : undefined
 
   if (!isClaudeConfigured()) {
     const m = mockDraft(angle, hasMedia)
@@ -773,17 +868,12 @@ export async function generateDraftText(opts: {
   const images = await visionInputsFor(assets, assertCurrent)
   assertCurrent()
   const schema = draftJsonSchema(images.length)
-  const recent = recentTexts(20, opts.excludePostId)
   const rejected = recentRejections()
   const persona = getPersona()
   const scheduled = parseDbTime(opts.scheduledAt)
   const publicationAt = new Date(Math.max(Date.now(), scheduled?.getTime() ?? 0))
-  const topic = opts.topic ?? null
-  const avoidPast = dwellsOnPast(recent)
   const discarded = recentDiscardedTopics()
-  // 승무원 소재 차례 — 정한 소재·사진이 없는 글에서, 바로 앞 두 글이 모두 승무원 이야기가 아닐 때 비율만큼
-  const crewTurn = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
-    Math.random() < Math.min(1, Math.max(0, settings.crew_post_ratio))
+  if (area) rememberTopicArea(area)
   const winners = winningPosts(4)
   if (opts.styles) {
     return generateStyledText({ ...opts, styles: opts.styles }, {
@@ -811,6 +901,8 @@ export async function generateDraftText(opts: {
           discarded,
           crewTurn,
           winners,
+          length,
+          area,
         }),
         schema,
         DraftResult,
@@ -848,6 +940,19 @@ export async function generateDraftText(opts: {
   }
   if (fitted.trimmed) {
     logWarn('generator', '본문을 문장 경계에서 잘랐습니다', { length: [...fitted.text].length })
+  }
+  // 정한 길이를 크게 넘기면 한 번만 다시 쓰게 한다 — 길이 지시만으로는 보통 글이 200자를 넘곤 했다 (2026-11-17 샘플)
+  const lengthMax = length ? POST_LENGTHS[length].max : undefined
+  if (lengthMax && !fitted.trimmed && [...fitted.text].length > lengthMax * 1.25) {
+    try {
+      const retry = await ask(`직전 시도가 ${[...fitted.text].length}자였다. 이번 글은 ${lengthMax}자 이하다. 같은 이야기에서 핵심만 남겨 다시 써라.`)
+      assertCurrent()
+      const shorter = fitText(retry.text)
+      if (!shorter.trimmed && [...shorter.text].length < [...fitted.text].length) { result = retry; fitted = shorter }
+    } catch (e) {
+      assertCurrent()
+      logWarn('generator', '길이 맞춤 재생성 실패, 첫 결과를 씁니다', { error: e })
+    }
   }
 
   const tag = sanitizeTopicTag(result.topic_tag)

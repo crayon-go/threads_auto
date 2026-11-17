@@ -75,6 +75,8 @@ export type Settings = {
    * 초 단위 무작위로 다시 정한다. 서버를 재시작해도 간격이 이어지게 DB 에 둔다. 비어 있으면 곧바로 넣는다.
    */
   variation_next_at: string
+  /** 글 생성기가 최근에 고른 소재 영역 (JSON 배열, 최근 것이 앞). 같은 영역이 연달아 나오지 않게 쉰다 */
+  recent_topic_areas: string
   threads_access_token: string
   threads_user_id: string
   threads_username: string
@@ -184,6 +186,7 @@ export const DEFAULT_SETTINGS: Settings = {
   last_planned_target: -1,
   last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다
   variation_next_at: '',
+  recent_topic_areas: '',
   threads_access_token: '',
   threads_user_id: '',
   threads_username: '',
