@@ -28,7 +28,8 @@ import { screenMinute } from '@/lib/scheduler/screen-schedule'
 export { nextScreenRun } from '@/lib/scheduler/screen-schedule'
 export { planToday } from '@/lib/scheduler/planner'
 import { runScan } from '@/lib/services/inbox-scan'
-import { enqueueNextAutoVariation } from '@/lib/services/variation-queue'
+import { enqueueNextAutoVariation, variationProgress } from '@/lib/services/variation-queue'
+import { gapMinutes, nextVariationGapMs } from '@/lib/scheduler/variation-schedule'
 import { countPendingScreen, screenDaily, type ScreenRunResult } from '@/lib/services/media-screener'
 import { collectMetricsIfDue } from '@/lib/services/metrics-autorun'
 import { dueForPublish, publishPost } from '@/lib/services/publisher'
@@ -415,43 +416,34 @@ declare global {
 
 /* ── 5. variation-maker ───────────────────────────────────── */
 
-/** 자동 변형 간격 — 13분 ±2분, 초 단위 무작위 (2026-11-16 사용자 결정. 예전에는 30분마다 정각) */
-export const VARIATION_GAP_SEC = { min: 11 * 60, max: 15 * 60 } as const
-
-/** 다음 변형까지의 간격 (ms). 11분 0초 ~ 15분 0초 사이의 초 단위 값 */
-export function nextVariationGapMs(random: () => number = Math.random): number {
-  const { min, max } = VARIATION_GAP_SEC
-  return (min + Math.floor(random() * (max - min + 1))) * 1000
-}
-
-/** 다음 자동 변형 시각 (화면 표시용). 정해진 시각이 없거나 지났으면 지금 */
-export function nextVariationRun(now = new Date()): Date {
-  const due = parseDbTime(getSettings().variation_next_at)
-  return due && due.getTime() > now.getTime() ? due : now
-}
+export { VARIATION_GAP_LIMITS, gapMinutes, nextVariationGapMs, nextVariationRun, variationEvery } from '@/lib/scheduler/variation-schedule'
 
 /**
- * 사진 변형본을 미리 만든다 (11~15분마다 1장).
+ * 사진 변형본을 미리 만든다 — 정한 간격마다 1장, 또는 쉬지 않고 한 장씩 차례대로.
  *
- * 잡은 1초마다 깨어나 `variation_next_at` 이 지났는지만 본다. cron 으로는 매번 다른 간격을
- * 줄 수 없어서다. 맥이 자는 동안 시각이 지나가도 깨어난 뒤 1장만 넣고 다시 간격을 둔다.
+ * 잡은 1초마다 깨어나 할 일이 있는지만 본다. cron 으로는 매번 다른 간격을 줄 수 없어서다.
+ * - 간격 모드: `variation_next_at` 이 지났으면 1장 넣고 다음 시각을 정한다. 맥이 자다 깨도 1장만 넣는다.
+ * - 쉬지 않고 모드: 대기열이 비어 있을 때만 1장 넣는다 — 한 번에 한 장씩, 끝나면 바로 다음 장.
  *
- * 1장에 ~114초·~$0.26 이라 게시 경로에서는 절대 부르지 않는다. 여기서 만들어 둔
- * 결과를 본문 생성기가 첨부한다. 변형본이 아직 없으면 사진 게시를 보류한다.
- *
+ * 게시 경로에서는 절대 부르지 않는다(1장에 ~45초). 여기서 만들어 둔 결과를 본문 생성기가 첨부한다.
  * 직접 만들지 않고 변형 대기열에 넣는다 — 화면에서 사람이 누른 것과 같은 줄에 서서
  * 동시 실행 상한(5장)을 함께 지키고, 같은 사진을 두 곳에서 만들지 않는다.
- * 잡 자체는 바로 끝나므로 2분짜리 실행이 잡 락을 물고 있지 않는다.
  */
 export async function makeVariations(now = Date.now()): Promise<void> {
   const settings = getSettings()
-  if (!settings.image_variation_enabled || !isAzureImageConfigured()) return
+  if (!settings.variation_auto || !settings.image_variation_enabled || !isAzureImageConfigured()) return
 
-  const due = parseDbTime(settings.variation_next_at)?.getTime()
-  // 시계가 바뀌어 한참 뒤로 잡힌 값은 믿지 않는다 — 최대 간격보다 멀면 지금 넣는다
-  if (due !== undefined && now < due && due - now <= VARIATION_GAP_SEC.max * 1000) return
-  // 다음 시각을 먼저 정한다 — 대기열에 못 넣어도 1초마다 다시 시도하지 않게
-  setSetting('variation_next_at', toIso(new Date(now + nextVariationGapMs())))
+  if (settings.variation_continuous) {
+    const { jobs } = variationProgress()
+    if (jobs.length) return
+  } else {
+    const gap = gapMinutes(settings)
+    const due = parseDbTime(settings.variation_next_at)?.getTime()
+    // 시계가 바뀌어 한참 뒤로 잡힌 값은 믿지 않는다 — 최대 간격보다 멀면 지금 넣는다
+    if (due !== undefined && now < due && due - now <= gap.max * 60_000) return
+    // 다음 시각을 먼저 정한다 — 대기열에 못 넣어도 1초마다 다시 시도하지 않게
+    setSetting('variation_next_at', toIso(new Date(now + nextVariationGapMs(gap))))
+  }
 
   const filename = await enqueueNextAutoVariation()
   if (filename) logInfo('scheduler', `사진 변형 대기열에 넣었습니다: ${filename}`)
@@ -599,10 +591,10 @@ export const JOBS: JobDef[] = [
     name: 'variation-maker',
     needs: 'posts',
     label: '사진 변형',
-    // 1초마다 깨어나되 실제로 넣는 시각(11~15분 간격, 초 단위 무작위)은 잡이 정한다
+    // 1초마다 깨어나되 실제로 넣는 시각(정한 간격, 초 단위 무작위)이나 쉬지 않고 넣을지는 잡이 정한다
     cron: '* * * * * *',
     exact: true,
-    every: '11~15분마다',
+    every: '미디어 메뉴에서 정한 간격',
     description: '게시에 쓸 변형본을 1장씩 만든다',
     group: 'media',
     run: () => makeVariations(),

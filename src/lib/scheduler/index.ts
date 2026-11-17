@@ -16,7 +16,7 @@ import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { TZ } from '@/lib/time'
 import { isPostAutomationEnabled, isReplyAutomationEnabled, isScreenAutomationEnabled } from '@/lib/env'
 import { getSetting } from '@/lib/settings'
-import { JOBS, nextScreenRun, nextVariationRun, planToday, recoverStuckPublishing, type JobDef } from './jobs'
+import { JOBS, nextScreenRun, nextVariationRun, variationEvery, planToday, recoverStuckPublishing, type JobDef } from './jobs'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 
 declare global {
@@ -170,11 +170,11 @@ export function schedulerStatus(): JobStatus[] {
     const enabled = jobEnabled(job)
     // 사진 검사는 5분마다 보지만 실제로는 하루 한 번, 정한 시각에 돈다
     if (job.name === 'media-screener' && task) nextRun = nextScreenRun().toISOString()
-    if (job.name === 'variation-maker' && task) nextRun = nextVariationRun().toISOString()
+    if (job.name === 'variation-maker' && task) nextRun = nextVariationRun()?.toISOString() ?? null
     return {
       name: job.name,
       label: job.label,
-      every: job.name === 'media-screener' ? `매일 ${getSetting('media_screen_time')}` : job.every,
+      every: job.name === 'media-screener' ? `매일 ${getSetting('media_screen_time')}` : job.name === 'variation-maker' ? variationEvery() : job.every,
       description: job.description,
       group: job.group,
       nextRun: enabled ? nextRun : null,

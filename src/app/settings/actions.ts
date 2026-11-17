@@ -130,6 +130,11 @@ const operationSchema = z.object({
   // 사진 자동 검사 (미디어 메뉴) — 두 자동화와 따로
   media_screen_auto: z.boolean(),
   media_screen_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '검사 시각은 00:00~23:59 로 넣어 주세요.'),
+  // 사진 자동 변형 (미디어 메뉴) — 켜고 끄기, 간격(분), 쉬지 않고 차례대로
+  variation_auto: z.boolean(),
+  variation_continuous: z.boolean(),
+  variation_gap_min: z.number().int().min(1, '간격은 1분 이상이어야 합니다.').max(240, '간격은 240분 이하로 넣어 주세요.'),
+  variation_gap_max: z.number().int().min(1, '간격은 1분 이상이어야 합니다.').max(240, '간격은 240분 이하로 넣어 주세요.'),
   threads_mock: z.boolean(),
   media_host: z.enum(['r2', 'tunnel']),
   // 비우면 터널을 쓸 수 없다. 자격증명·쿼리가 붙은 주소는 받지 않는다
@@ -153,10 +158,28 @@ export async function updateOperationAction(patch: OperationPatch): Promise<Acti
   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? '값을 확인하세요.' }
   const data = parsed.data
   if (Object.keys(data).length === 0) return { ok: false, message: '바꿀 값이 없습니다.' }
+  if (data.variation_gap_min !== undefined || data.variation_gap_max !== undefined) {
+    const current = getSettings()
+    const lo = data.variation_gap_min ?? current.variation_gap_min
+    const hi = data.variation_gap_max ?? current.variation_gap_max
+    if (lo > hi) return { ok: false, message: '간격의 최소가 최대보다 큽니다.' }
+  }
   setSettings(data)
   logInfo('settings', '운영 설정 변경', data)
 
   let message = '저장했습니다.'
+  const variationKeys = ['variation_auto', 'variation_continuous', 'variation_gap_min', 'variation_gap_max'] as const
+  if (variationKeys.some((k) => data[k] !== undefined)) {
+    // 켜거나 간격을 바꾸면 다음 장을 지금 기준으로 다시 잡는다 — 예전 간격으로 잡힌 먼 시각을 기다리지 않게
+    setSettings({ variation_next_at: '' })
+    const s = getSettings()
+    message = data.variation_auto === false ? '사진 자동 변형을 껐습니다. 진행 중인 장은 끝까지 만듭니다.'
+      : data.variation_auto ? `사진 자동 변형을 켰습니다 (${s.variation_continuous ? '쉬지 않고 차례대로' : `${s.variation_gap_min}~${s.variation_gap_max}분마다`}).`
+      : data.variation_continuous !== undefined ? (data.variation_continuous ? '쉬지 않고 차례대로 만듭니다.' : `${s.variation_gap_min}~${s.variation_gap_max}분마다 만듭니다.`)
+      : `간격을 ${s.variation_gap_min}~${s.variation_gap_max}분으로 바꿨습니다.`
+    revalidatePath('/', 'layout')
+    return { ok: true, message }
+  }
   if (data.media_screen_auto !== undefined || data.media_screen_time !== undefined) {
     const scheduler = await import('@/lib/scheduler')
     const { isSchedulerEnabled } = await import('@/lib/env')

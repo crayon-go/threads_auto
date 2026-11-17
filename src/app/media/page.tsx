@@ -27,11 +27,13 @@ import { variationProgress } from '@/lib/services/variation-queue'
 import { getSettings } from '@/lib/settings'
 import { formatSeoul, timeAgo } from '@/lib/time'
 import { nextScreenRun } from '@/lib/scheduler/screen-schedule'
+import { nextVariationRun } from '@/lib/scheduler/variation-schedule'
 import { AssetCard, type AssetView } from './asset-card'
 import { CategoryDelete } from './category-delete'
 import { ConfirmSelection } from './confirm-selection'
 import { ScreenPanel } from './screen-panel'
 import { ScreenAuto } from './screen-auto'
+import { VariationAuto } from './variation-auto'
 import { UploadForm } from './upload-form'
 import { VariationBar, VariationTracker } from './variation-tracker'
 import { ArchivedMedia } from './archived-media'
@@ -304,8 +306,13 @@ export default async function MediaPage({
       <PageHeader
         title="미디어"
         description="media/inbox_person = 인물 · media/inbox = 인물 없음"
-        action={<ScreenAuto on={settings.media_screen_auto} time={settings.media_screen_time}
-          next={settings.media_screen_auto ? formatSeoul(nextScreenRun().toISOString()) : null} />}
+        action={<div className="flex flex-col items-end gap-2">
+          <ScreenAuto on={settings.media_screen_auto} time={settings.media_screen_time}
+            next={settings.media_screen_auto ? formatSeoul(nextScreenRun().toISOString()) : null} />
+          <VariationAuto on={settings.variation_auto} continuous={settings.variation_continuous}
+            gapMin={settings.variation_gap_min} gapMax={settings.variation_gap_max}
+            next={(() => { const at = nextVariationRun(); return at ? formatSeoul(at.toISOString()) : null })()} />
+        </div>}
       />
 
       <div className="flex flex-col gap-3">

@@ -75,6 +75,16 @@ export type Settings = {
    * 초 단위 무작위로 다시 정한다. 서버를 재시작해도 간격이 이어지게 DB 에 둔다. 비어 있으면 곧바로 넣는다.
    */
   variation_next_at: string
+  /**
+   * 사진 자동 변형 스위치 (미디어 메뉴, 2026-11-17 사용자). image_variation_enabled 는 변형 기능 자체(수동 포함)이고,
+   * 이것은 스케줄러가 알아서 한 장씩 넣는 것만 켜고 끈다.
+   */
+  variation_auto: boolean
+  /** 자동 변형 간격 (분). 매번 이 사이에서 초 단위로 무작위로 고른다 */
+  variation_gap_min: number
+  variation_gap_max: number
+  /** 간격 없이 한 장이 끝나면 바로 다음 장을 넣는다 */
+  variation_continuous: boolean
   /** 글 생성기가 최근에 고른 소재 영역 (JSON 배열, 최근 것이 앞). 같은 영역이 연달아 나오지 않게 쉰다 */
   recent_topic_areas: string
   threads_access_token: string
@@ -186,6 +196,10 @@ export const DEFAULT_SETTINGS: Settings = {
   last_planned_target: -1,
   last_reply_check_at: '', // 비어 있으면 첫 주기에 곧바로 확인한다
   variation_next_at: '',
+  variation_auto: false,
+  variation_gap_min: 11,
+  variation_gap_max: 15,
+  variation_continuous: false,
   recent_topic_areas: '',
   threads_access_token: '',
   threads_user_id: '',
