@@ -57,6 +57,29 @@ const VIEWS = {
 
 type ViewKey = keyof typeof VIEWS
 
+/** 격리 사유 (2026-11-18 사용자: 격리 메뉴에서 이유별로 보기). AI 티는 글자만 뭉개진 것과 그 밖의 흔적을 나눈다 */
+const WHYS = {
+  name: '본인이 아닌 이름',
+  uniform: '다른 항공사 승무복',
+  ai_text: 'AI 티 — 글자',
+  ai_other: 'AI 티 — 그 밖',
+  unreadable: '파일을 못 읽음',
+  other: '그 밖',
+} as const
+type WhyKey = keyof typeof WHYS
+
+/** 격리된 사진의 사유 키 — 검사가 붙인 flags 와 사유 문구로 나눈다. 여러 사유면 각 칸에 모두 든다 */
+function whysOf(flagsJson: string | null, reason: string | null): WhyKey[] {
+  let flags: string[] = []
+  try { const parsed: unknown = JSON.parse(flagsJson ?? '[]'); if (Array.isArray(parsed)) flags = parsed.filter((f): f is string => typeof f === 'string') } catch { /* 잘못된 값은 사유 없음 */ }
+  const out = new Set<WhyKey>()
+  for (const f of flags) {
+    if (f === 'name' || f === 'uniform' || f === 'unreadable') out.add(f)
+    else if (f === 'ai_look') out.add((reason ?? '').startsWith('AI 티(글자)') ? 'ai_text' : 'ai_other')
+  }
+  return out.size ? [...out] : ['other']
+}
+
 /** 변형본 유무 필터. 어느 화면에서든 겹쳐 쓸 수 있다 (인물 없음 + 변형 없음 등). */
 const VARS = {
   done: '변형 완료',
@@ -69,7 +92,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -168,6 +191,8 @@ export default async function MediaPage({
   const withPeople = view === 'person'
   const people = withPeople && params.people && (isPeopleKey(params.people) || params.people === 'none') ? params.people : null
   const peopleName = (p: string): string => p === 'none' ? '인원 안 매김' : PEOPLE_COUNTS[p as keyof typeof PEOPLE_COUNTS] ?? p
+  const withWhy = view === 'blocked'
+  const why: WhyKey | null = withWhy && params.why && Object.hasOwn(WHYS, params.why) ? params.why as WhyKey : null
   const regionName = (r: string): string => r === 'none' ? '지역 안 매김' : REGIONS[r as keyof typeof REGIONS] ?? r
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
   const onlyFilledCats = params.cats === 'has'
@@ -215,6 +240,7 @@ export default async function MediaPage({
       region: a.region ?? null,
       regionLabel: regionLabel(a.region ?? null),
       people: a.people ?? null,
+      whys: a.screen_state === 'blocked' ? whysOf(a.screen_flags, a.screen_reason) : [],
       peopleLabel: isPeopleKey(a.people) ? PEOPLE_COUNTS[a.people] : null,
       note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
       previewUrl: previews && exists
@@ -293,6 +319,11 @@ export default async function MediaPage({
   const peopleCounts = new Map<string, number>()
   if (withPeople) for (const v of shown) peopleCounts.set(v.people ?? 'none', (peopleCounts.get(v.people ?? 'none') ?? 0) + 1)
   if (people) shown = shown.filter((v) => (v.people ?? 'none') === people)
+  // 격리 사유 — 격리 화면 안에서 센다
+  const whyCounts = new Map<WhyKey, number>()
+  const beforeWhy = shown.length
+  if (withWhy) for (const v of shown) for (const w of (v.whys ?? []) as WhyKey[]) whyCounts.set(w, (whyCounts.get(w) ?? 0) + 1)
+  if (why) shown = shown.filter((v) => ((v.whys ?? []) as WhyKey[]).includes(why))
 
   // 변형 필터 — 현재 화면(인물·카테고리 필터 적용 뒤)의 사진 중에서 센다
   const varOf = (v: AssetView): VarKey | null =>
@@ -326,7 +357,7 @@ export default async function MediaPage({
   const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
@@ -335,6 +366,8 @@ export default async function MediaPage({
     if (withRegion && nextRegion) q.set('region', nextRegion)
     const nextPeople = patch.people === undefined ? people : patch.people
     if (withPeople && nextPeople) q.set('people', nextPeople)
+    const nextWhy = patch.why === undefined ? why : patch.why
+    if (withWhy && nextWhy) q.set('why', nextWhy)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
     if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
@@ -456,7 +489,7 @@ export default async function MediaPage({
           </CardTitle>
 
           {/* 필터 두 종류를 한 판에 줄로 나눠 둔다 — 붙어 있으면 한 카테고리가 줄바꿈된 것처럼 보였다 */}
-          {hasCats || varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
+          {hasCats || withWhy || varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
             <div className="mb-3 divide-y divide-border overflow-hidden rounded-[var(--radius-md)] border border-border bg-muted/40">
               {hasCats ? (
                 <nav aria-label="카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
@@ -533,6 +566,20 @@ export default async function MediaPage({
                     {regionCounts.get('none') || region === 'none' ? (
                       <FilterPill href={href({ region: 'none' })} label="아직 안 매김" count={regionCounts.get('none') ?? 0} active={region === 'none'} tone="warn" />
                     ) : null}
+                  </div>
+                </nav>
+              ) : null}
+              {/* 격리 사유 — 격리 화면에만 */}
+              {withWhy ? (
+                <nav aria-label="격리 사유" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">사유</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ why: null })} label="전체" count={beforeWhy} active={!why} />
+                    {(Object.entries(WHYS) as [WhyKey, string][]).map(([key, label]) => {
+                      const n = whyCounts.get(key) ?? 0
+                      if (n === 0 && why !== key) return null
+                      return <FilterPill key={key} href={href({ why: key })} label={label} count={n} active={why === key} />
+                    })}
                   </div>
                 </nav>
               ) : null}

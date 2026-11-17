@@ -238,6 +238,29 @@ it('lets the person view filter by how many people are in the photo (2026-11-18)
   expect(screen.queryByRole('navigation', { name: '인원' })).toBeNull()
 })
 
+it('splits the quarantine view by reason, keeping AI text garbling apart from other AI traces (2026-11-18)', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, subject: 'person', screen_state: 'blocked', screen_flags: '["name"]', screen_reason: '명찰에 다른 이름' },
+    { ...row, id: 2, subject: 'person', filename: 'b.jpg', screen_state: 'blocked', screen_flags: '["uniform"]', screen_reason: '아시아나 승무복' },
+    { ...row, id: 3, subject: 'person', filename: 'c.jpg', screen_state: 'blocked', screen_flags: '["ai_look"]', screen_reason: 'AI 티(글자) — 다시 만들어도…' },
+    { ...row, id: 4, subject: 'person', filename: 'd.jpg', screen_state: 'blocked', screen_flags: '["ai_look"]', screen_reason: 'AI 티 — 원본에서 다시 만들어도 남아…' },
+    { ...row, id: 5, subject: 'person', filename: 'e.jpg', screen_state: 'passed', screen_flags: null },
+  ])
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked' }) }))
+  const nav = () => within(screen.getByRole('navigation', { name: '격리 사유' }))
+  expect(nav().getByRole('link', { name: '전체 4' })).toBeDefined()
+  expect(nav().getByRole('link', { name: '본인이 아닌 이름 1' }).getAttribute('href')).toBe('/media?view=blocked&why=name')
+  expect(nav().getByRole('link', { name: '다른 항공사 승무복 1' })).toBeDefined()
+  expect(nav().getByRole('link', { name: 'AI 티 — 글자 1' })).toBeDefined()
+  expect(nav().getByRole('link', { name: 'AI 티 — 그 밖 1' })).toBeDefined()
+  expect(nav().queryByRole('link', { name: /파일을 못 읽음/ })).toBeNull()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked', why: 'ai_text' }) }))
+  expect([...view.container.querySelectorAll('[data-asset-id]')].map((e) => e.getAttribute('data-asset-id'))).toEqual(['3'])
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
+  expect(screen.queryByRole('navigation', { name: '격리 사유' })).toBeNull()
+})
+
 it('lets a missing asset use the existing recheck action after restoring the original file', async () => {
   render(<AssetCard asset={{ ...asset, status: 'missing', previewUrl: null }} variationDisabledReason={null} />)
   const button = screen.getByRole('button', { name: '다시 검사' })

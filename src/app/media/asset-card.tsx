@@ -92,6 +92,8 @@ export type AssetView = {
   /** 인물 사진에 나오는 사람 수 (one·multi) */
   people?: string | null
   peopleLabel?: string | null
+  /** 격리 사유 키 (격리된 사진만) */
+  whys?: string[]
   /** rejected 사유 등 */
   note: string | null
   /** 서명된 미리보기 URL. media/ 밖이거나 파일이 없으면 null */
