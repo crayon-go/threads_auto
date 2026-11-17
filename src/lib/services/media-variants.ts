@@ -249,7 +249,8 @@ export async function ensureVariation(
       await checkFile(edited.path, assertCurrent, staging)
       assertCurrent()
       // 휴대폰 사진처럼 마감한다 — C2PA(AI 생성 표시) 같은 메타데이터도 여기서 지워진다 (image-prep phoneFinish)
-      const fitted = await prepareImage(edited.path, staging, { phone: true })
+      // 원본에서 새로 만든 결과만 구도를 바꾼다 — 추가 변형은 이미 바꾼 변형본에서 고치므로 또 자르지 않는다
+      const fitted = await prepareImage(edited.path, staging, { phone: true, reframe: !refine })
       assertCurrent()
       await checkFile(fitted.path, assertCurrent, staging)
       assertCurrent()

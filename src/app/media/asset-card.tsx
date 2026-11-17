@@ -668,6 +668,23 @@ export function AssetCard({
 }
 
 /**
+ * 라이브러리 밖(보관한 사진)에서 같은 원본·변형 대조 창을 연다 (2026-11-17 사용자: 보관함도 라이브러리와 똑같이).
+ */
+export function VariantCompare(props: {
+  assetId: number
+  filename: string
+  originalUrl: string
+  variationUrl: string
+  activeVariantId: number
+  variants: VariantView[]
+  refineBlocked: string | null
+  onClose: () => void
+}) {
+  const variation = useVariationJob(props.assetId)
+  return <CompareDialog {...props} job={variation.job} elapsedSec={variation.elapsedSec} onQueued={variation.refresh} />
+}
+
+/**
  * 원본 vs 변형 대조. 인물 사진은 얼굴이 페르소나 얼굴로 제대로 바뀌었는지 사람이 직접 확인해야 하므로 나란히 크게 보여 준다
  * (겹쳐 놓는 슬라이더보다 차이 판단이 쉽다). 아래 줄은 이 사진의 변형 결과 전부이고, 누르면
  * 그 결과가 등록된 변형본이 된다. 마음에 안 드는 부분은 수정 요청을 적어 등록된 변형본에서

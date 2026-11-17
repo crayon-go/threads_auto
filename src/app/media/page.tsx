@@ -100,19 +100,48 @@ export default async function MediaPage({
         AND v.source_sha256=a.source_sha256 AND a.kind='image'
       WHERE a.deleted_at IS NULL AND a.set_aside_at IS NOT NULL ORDER BY a.set_aside_at DESC, a.id DESC`).all() as
       (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
+    // 라이브러리와 같은 원본·변형 대조 창에 쓸 변형 이력 (원본이 바뀌기 전 결과는 제외)
+    const asideHistory = new Map<number, MediaVariantRow[]>()
+    const imageIds = rows.filter((a) => a.kind === 'image' && a.variant_path).map((a) => a.id)
+    if (imageIds.length) {
+      for (const v of getDb().prepare(`SELECT v.* FROM media_variants v
+        JOIN media_assets a ON a.id=v.asset_id AND a.source_sha256=v.source_sha256
+        WHERE a.id IN (${imageIds.map(() => '?').join(',')}) ORDER BY v.id`).all(...imageIds) as MediaVariantRow[]) {
+        asideHistory.set(v.asset_id, [...(asideHistory.get(v.asset_id) ?? []), v])
+      }
+    }
     return <>
       <PageHeader title="보관한 사진" description={`${rows.length}개 · 글에 배정되지 않습니다`} />
       <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton></div>
+      <VariationTracker initial={variationProgress()}>
       <AsideMedia assets={rows.map((a) => {
         const file = a.variant_path ?? a.path
         const hash = a.variant_hash ?? a.source_sha256 ?? undefined
+        const history = asideHistory.get(a.id) ?? []
+        const compare = a.kind === 'image' && a.variant_path && a.active_variant_id ? {
+          originalUrl: mediaPreviewUrl(a.path, undefined, a.source_sha256 ?? undefined)!,
+          variationUrl: mediaPreviewUrl(a.variant_path, 900, a.variant_hash ?? undefined)!,
+          activeVariantId: a.active_variant_id,
+          variants: history.map((v, i) => ({
+            id: v.id,
+            thumbUrl: mediaPreviewUrl(v.path, 160, v.sha256),
+            url: mediaPreviewUrl(v.path, 900, v.sha256),
+            downloadUrl: mediaPreviewUrl(v.path, undefined, v.sha256),
+            downloadName: `사진${a.id}-결과${i + 1}${path.extname(v.path).toLowerCase()}`,
+            parentId: v.parent_variant_id,
+            guide: v.guide,
+            when: timeAgo(v.created_at),
+          })),
+        } : null
         return {
+          compare,
           id: a.id, filename: a.filename, kind: a.kind, when: timeAgo(a.set_aside_at), variant: a.variant_path !== null,
           previewUrl: mediaPreviewUrl(file, a.kind === 'image' ? 480 : undefined, hash),
           fullUrl: mediaPreviewUrl(file, undefined, hash),
           downloadName: `사진${a.id}-${a.variant_path ? '변형본' : '원본'}${path.extname(file).toLowerCase()}`,
         }
       })} />
+      </VariationTracker>
     </>
   }
   const view: ViewKey = params.view && Object.hasOwn(VIEWS, params.view) ? (params.view as ViewKey) : 'all'

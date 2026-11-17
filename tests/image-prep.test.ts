@@ -2,7 +2,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkImage, prepareForImageEdit, prepareImage, readImageInfo, readImageInfoWithDigest } from '../src/lib/media/image-prep'
+import { checkImage, phoneFinish, prepareForImageEdit, prepareImage, readImageInfo, readImageInfoWithDigest, reframeBox } from '../src/lib/media/image-prep'
 
 const disk = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
@@ -205,5 +205,30 @@ describe('phone finish (2026-11-17)', () => {
     // 단색 배경에 노이즈가 들어가 픽셀이 더는 모두 같지 않다
     const stats = await sharp(out).stats()
     expect(stats.channels[0].stdev).toBeGreaterThan(1)
+  })
+})
+
+describe('reframe (2026-11-17)', () => {
+  it('tilts 1-3 degrees and crops 5-12% without ever showing the blank corners from tilting', async () => {
+    for (const [w, h] of [[1086, 1448], [1254, 1254], [1440, 960]]) {
+      for (const seed of [0, 0.25, 0.5, 0.999]) {
+        let i = 0
+        const random = () => [seed, 1 - seed, seed / 2, 0.7, 0.3][i++ % 5]
+        const box = reframeBox(w, h, random)
+        expect(Math.abs(box.angle)).toBeGreaterThanOrEqual(1)
+        expect(Math.abs(box.angle)).toBeLessThanOrEqual(3)
+        // 원래 비율을 거의 유지한다
+        expect(Math.abs(box.extract.width / box.extract.height - w / h)).toBeLessThan(0.01)
+      }
+    }
+    // 흰 사진을 기울이고 잘라도 검은 모서리가 남지 않는다 (노이즈 ±6 만 있다)
+    const white = await sharp({ create: { width: 900, height: 1200, channels: 3, background: '#ffffff' } }).png().toBuffer()
+    for (let n = 0; n < 6; n++) {
+      const out = await phoneFinish(white, 900, Math.random, true)
+      let min = 255
+      for (let k = 0; k < out.data.length; k++) min = Math.min(min, out.data[k])
+      expect(min).toBeGreaterThan(230)
+      expect(out.raw.width).toBeLessThanOrEqual(900)
+    }
   })
 })

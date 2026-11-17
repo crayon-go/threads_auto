@@ -5,16 +5,21 @@ import { Download, Trash2, Undo2 } from 'lucide-react'
 import { Alert, Badge, Card } from '@/components/ui'
 import { Button, DownloadButton } from '@/components/button'
 import { deleteAsset, unsetAsideAction, type ActionResult } from './actions'
+import { VariantCompare, type VariantView } from './asset-card'
 
 export type AsideAssetView = {
   id: number; filename: string; kind: 'image' | 'video'; when: string; variant: boolean
   previewUrl: string | null; fullUrl: string | null; downloadName: string
+  /** 변형본이 있으면 라이브러리와 같은 원본·변형 대조 창을 연다 */
+  compare: { originalUrl: string; variationUrl: string; activeVariantId: number; variants: VariantView[] } | null
 }
 
 export function AsideMedia({ assets }: { assets: AsideAssetView[] }) {
   const [result, setResult] = useState<ActionResult | null>(null)
   const [busy, setBusy] = useState<{ id: number; action: 'restore' | 'delete' } | null>(null)
   const [pending, startTransition] = useTransition()
+  const [comparing, setComparing] = useState<number | null>(null)
+  const open = assets.find((a) => a.id === comparing && a.compare)
   function run(id: number, action: 'restore' | 'delete') {
     setBusy({ id, action })
     setResult(null)
@@ -34,7 +39,13 @@ export function AsideMedia({ assets }: { assets: AsideAssetView[] }) {
           {assets.map((asset) => (
             <li key={asset.id}><Card>
               <div className="flex aspect-square items-center justify-center overflow-hidden rounded-[var(--radius-md)] bg-muted">
-                {asset.previewUrl && asset.kind === 'image' ? (
+                {asset.previewUrl && asset.kind === 'image' && asset.compare ? (
+                  <button type="button" onClick={() => setComparing(asset.id)} className="h-full w-full cursor-zoom-in"
+                    aria-label={`${asset.filename} 원본과 비교`} title="눌러서 원본과 비교">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- signed local preview */}
+                    <img src={asset.previewUrl} alt={asset.filename} className="h-full w-full object-contain" />
+                  </button>
+                ) : asset.previewUrl && asset.kind === 'image' ? (
                   <a href={asset.fullUrl ?? asset.previewUrl} target="_blank" rel="noreferrer" className="h-full w-full" aria-label={`${asset.filename} 크게 보기`}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- signed local preview */}
                     <img src={asset.previewUrl} alt={asset.filename} className="h-full w-full object-contain" />
@@ -64,6 +75,11 @@ export function AsideMedia({ assets }: { assets: AsideAssetView[] }) {
           ))}
         </ul>
       )}
+      {open?.compare ? (
+        <VariantCompare assetId={open.id} filename={open.filename} originalUrl={open.compare.originalUrl}
+          variationUrl={open.compare.variationUrl} activeVariantId={open.compare.activeVariantId}
+          variants={open.compare.variants} refineBlocked={null} onClose={() => setComparing(null)} />
+      ) : null}
     </div>
   )
 }

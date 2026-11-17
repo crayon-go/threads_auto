@@ -150,7 +150,8 @@ export async function prepareImage(
   outDir: string,
   /** reencode — 규격에 맞아도 다시 저장한다. 원본을 게시용으로 쓸 때 위치·기기 같은 메타데이터를 지우려고 쓴다 */
   /** phone — AI 변형본을 휴대폰 사진처럼 마감한다 (phoneFinish 참고). reencode 를 포함한다 */
-  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean; phone?: boolean } = {},
+  /** reframe — phone 과 함께, 무작위로 조금 자르고 기울여 원본과 다른 구도로 만든다 (reframeBox 참고) */
+  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean; phone?: boolean; reframe?: boolean } = {},
 ): Promise<PreparedImage> {
   const maxWidth = opts.maxWidth ?? IMAGE_MAX_WIDTH
   const maxBytes = opts.maxBytes ?? IMAGE_MAX_BYTES
@@ -173,7 +174,7 @@ export async function prepareImage(
     }
 
     // 휴대폰 마감은 픽셀을 한 번만 만들고 품질만 바꿔 가며 저장한다
-    const phone = opts.phone ? await phoneFinish(input, Math.min(info.width, maxWidth)) : null
+    const phone = opts.phone ? await phoneFinish(input, Math.min(info.width, maxWidth), Math.random, opts.reframe) : null
     // JPEG 로 통일한다 — PNG 는 사진에서 용량이 커서 8MB 를 넘기기 쉽다.
     // sharp 는 withMetadata 없이는 EXIF·XMP·C2PA 를 옮기지 않는다 — 다시 저장하면 메타데이터가 지워진다.
     let output: Buffer | undefined
@@ -212,6 +213,33 @@ export async function prepareImage(
 }
 
 /**
+ * 원본과 다른 구도로 보이게 하는 자르기·기울이기 범위 (2026-11-17 사용자 결정).
+ *
+ * 이미지 모델은 "구도·각도를 조금 바꿔라" 를 거의 따르지 않았다 (10장 2차 시험에서 1차와 거의 같았다). 더 세게 시키면
+ * 사진 전체를 다시 그려 글자가 뭉개진다. 그래서 구도는 로컬에서 바꾼다 — 비용이 없고 글자를 다시 그리지 않는다.
+ * 1~3° 기울이고(방향 무작위), 기울여 생긴 빈 모서리가 안 보이도록 안쪽만 남긴 뒤, 다시 5~12% 를 무작위 위치에서 잘라 낸다.
+ */
+export function reframeBox(width: number, height: number, random: () => number = Math.random) {
+  const degrees = (1 + random() * 2) * (random() < 0.5 ? -1 : 1)
+  const t = Math.abs(degrees) * Math.PI / 180
+  // sharp 는 기울이면 캔버스를 키운다 — 원래 비율의 사각형이 빈 모서리 없이 들어가는 배율
+  const rotatedW = Math.ceil(width * Math.cos(t) + height * Math.sin(t))
+  const rotatedH = Math.ceil(width * Math.sin(t) + height * Math.cos(t))
+  const fit = Math.min(width / (width * Math.cos(t) + height * Math.sin(t)), height / (width * Math.sin(t) + height * Math.cos(t)))
+  const zoom = 1 - (0.05 + random() * 0.07)
+  const w = Math.max(1, Math.floor(width * fit * zoom))
+  const h = Math.max(1, Math.floor(height * fit * zoom))
+  // 안전한 안쪽 사각형 안에서 잘라 낼 위치를 무작위로 고른다
+  const innerW = Math.floor(width * fit)
+  const innerH = Math.floor(height * fit)
+  const innerLeft = Math.floor((rotatedW - innerW) / 2)
+  const innerTop = Math.floor((rotatedH - innerH) / 2)
+  const left = innerLeft + Math.floor(random() * Math.max(0, innerW - w))
+  const top = innerTop + Math.floor(random() * Math.max(0, innerH - h))
+  return { angle: degrees, extract: { left, top, width: w, height: h } }
+}
+
+/**
  * AI 변형본을 휴대폰으로 찍은 사진처럼 마감한다 (2026-11-17).
  *
  * 왜: gpt-image 결과 PNG 에는 OpenAI 의 C2PA 출처 정보(caBX 청크, "AI 생성")가 들어 있고, 규격 안이면 그대로 R2 에
@@ -219,9 +247,15 @@ export async function prepareImage(
  * 그래서 다시 저장해 메타데이터를 지우고, 채도를 조금 낮추고, 휴대폰 센서 같은 옅은 밝기 노이즈를 넣는다.
  * 값은 2026-10-05 셀카 실험(채도 0.93, 옅은 노이즈, JPEG)에서 가져와 조금 약하게 잡았다.
  */
-export async function phoneFinish(input: Buffer, width: number, random: () => number = Math.random) {
-  const { data, info } = await sharp(input, SHARP_INPUT_OPTIONS)
-    .rotate()
+export async function phoneFinish(input: Buffer, width: number, random: () => number = Math.random, reframe = false) {
+  let pipeline = sharp(input, SHARP_INPUT_OPTIONS).rotate()
+  if (reframe) {
+    const upright = await sharp(input, SHARP_INPUT_OPTIONS).rotate().toBuffer({ resolveWithObject: true })
+    const box = reframeBox(upright.info.width, upright.info.height, random)
+    // EXIF 회전을 먼저 픽셀에 반영한 버퍼에서 기울이고 잘라 낸다 — 회전으로 생긴 빈 모서리는 잘라 내는 범위 밖이다
+    pipeline = sharp(upright.data, SHARP_INPUT_OPTIONS).rotate(box.angle, { background: '#000' }).extract(box.extract)
+  }
+  const { data, info } = await pipeline
     .resize({ width, withoutEnlargement: true })
     .removeAlpha()
     .modulate({ saturation: 0.94 })
