@@ -434,6 +434,12 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'coupang_posts', 'hook', 'TEXT')
   },
+  // 54) 쿠팡글을 글 비율(N개 중 1개)에서 날짜 기준(N일에 M개)으로 바꾼다 (2026-11-17 사용자). 꺼 두었으면 꺼진 채로 두고,
+  //     켜져 있었으면 기본값(1일에 1개)으로 시작한다 — 하루 3~4개에 4개 중 1개면 하루 1개 남짓이었다.
+  (db) => {
+    db.prepare(`INSERT OR IGNORE INTO settings(key, value)
+      SELECT 'coupang_every_days', '0' FROM settings WHERE key='coupang_one_in' AND value='0'`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

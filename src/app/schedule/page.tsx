@@ -108,7 +108,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           switches={{ posts: settings.scheduler_enabled, replies: settings.reply_scheduler_enabled }}
           startHour={settings.active_hours_start} endHour={settings.active_hours_end} />
 
-        <CoupangPlan weekend={weekend} startHour={settings.active_hours_start} endHour={settings.active_hours_end} on={settings.coupang_one_in > 0} />
+        <CoupangPlan weekend={weekend} startHour={settings.active_hours_start} endHour={settings.active_hours_end} on={settings.coupang_every_days > 0} />
 
         {/* 시크릿을 뺀 뷰를 넘긴다 — props 는 HTML 에 평문 직렬화되므로 settings 원본은 금지 */}
         <ScheduleForm settings={publicSettings(settings)} version={scheduleEditVersion(settings)} />

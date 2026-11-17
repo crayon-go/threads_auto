@@ -526,7 +526,7 @@ it('schedule form rejects two slots 60 minutes apart in [08:00,09:00), but accep
   form.set('version', scheduleEditVersion(getSettings()))
   for (const [key, value] of Object.entries({
     posts_per_day_min: '2', posts_per_day_max: '2', active_hours_start: '8', active_hours_end: '9',
-    min_gap_minutes: '60', reply_check_interval_min: '60', question_post_ratio: '25', media_post_ratio: '50', crew_post_ratio: '30', coupang_one_in: '4', shari_every_days: '2',
+    min_gap_minutes: '60', reply_check_interval_min: '60', question_post_ratio: '25', media_post_ratio: '50', crew_post_ratio: '30', coupang_every_days: '2', coupang_count: '3', shari_every_days: '2',
     auto_publish: 'off', image_variation_enabled: 'on', image_variation_prompt: 'Synthetic variation instruction',
     media_screen_enabled: 'on', media_screen_extra_rules: 'Synthetic screening instruction',
     reply_auto_draft: 'on', reply_auto_publish: 'off', reply_lookback_days: '7',
@@ -539,7 +539,7 @@ it('schedule form rejects two slots 60 minutes apart in [08:00,09:00), but accep
   expect(await saveSchedule(null, form)).toMatchObject({ ok: true })
   expect(getSettings()).toMatchObject({
     posts_per_day_min: 2, posts_per_day_max: 2, active_hours_start: 8, active_hours_end: 9,
-    min_gap_minutes: 59, reply_check_interval_min: 60, question_post_ratio: 0.25, media_post_ratio: 0.5, crew_post_ratio: 0.3, coupang_one_in: 4, shari_every_days: 2,
+    min_gap_minutes: 59, reply_check_interval_min: 60, question_post_ratio: 0.25, media_post_ratio: 0.5, crew_post_ratio: 0.3, coupang_every_days: 2, coupang_count: 3, shari_every_days: 2,
     auto_publish: false, image_variation_enabled: true, image_variation_prompt: 'Synthetic variation instruction',
     media_screen_enabled: true, media_screen_extra_rules: 'Synthetic screening instruction',
     reply_auto_draft: true, reply_auto_publish: false, reply_lookback_days: 7,

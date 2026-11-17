@@ -9,7 +9,7 @@ import { db } from './setup'
 
 const scheduleFields = [
   'posts_per_day_min', 'posts_per_day_max', 'active_hours_start', 'active_hours_end',
-  'min_gap_minutes', 'reply_check_interval_min', 'question_post_ratio', 'media_post_ratio', 'crew_post_ratio', 'coupang_one_in', 'shari_every_days',
+  'min_gap_minutes', 'reply_check_interval_min', 'question_post_ratio', 'media_post_ratio', 'crew_post_ratio', 'coupang_every_days', 'coupang_count', 'shari_every_days',
   'auto_publish', 'image_variation_enabled', 'image_variation_prompt',
   'media_screen_enabled', 'media_screen_extra_rules',
   'reply_auto_draft', 'reply_auto_publish', 'reply_lookback_days',

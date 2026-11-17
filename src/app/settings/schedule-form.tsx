@@ -205,11 +205,16 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     <option value="3">3일에 1번</option>
                   </Select>
                 </Field>
-                <Field label="쿠팡글 비율" htmlFor="coupang_one_in" hint="최근 7일 합으로 맞춥니다. 시간대는 위 쿠팡 카드에">
-                  <Select id="coupang_one_in" name="coupang_one_in" defaultValue={String(settings.coupang_one_in)}>
-                    <option value="0">끔</option>
-                    {[2, 3, 4, 5].map((n) => <option key={n} value={n}>글 {n}개 중 1개</option>)}
-                  </Select>
+                <Field label="쿠팡글" htmlFor="coupang_every_days" hint="하루 글 수 안에서 날짜에 고르게 나눕니다. 시간대는 위 쿠팡 카드에">
+                  <div className="flex gap-2">
+                    <Select id="coupang_every_days" name="coupang_every_days" defaultValue={String(settings.coupang_every_days)}>
+                      <option value="0">끔</option>
+                      {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n}일에</option>)}
+                    </Select>
+                    <Select id="coupang_count" name="coupang_count" aria-label="쿠팡글 개수" defaultValue={String(settings.coupang_count)}>
+                      {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}개</option>)}
+                    </Select>
+                  </div>
                 </Field>
               </div>
             </Section>

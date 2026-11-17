@@ -18,10 +18,12 @@ export type Settings = {
   /** 일반글 중 승무원 시절 소재로 쓰는 비율 (0~1). 이 계정의 반응 좋은 글은 대부분 승무원 정체성 글이다 (2026-11-09 검토) */
   crew_post_ratio: number
   /**
-   * 쿠팡파트너스 상품글 비율 — 글 N개 중 1개 (0 이면 끈다). 하루 글 수가 적어도 최근 7일을 합쳐 이 비율을 맞춘다
-   * (2026-11-08 사용자: "1/3 또는 1/4"). 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts)
+   * 쿠팡파트너스 상품글 — `coupang_every_days` 일에 `coupang_count` 개 (일수 0 이면 끈다). 하루 글 수 안에서 놓고,
+   * 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts). 2026-11-17 사용자: 글 비율(N개 중 1개)은 바꾼 개수가 바로
+   * 반영되지 않아서 날짜 기준으로 바꿨다. 나누는 방식은 planner.ts coupangShare.
    */
-  coupang_one_in: number
+  coupang_every_days: number
+  coupang_count: number
   /** '스하리 N명 프로젝트' 글을 며칠에 한 번 올릴지 (0 이면 끈다). 점심 전후·저녁에 놓는다 (2026-11-10 사용자: 1~2일에 한 번) */
   shari_every_days: number
   image_variation_prompt: string
@@ -161,7 +163,8 @@ export const DEFAULT_SETTINGS: Settings = {
   question_post_ratio: 0.4, // 계정 활성화 단계에서는 답글을 부르는 질문글 비중을 높게 잡는다
   crew_post_ratio: 0.3,
   media_post_ratio: 0.6, // 사진이 있는 글이 노출에 유리하다. inbox 가 비면 자동으로 텍스트만
-  coupang_one_in: 3, // 글 3개 중 1개
+  coupang_every_days: 1, // 1일에
+  coupang_count: 1, // 1개
   shari_every_days: 2,
 
   image_variation_prompt:

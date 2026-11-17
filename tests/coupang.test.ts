@@ -76,9 +76,9 @@ describe('daily plan', () => {
     .map((r) => ({ kind: r.kind, minute: minuteOf(r.scheduled_at) }))
 
   it('puts the coupang share in the hours people shop most and fills the rest with normal posts', async () => {
-    // 2026-01-15 목요일 00:05 KST — 지난 기록 없음, 6개면 3개 중 1개 = 2개
+    // 2026-01-15 목요일 00:05 KST — 하루 6개 중 1일에 2개
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 3, shari_every_days: 0, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 1, coupang_count: 2, shari_every_days: 0, last_planned_date: '' })
     await planToday()
     const rows = plan()
     expect(rows).toHaveLength(6)
@@ -89,28 +89,70 @@ describe('daily plan', () => {
 
   describe('coupang share', () => {
     const dayStart = Date.parse('2026-01-14T15:00:00Z')
-    const share = (todayTotal: number, oneIn = 3, todayCoupang = 0) => coupangShare({ oneIn, dayStart, todayTotal, todayCoupang, max: todayTotal })
-    const past = (daysAgo: number, kind: string | null) => {
+    const share = (everyDays: number, count: number, max = 4, todayCoupang = 0) =>
+      coupangShare({ everyDays, count, dayStart, todayCoupang, max })
+    const past = (daysAgo: number, kind: string | null, status = 'published') => {
       const at = new Date(dayStart - daysAgo * 86_400_000 + 12 * 3_600_000).toISOString()
-      db.prepare("INSERT INTO posts(type,status,text,kind,published_at) VALUES ('post','published','지난 글',?,?)").run(kind, at)
+      db.prepare("INSERT INTO posts(type,status,text,kind,published_at) VALUES ('post',?,'지난 글',?,?)").run(status, kind, at)
+    }
+    /** days 일 동안 매일 계획을 세운 것처럼 하루씩 놓아 보고, 날마다 놓은 쿠팡글 수를 돌려준다 */
+    const simulate = (everyDays: number, count: number, days: number, max = 4) => {
+      const out: number[] = []
+      for (let d = 0; d < days; d++) {
+        const start = dayStart + d * 86_400_000
+        const n = coupangShare({ everyDays, count, dayStart: start, todayCoupang: 0, max })
+        for (let i = 0; i < n; i++) {
+          db.prepare("INSERT INTO posts(type,status,text,kind,published_at) VALUES ('post','published','쿠팡','coupang',?)")
+            .run(new Date(start + (12 + i) * 3_600_000).toISOString())
+        }
+        out.push(n)
+      }
+      return out
     }
 
-    it('keeps a one-post day normal and gives a four-post day one coupang post at 1/3 or 1/4', () => {
-      expect(share(1)).toBe(0)
-      expect(share(4, 3)).toBe(1)
-      expect(share(4, 4)).toBe(1)
-      expect(share(0)).toBe(0)
-      expect(share(5, 0)).toBe(0)
+    it('spreads M posts evenly over N days', () => {
+      expect(simulate(1, 1, 4)).toEqual([1, 1, 1, 1])
+      db.exec('DELETE FROM posts')
+      expect(simulate(2, 1, 6)).toEqual([1, 0, 1, 0, 1, 0])
+      db.exec('DELETE FROM posts')
+      expect(simulate(3, 3, 4)).toEqual([1, 1, 1, 1])
+      db.exec('DELETE FROM posts')
+      expect(simulate(2, 3, 4)).toEqual([2, 1, 2, 1])
+      db.exec('DELETE FROM posts')
+      expect(simulate(1, 2, 3)).toEqual([2, 2, 2])
+      db.exec('DELETE FROM posts')
+      const week = simulate(7, 3, 14)
+      expect(week.slice(0, 7)).toEqual([1, 0, 1, 0, 1, 0, 0])
+      // 어느 7일을 잘라 봐도 3개를 넘지 않는다
+      for (let i = 0; i + 7 <= week.length; i++) expect(week.slice(i, i + 7).reduce((a, b) => a + b)).toBeLessThanOrEqual(3)
     })
 
-    it('carries the leftover share over the last seven days', () => {
-      // 어제 5개 중 쿠팡 1개 (5/3 = 1.67 → 1). 오늘 5개면 합 10 → 3개여야 하니 오늘 2개
-      for (let i = 0; i < 4; i++) past(1, null)
-      past(1, 'coupang')
-      expect(share(5)).toBe(2)
-      // 일주일보다 오래된 글은 세지 않는다
-      for (let i = 0; i < 9; i++) past(8, null)
-      expect(share(5)).toBe(2)
+    it('raises the count from the next plan without making up for the past', () => {
+      // 일주일 내내 쿠팡글이 없었어도 1일에 1개로 바꾸면 하루 1개만
+      for (let d = 1; d <= 6; d++) past(d, null)
+      expect(share(1, 1)).toBe(1)
+      expect(share(2, 3)).toBe(2)
+    })
+
+    it('keeps the new spacing after lowering the count', () => {
+      // 어제 2개 올린 뒤 3일에 1개로 내리면 오늘·내일은 쉬고 사흘째에 1개
+      past(1, 'coupang'); past(1, 'coupang')
+      expect(share(3, 1)).toBe(0)
+      db.exec('DELETE FROM posts')
+      past(2, 'coupang')
+      expect(share(3, 1)).toBe(0)
+      db.exec('DELETE FROM posts')
+      past(3, 'coupang')
+      expect(share(3, 1)).toBe(1)
+    })
+
+    it('counts coupang posts already set for today, ignores rejected ones and caps at the open slots', () => {
+      expect(share(1, 2, 4, 1)).toBe(1)
+      expect(share(1, 3, 2)).toBe(2)
+      past(1, 'coupang', 'rejected')
+      expect(share(2, 1)).toBe(1)
+      expect(share(0, 1)).toBe(0)
+      expect(share(1, 1, 0)).toBe(0)
     })
   })
 
@@ -134,7 +176,7 @@ describe('daily plan', () => {
 
   it('does nothing for coupang when switched off', async () => {
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_one_in: 0, shari_every_days: 0, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 0, shari_every_days: 0, last_planned_date: '' })
     await planToday()
     expect(plan().map((r) => r.kind)).toEqual([null, null, null])
   })

@@ -49,25 +49,39 @@ function pickSlotMinutes(opts: {
   return chosen.sort((a, b) => a - b)
 }
 
-/** 비율을 맞추는 기간 — 하루 글 수가 들쭉날쭉해도 이 기간을 합쳐 글 N개 중 1개가 되게 한다 */
-export const COUPANG_BALANCE_DAYS = 7
-
 /**
- * 오늘 새로 놓을 쿠팡글 수 (2026-11-08 사용자: 쿠팡글은 1/3 또는 1/4).
- * 지난 6일 + 오늘 글을 합쳐 floor(합 / N) 개가 쿠팡글이 되도록 모자란 만큼만 놓는다.
- * 그래서 하루 1개인 날은 보통 일반글이고, 남는 몫은 다음 날로 넘어가 장기 비율이 맞는다.
+ * 오늘 새로 놓을 쿠팡글 수 — 'N일에 M개' (2026-11-17 사용자: 글 비율 대신 날짜 기준으로, 바꾼 개수가 바로 반영되게).
+ *
+ * 오늘로 끝나는 최근 j일(j = 1..N)마다 쿠팡글이 ceil(j·M/N) 개를 넘지 않는 한에서 최대한 놓는다.
+ * 그래서 M개가 N일에 고르게 퍼지고(7일에 3개 → 1·0·1·0·1·0·0, 2일에 3개 → 2·1·2·1),
+ * 개수를 올리면 다음 계획부터 바로 늘고, 내려도 직전 쿠팡글과의 간격을 지킨 뒤에 나온다.
+ * 지난 부족분을 몰아서 메우지 않는다 — 하루에 놓는 수는 ceil(M/N) 를 넘지 않는다.
  */
-export function coupangShare(opts: { oneIn: number; dayStart: number; todayTotal: number; todayCoupang: number; max: number }): number {
-  if (!Number.isInteger(opts.oneIn) || opts.oneIn < 2 || opts.max <= 0) return 0
-  const since = toIso(new Date(opts.dayStart - (COUPANG_BALANCE_DAYS - 1) * 86_400_000))
-  const until = toIso(new Date(opts.dayStart))
-  const past = getDb().prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(kind='coupang'),0) AS coupang FROM posts
-    WHERE type='post' AND status<>'rejected' AND text<>''
-      AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?)
-      AND julianday(COALESCE(published_at, scheduled_at, created_at)) < julianday(?)`)
-    .get(since, until) as { total: number; coupang: number }
-  const due = Math.floor((past.total + opts.todayTotal) / opts.oneIn) - past.coupang - opts.todayCoupang
-  return Math.max(0, Math.min(due, opts.max))
+export function coupangShare(opts: { everyDays: number; count: number; dayStart: number; todayCoupang: number; max: number }): number {
+  const { everyDays: n, count: m, dayStart } = opts
+  if (!Number.isInteger(n) || !Number.isInteger(m) || n < 1 || m < 1 || opts.max <= 0) return 0
+  // byDay[k] = k일 전(1..N-1) 쿠팡글 수. 한국 날짜로 나눈다 (dayStart 가 한국 자정)
+  const byDay = new Array<number>(n).fill(0)
+  if (n > 1) {
+    const rows = getDb().prepare(`SELECT COALESCE(published_at, scheduled_at, created_at) AS at FROM posts
+      WHERE type='post' AND kind='coupang' AND status<>'rejected' AND text<>''
+        AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?)
+        AND julianday(COALESCE(published_at, scheduled_at, created_at)) < julianday(?)`)
+      .all(toIso(new Date(dayStart - (n - 1) * 86_400_000)), toIso(new Date(dayStart))) as { at: string }[]
+    for (const { at } of rows) {
+      const t = parseDbTime(at)?.getTime()
+      if (t === undefined) continue
+      const k = Math.floor((dayStart - t) / 86_400_000) + 1
+      if (k >= 1 && k < n) byDay[k]++
+    }
+  }
+  let allowed = Infinity
+  let past = 0
+  for (let j = 1; j <= n; j++) {
+    if (j > 1) past += byDay[j - 1]
+    allowed = Math.min(allowed, Math.ceil((j * m) / n) - past - opts.todayCoupang)
+  }
+  return Math.max(0, Math.min(allowed, opts.max))
 }
 
 /** Commit one KST day's draw, slots and marker together, including zero-slot days. */
@@ -133,7 +147,7 @@ export async function planToday(): Promise<void> {
     // 쿠팡글은 사람들이 많이 볼 시간대(timing.ts)에 먼저 놓고, 남은 자리를 일반글로 채운다
     const gap = Math.max(1, gapMin)
     const coupangMinutes = pickCoupangMinutes({
-      count: coupangShare({ oneIn: settings.coupang_one_in, dayStart, todayTotal: count + need, todayCoupang: coupangToday, max: need }),
+      count: coupangShare({ everyDays: settings.coupang_every_days, count: settings.coupang_count, dayStart, todayCoupang: coupangToday, max: need }),
       weekend: isWeekend(dayKey),
       earliest: startMin,
       latest: endMin,
