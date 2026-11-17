@@ -204,13 +204,15 @@ it('gives the person view its own two-level categories and ignores scene keys le
   // 인물 사진에 붙은 풍경용 키는 인물 카테고리로 치지 않는다 (다시 분류 대상)
   expect(cats().getByRole('link', { name: '카테고리 없음 1' })).toBeDefined()
   expect(cats().queryByRole('link', { name: /패션/ })).toBeNull()
-  expect(screen.getByText('기내 근무 · 미주')).toBeDefined()
+  // 인물 메뉴에는 지역이 없다 (2026-11-18 사용자)
+  expect(screen.getByText('기내 근무')).toBeDefined()
+  expect(screen.queryByText('기내 근무 · 미주')).toBeNull()
 
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', cat: 'work' }) }))
   const sub = within(screen.getByRole('navigation', { name: '세부 카테고리' }))
   expect(sub.getByRole('link', { name: '동료와 함께 1' }).getAttribute('href')).toBe('/media?view=person&cat=crew_group')
   expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(2)
-  expect(within(screen.getByRole('navigation', { name: '지역' })).getByRole('link', { name: '미주 1' })).toBeDefined()
+  expect(screen.queryByRole('navigation', { name: '지역' })).toBeNull()
 
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', cat: 'fashion' }) }))
   expect(cats().getByRole('link', { name: '전체 3' }).getAttribute('aria-current')).toBe('page')

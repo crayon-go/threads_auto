@@ -357,7 +357,7 @@ export function AssetCard({
           {screen ? <Badge tone={screen.tone}>{screen.label}</Badge> : null}
           {asset.subject === 'person' ? (
             <Badge tone="info" icon={UserRound}>
-              {asset.categoryLabel ?? '인물'}{asset.regionLabel ? ` · ${asset.regionLabel}` : ''}
+              {asset.categoryLabel ?? '인물'}
             </Badge>
           ) : asset.subject === 'scene' ? (
             <Badge tone="neutral" icon={Mountain}>

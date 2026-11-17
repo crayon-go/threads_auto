@@ -161,7 +161,9 @@ export default async function MediaPage({
   const catName = (c: string): string =>
     c === 'none' ? '카테고리 없음'
       : groups.find((g) => g.key === c)?.label ?? categoryLabel(c, subjectKey) ?? c
-  const region = isScene && params.region && (isRegionKey(params.region) || params.region === 'none') ? params.region : null
+  // 지역은 인물 없는 사진에만 쓴다 — 인물 메뉴에는 필요 없다 (2026-11-18 사용자)
+  const withRegion = view === 'scene'
+  const region = withRegion && params.region && (isRegionKey(params.region) || params.region === 'none') ? params.region : null
   const regionName = (r: string): string => r === 'none' ? '지역 안 매김' : REGIONS[r as keyof typeof REGIONS] ?? r
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
   const onlyFilledCats = params.cats === 'has'
@@ -279,7 +281,7 @@ export default async function MediaPage({
   // 전체에서 세면 해외여행에 없는 '그 외 아시아 1' 이 보이고, 누르면 빈 화면이 됐다
   const regionCounts = new Map<string, number>()
   const inCategory = shown.length
-  if (isScene) for (const v of shown) regionCounts.set(v.region ?? 'none', (regionCounts.get(v.region ?? 'none') ?? 0) + 1)
+  if (withRegion) for (const v of shown) regionCounts.set(v.region ?? 'none', (regionCounts.get(v.region ?? 'none') ?? 0) + 1)
   if (region) shown = shown.filter((v) => (v.region ?? 'none') === region)
 
   // 변형 필터 — 현재 화면(인물·카테고리 필터 적용 뒤)의 사진 중에서 센다
@@ -320,7 +322,7 @@ export default async function MediaPage({
     const nextCat = patch.cat === undefined ? cat : patch.cat
     if (hasCats && nextCat) q.set('cat', nextCat)
     const nextRegion = patch.region === undefined ? region : patch.region
-    if (isScene && nextRegion) q.set('region', nextRegion)
+    if (withRegion && nextRegion) q.set('region', nextRegion)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
     if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
@@ -505,8 +507,8 @@ export default async function MediaPage({
                   </div>
                 </nav>
               ) : null}
-              {/* 찍은 곳 — 고른 카테고리 안에서 거른다 ("식사" 안의 "일본") */}
-              {isScene ? (
+              {/* 찍은 곳 — 고른 카테고리 안에서 거른다 ("식사" 안의 "일본"). 인물 없는 사진에만 */}
+              {withRegion ? (
                 <nav aria-label="지역" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">지역</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
