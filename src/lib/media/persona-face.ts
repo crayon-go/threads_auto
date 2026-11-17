@@ -21,6 +21,9 @@ const UNIFORM_CATEGORIES = new Set(['crew_cabin', 'crew_lavatory', 'crew_airport
  */
 export const CABIN_CATEGORIES = new Set(['crew_cabin', 'crew_lavatory'])
 
+/** 배경을 고정할 수 있는 사진 — 톤만 로컬에서 아주 조금 바꾼다. 동료 사진은 기내일 때만 고정하지만 톤은 같이 바꾼다 */
+export const TONE_ONLY_CATEGORIES = new Set(['crew_cabin', 'crew_lavatory', 'crew_group'])
+
 export function personaFacePrompt(category: string | null): string {
   const uniform = category ? UNIFORM_CATEGORIES.has(category) : false
   const cabin = category ? CABIN_CATEGORIES.has(category) : false
@@ -28,6 +31,8 @@ export function personaFacePrompt(category: string | null): string {
     '첫 번째 이미지가 고칠 사진입니다. 두 번째부터 네 번째 이미지는 모두 같은 한 사람의 얼굴 기준 사진입니다.',
     '첫 번째 사진 속 주인공의 얼굴을 기준 사진의 그 사람 얼굴로 바꾸세요. 얼굴형, 눈, 코, 입, 눈썹, 피부톤이 기준 사진과 같은 사람으로 보여야 합니다.',
     '기준 사진의 옷, 배경, 조명, 표정, 머리 모양은 가져오지 마세요. 얼굴의 생김새만 가져옵니다.',
+    // 2026-11-18: 다리·몸·팔만 나온 사진도 인물 사진으로 들어온다
+    '첫 번째 사진에 얼굴이 아예 없으면(다리, 몸, 팔, 손만 나오면) 얼굴을 새로 그려 넣지 마세요. 그때는 아래 규칙만 지킵니다.',
     '',
     '바꾸지 말 것:',
     '- 옷, 승무원 사원증·명찰, 캐리어·가방, 시계, 폰과 폰 케이스, 액세서리',
@@ -37,7 +42,11 @@ export function personaFacePrompt(category: string | null): string {
     '- 사진 속 다른 사람. 주인공만 바꿉니다.',
     '',
     // 2026-11-17 사용자: 너무 그대로면 원본과 같은 사진으로 알아본다 — 구도·각도·자세를 '조금' 바꾼다
-    ...(cabin ? [
+    ...(category === 'crew_group' ? [
+      // 동료 사진은 장소가 아니라 인원으로 나눈 칸이라, 기내인지는 사진을 보고 정한다 (2026-11-18 사용자)
+      '이 사진이 비행기 안(갤리, 통로, 좌석, 기내 화장실, 점프싯)이면: 배경은 한 군데도 바꾸지 말고 구도와 각도도 원본 그대로 두세요. 기종마다 기내 구조가 정해져 있어서 조금만 달라져도 실제 기내가 아니게 됩니다. 자세만 어색하지 않을 만큼 조금 바꿔도 됩니다.',
+      '비행기 밖이면: 배경의 작은 소품 일부를 비슷한 종류의 다른 것으로, 구도와 각도와 자세를 조금 바꿔도 됩니다.',
+    ] : cabin ? [
       '배경은 한 군데도 바꾸지 마세요: 비행기 안입니다. 기종마다 갤리, 카트, 좌석, 문, 점프싯, 화장실 세면대와 거울, 패널, 안내 스티커의 모양과 위치가 정해져 있어서 조금만 달라져도 실제 기내가 아니게 됩니다.',
       '구도와 각도도 원본 그대로 두세요.',
       '바꿔도 되는 것: 자세를 어색하지 않을 만큼 조금 — 고개 기울기, 어깨와 팔의 위치 정도. 손이 폰이나 물건을 잡고 있으면 잡은 채로 둡니다',

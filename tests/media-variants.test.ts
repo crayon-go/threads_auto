@@ -34,7 +34,7 @@ vi.mock('@/lib/media/paths', () => ({
 }))
 vi.mock('@/lib/media/spec', () => ({ IMAGE_MAX_WIDTH: 1440, IMAGE_MAX_BYTES: 8 * 1024 * 1024 }))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
-vi.mock('@/lib/media/persona-face', () => ({ PERSONA_FACE_REFS: ['/synthetic/studio/persona/face-a.png'], personaFacePrompt: (c: string | null) => `PERSONA FACE ${c}` }))
+vi.mock('@/lib/media/persona-face', () => ({ TONE_ONLY_CATEGORIES: new Set(['crew_cabin']), PERSONA_FACE_REFS: ['/synthetic/studio/persona/face-a.png'], personaFacePrompt: (c: string | null) => `PERSONA FACE ${c}` }))
 vi.mock('@/lib/media/image-prep', () => ({
   prepareImage: state.prepare, prepareForImageEdit: state.prepareEdit, readImageInfoWithDigest: state.info,
   checkImage: (info: { width: number }) => info.width < 320 ? '이미지 폭이 너무 작습니다.' : null,

@@ -151,7 +151,8 @@ export async function prepareImage(
   /** reencode — 규격에 맞아도 다시 저장한다. 원본을 게시용으로 쓸 때 위치·기기 같은 메타데이터를 지우려고 쓴다 */
   /** phone — AI 변형본을 휴대폰 사진처럼 마감한다 (phoneFinish 참고). reencode 를 포함한다 */
   /** reframe — phone 과 함께, 무작위로 조금 자르고 기울여 원본과 다른 구도로 만든다 (reframeBox 참고) */
-  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean; phone?: boolean; reframe?: boolean } = {},
+  /** tone — phone 과 함께, 사진 전체의 색온도·밝기를 반대쪽으로 아주 조금 옮긴다 (toneShift 참고) */
+  opts: { maxWidth?: number; maxBytes?: number; reencode?: boolean; phone?: boolean; reframe?: boolean; tone?: boolean } = {},
 ): Promise<PreparedImage> {
   const maxWidth = opts.maxWidth ?? IMAGE_MAX_WIDTH
   const maxBytes = opts.maxBytes ?? IMAGE_MAX_BYTES
@@ -174,7 +175,7 @@ export async function prepareImage(
     }
 
     // 휴대폰 마감은 픽셀을 한 번만 만들고 품질만 바꿔 가며 저장한다
-    const phone = opts.phone ? await phoneFinish(input, Math.min(info.width, maxWidth), Math.random, opts.reframe) : null
+    const phone = opts.phone ? await phoneFinish(input, Math.min(info.width, maxWidth), Math.random, opts.reframe, opts.tone) : null
     // JPEG 로 통일한다 — PNG 는 사진에서 용량이 커서 8MB 를 넘기기 쉽다.
     // sharp 는 withMetadata 없이는 EXIF·XMP·C2PA 를 옮기지 않는다 — 다시 저장하면 메타데이터가 지워진다.
     let output: Buffer | undefined
@@ -240,6 +241,27 @@ export function reframeBox(width: number, height: number, random: () => number =
 }
 
 /**
+ * 사진 전체의 톤을 아주 조금 바꾼다 (2026-11-18 사용자: 배경을 못 바꾸는 기내 사진은 톤만 살짝).
+ * 평균 색온도와 밝기를 재서 반대쪽으로 옮긴다 — 따뜻하면 조금 덜 따뜻하게, 밝으면 조금 덜 밝게, 어두우면 조금 밝게.
+ * 치우침이 없으면 어느 쪽으로든 아주 조금. 색은 1~3%, 밝기는 2~5% 안에서 움직인다.
+ * @returns 채널별 곱할 값
+ */
+export function toneShift(data: Uint8Array | Buffer, channels: number, random: () => number = Math.random) {
+  let r = 0, g = 0, b = 0, n = 0
+  // 4픽셀마다 하나씩 재도 평균은 충분하다
+  for (let i = 0; i < data.length; i += channels * 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++ }
+  r /= n || 1; g /= n || 1; b /= n || 1
+  const warmth = (r - b) / 255
+  const light = 0.299 * r + 0.587 * g + 0.114 * b
+  const k = 0.01 + random() * 0.02
+  const warmDir = warmth > 0.03 ? -1 : warmth < -0.03 ? 1 : random() < 0.5 ? -1 : 1
+  const bright = 0.02 + random() * 0.03
+  const lightDir = light > 150 ? -1 : light < 90 ? 1 : random() < 0.5 ? -0.5 : 0.5
+  const scale = 1 + lightDir * bright
+  return { r: (1 + warmDir * k) * scale, g: scale, b: (1 - warmDir * k) * scale }
+}
+
+/**
  * AI 변형본을 휴대폰으로 찍은 사진처럼 마감한다 (2026-11-17).
  *
  * 왜: gpt-image 결과 PNG 에는 OpenAI 의 C2PA 출처 정보(caBX 청크, "AI 생성")가 들어 있고, 규격 안이면 그대로 R2 에
@@ -247,7 +269,7 @@ export function reframeBox(width: number, height: number, random: () => number =
  * 그래서 다시 저장해 메타데이터를 지우고, 채도를 조금 낮추고, 휴대폰 센서 같은 옅은 밝기 노이즈를 넣는다.
  * 값은 2026-10-05 셀카 실험(채도 0.93, 옅은 노이즈, JPEG)에서 가져와 조금 약하게 잡았다.
  */
-export async function phoneFinish(input: Buffer, width: number, random: () => number = Math.random, reframe = false) {
+export async function phoneFinish(input: Buffer, width: number, random: () => number = Math.random, reframe = false, tone = false) {
   let pipeline = sharp(input, SHARP_INPUT_OPTIONS).rotate()
   if (reframe) {
     const upright = await sharp(input, SHARP_INPUT_OPTIONS).rotate().toBuffer({ resolveWithObject: true })
@@ -262,8 +284,16 @@ export async function phoneFinish(input: Buffer, width: number, random: () => nu
     .raw()
     .timeout({ seconds: IMAGE_TRANSFORM_TIMEOUT_SECONDS })
     .toBuffer({ resolveWithObject: true })
-  // 밝기 노이즈 — 픽셀마다 RGB 에 같은 값을 더한다 (색 노이즈는 디지털 티가 난다). 삼각 분포, 대략 ±6
   const channels = info.channels
+  if (tone) {
+    const t = toneShift(data, channels, random)
+    for (let i = 0; i < data.length; i += channels) {
+      data[i] = Math.max(0, Math.min(255, Math.round(data[i] * t.r)))
+      data[i + 1] = Math.max(0, Math.min(255, Math.round(data[i + 1] * t.g)))
+      data[i + 2] = Math.max(0, Math.min(255, Math.round(data[i + 2] * t.b)))
+    }
+  }
+  // 밝기 노이즈 — 픽셀마다 RGB 에 같은 값을 더한다 (색 노이즈는 디지털 티가 난다). 삼각 분포, 대략 ±6
   for (let i = 0; i < data.length; i += channels) {
     const d = Math.round((random() + random() - 1) * 6)
     for (let c = 0; c < 3; c++) data[i + c] = Math.max(0, Math.min(255, data[i + c] + d))

@@ -2,7 +2,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkImage, phoneFinish, prepareForImageEdit, prepareImage, readImageInfo, readImageInfoWithDigest, reframeBox } from '../src/lib/media/image-prep'
+import { checkImage, phoneFinish, prepareForImageEdit, prepareImage, readImageInfo, readImageInfoWithDigest, reframeBox, toneShift } from '../src/lib/media/image-prep'
 
 const disk = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
@@ -229,6 +229,21 @@ describe('reframe (2026-11-17)', () => {
       for (let k = 0; k < out.data.length; k++) min = Math.min(min, out.data[k])
       expect(min).toBeGreaterThan(230)
       expect(out.raw.width).toBeLessThanOrEqual(900)
+    }
+  })
+})
+
+describe('tone shift (2026-11-18)', () => {
+  const fill = (r: number, g: number, b: number) => Buffer.from(Array.from({ length: 300 }, (_, i) => [r, g, b][i % 3]))
+  it('pulls a warm bright photo slightly cooler and darker, a dark cool one slightly warmer and brighter, only by a few percent', () => {
+    const warm = toneShift(fill(220, 180, 140), 3, () => 0.5)
+    expect(warm.r).toBeLessThan(warm.b)
+    expect(warm.g).toBeLessThan(1)
+    const cool = toneShift(fill(50, 70, 110), 3, () => 0.5)
+    expect(cool.r).toBeGreaterThan(cool.b)
+    expect(cool.g).toBeGreaterThan(1)
+    for (const t of [warm, cool, toneShift(fill(128, 128, 128), 3)]) {
+      for (const v of [t.r, t.g, t.b]) { expect(v).toBeGreaterThan(0.92); expect(v).toBeLessThan(1.08) }
     }
   })
 })

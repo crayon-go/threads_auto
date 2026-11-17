@@ -134,7 +134,7 @@ export function isRegionKey(v: unknown): v is RegionKey {
 }
 
 /** 인물 사진에 사람이 몇 명 나오는지 (2026-11-18 사용자). NULL 은 아직 안 매김 */
-export const PEOPLE_COUNTS = { one: '1명', multi: '2명 이상' } as const
+export const PEOPLE_COUNTS = { one: '1명', multi: '2명 이상', faceless: '얼굴 없음' } as const
 export type PeopleKey = keyof typeof PEOPLE_COUNTS
 export const PEOPLE_KEYS = Object.keys(PEOPLE_COUNTS) as PeopleKey[]
 export function isPeopleKey(v: unknown): v is PeopleKey {

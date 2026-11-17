@@ -131,8 +131,9 @@ const CATEGORY_GUIDE = [
   '  간판·메뉴·표지판의 글자와 언어, 알려진 명소, 화폐, 차량·도로처럼 사진에 보이는 근거가 있을 때만 정한다.',
   '  집 안·음식 클로즈업·동물처럼 어디인지 근거가 없으면 unknown. 짐작해서 kr 로 채우지 않는다.',
   '',
-  '인물 사진이면 나오는 사람 수(people)도 매긴다: one(1명) / multi(2명 이상).',
+  '인물 사진이면 나오는 사람 수(people)도 매긴다: one(1명) / multi(2명 이상) / faceless(얼굴 없음).',
   '  사진의 주인공으로 함께 찍힌 사람을 센다. 거울에 비친 본인은 한 명으로 세고, 멀리 작게 지나가는 행인은 세지 않는다.',
+  '  얼굴이 사진에 아예 없고 다리·몸·팔·손만 나오면 faceless. 뒷모습이거나 폰·마스크로 얼굴을 가린 셀카는 얼굴이 있는 사진이라 one/multi 로 센다.',
 ].join('\n')
 
 const VERDICT_SCHEMA = {
@@ -147,7 +148,7 @@ const VERDICT_SCHEMA = {
     reason: { type: 'string', description: '판단 근거 한 문장 (한국어). 사진에서 본 것을 구체적으로 적는다' },
     category: { type: 'string', enum: [...CATEGORY_KEYS, ...PERSON_CATEGORY_KEYS], description: '사진 주제 카테고리 키 (인물 사진이면 인물용 키)' },
     region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
-    people: { type: 'string', enum: ['one', 'multi'], description: '인물 사진에 나오는 사람 수 — 1명이면 one, 2명 이상이면 multi. 인물 없는 사진이면 생략' },
+    people: { type: 'string', enum: ['one', 'multi', 'faceless'], description: '인물 사진에 나오는 사람 수 — 1명이면 one, 2명 이상이면 multi, 얼굴이 아예 없고 다리·몸·팔만 나오면 faceless. 인물 없는 사진이면 생략' },
     text_only: { type: 'boolean', description: 'ai_look 사유가 글자(명찰·스티커·로고·간판·안내문)가 뭉개지거나 바뀐 것뿐이면 true. 그 밖의 흔적이 있거나 ai_look 이 아니면 false' },
   },
   required: ['verdict', 'flags', 'reason', 'category', 'region'],
@@ -745,7 +746,7 @@ const CLASSIFY_SCHEMA = {
   properties: {
     category: { type: 'string', enum: [...CATEGORY_KEYS, ...PERSON_CATEGORY_KEYS], description: '사진 주제 카테고리 키 (인물 사진이면 인물용 키)' },
     region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
-    people: { type: 'string', enum: ['one', 'multi'], description: '인물 사진에 나오는 사람 수 — 1명이면 one, 2명 이상이면 multi. 인물 없는 사진이면 생략' },
+    people: { type: 'string', enum: ['one', 'multi', 'faceless'], description: '인물 사진에 나오는 사람 수 — 1명이면 one, 2명 이상이면 multi, 얼굴이 아예 없고 다리·몸·팔만 나오면 faceless. 인물 없는 사진이면 생략' },
   },
   required: ['category', 'region'],
 }

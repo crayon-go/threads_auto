@@ -6,7 +6,7 @@ import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
 import { GENERATED_DIR, GENERATED_DIRS, generatedDir, isInsideMedia, mediaFolderOf } from '@/lib/media/paths'
-import { PERSONA_FACE_REFS, personaFacePrompt } from '@/lib/media/persona-face'
+import { PERSONA_FACE_REFS, TONE_ONLY_CATEGORIES, personaFacePrompt } from '@/lib/media/persona-face'
 import { refinePrompt, withRealismGuard } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
@@ -250,7 +250,9 @@ export async function ensureVariation(
       assertCurrent()
       // 휴대폰 사진처럼 마감한다 — C2PA(AI 생성 표시) 같은 메타데이터도 여기서 지워진다 (image-prep phoneFinish)
       // 원본에서 새로 만든 결과만 구도를 바꾼다 — 추가 변형은 이미 바꾼 변형본에서 고치므로 또 자르지 않는다
-      const fitted = await prepareImage(edited.path, staging, { phone: true, reframe: !refine })
+      // 기내처럼 배경을 고정한 사진은 톤만 아주 조금 바꾼다
+      const tone = !refine && snapshot.subject === 'person' && TONE_ONLY_CATEGORIES.has(snapshot.category ?? '')
+      const fitted = await prepareImage(edited.path, staging, { phone: true, reframe: !refine, tone })
       assertCurrent()
       await checkFile(fitted.path, assertCurrent, staging)
       assertCurrent()

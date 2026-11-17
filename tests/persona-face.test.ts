@@ -17,3 +17,10 @@ it('keeps the cabin background and framing for in-flight photos, but lets other 
     expect(p).not.toContain('배경은 한 군데도 바꾸지 마세요')
   }
 })
+
+it('fixes the background of crew photos only when they were taken on board, and never draws a face into a body-only shot (2026-11-18)', () => {
+  const group = personaFacePrompt('crew_group')
+  expect(group).toContain('이 사진이 비행기 안')
+  expect(group).toContain('비행기 밖이면')
+  for (const cat of ['crew_cabin', 'crew_group', 'casual_selfie']) expect(personaFacePrompt(cat)).toContain('얼굴을 새로 그려 넣지 마세요')
+})
