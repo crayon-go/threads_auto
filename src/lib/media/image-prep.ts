@@ -218,16 +218,17 @@ export async function prepareImage(
  *
  * 이미지 모델은 "구도·각도를 조금 바꿔라" 를 거의 따르지 않았다 (10장 2차 시험에서 1차와 거의 같았다). 더 세게 시키면
  * 사진 전체를 다시 그려 글자가 뭉개진다. 그래서 구도는 로컬에서 바꾼다 — 비용이 없고 글자를 다시 그리지 않는다.
- * 1~3° 기울이고(방향 무작위), 기울여 생긴 빈 모서리가 안 보이도록 안쪽만 남긴 뒤, 다시 5~12% 를 무작위 위치에서 잘라 낸다.
+ * 0.3~1.2° 기울이고(방향 무작위), 기울여 생긴 빈 모서리가 안 보이도록 안쪽만 남긴 뒤, 다시 2~5% 를 무작위 위치에서 잘라 낸다.
+ * (2026-11-18 사용자: 1~3°·5~12% 는 심했다 — 기울이면 모서리 때문에 더 잘려서 세로 사진은 최대 18% 가까이 잘렸다. 지금은 약 3~7%)
  */
 export function reframeBox(width: number, height: number, random: () => number = Math.random) {
-  const degrees = (1 + random() * 2) * (random() < 0.5 ? -1 : 1)
+  const degrees = (0.3 + random() * 0.9) * (random() < 0.5 ? -1 : 1)
   const t = Math.abs(degrees) * Math.PI / 180
   // sharp 는 기울이면 캔버스를 키운다 — 원래 비율의 사각형이 빈 모서리 없이 들어가는 배율
   const rotatedW = Math.ceil(width * Math.cos(t) + height * Math.sin(t))
   const rotatedH = Math.ceil(width * Math.sin(t) + height * Math.cos(t))
   const fit = Math.min(width / (width * Math.cos(t) + height * Math.sin(t)), height / (width * Math.sin(t) + height * Math.cos(t)))
-  const zoom = 1 - (0.05 + random() * 0.07)
+  const zoom = 1 - (0.02 + random() * 0.03)
   const w = Math.max(1, Math.floor(width * fit * zoom))
   const h = Math.max(1, Math.floor(height * fit * zoom))
   // 안전한 안쪽 사각형 안에서 잘라 낼 위치를 무작위로 고른다
