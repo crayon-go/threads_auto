@@ -218,6 +218,26 @@ it('gives the person view its own two-level categories and ignores scene keys le
   expect(cats().getByRole('link', { name: '전체 3' }).getAttribute('aria-current')).toBe('page')
 })
 
+it('lets the person view filter by how many people are in the photo (2026-11-18)', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, subject: 'person', category: 'crew_cabin', people: 'one' },
+    { ...row, id: 2, subject: 'person', filename: 'b.jpg', category: 'crew_group', people: 'multi' },
+    { ...row, id: 3, subject: 'person', filename: 'c.jpg', category: 'crew_cabin', people: null },
+  ])
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
+  const nav = () => within(screen.getByRole('navigation', { name: '인원' }))
+  expect(nav().getByRole('link', { name: '1명 1' }).getAttribute('href')).toBe('/media?view=person&people=one')
+  expect(nav().getByRole('link', { name: '2명 이상 1' })).toBeDefined()
+  expect(nav().getByRole('link', { name: '아직 안 매김 1' })).toBeDefined()
+  expect(screen.getByText('기내 근무 · 1명')).toBeDefined()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', people: 'multi' }) }))
+  expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(1)
+  // 인원은 인물 없는 사진에는 없다
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
+  expect(screen.queryByRole('navigation', { name: '인원' })).toBeNull()
+})
+
 it('lets a missing asset use the existing recheck action after restoring the original file', async () => {
   render(<AssetCard asset={{ ...asset, status: 'missing', previewUrl: null }} variationDisabledReason={null} />)
   const button = screen.getByRole('button', { name: '다시 검사' })

@@ -133,6 +133,14 @@ export function isRegionKey(v: unknown): v is RegionKey {
   return typeof v === 'string' && Object.hasOwn(REGIONS, v)
 }
 
+/** 인물 사진에 사람이 몇 명 나오는지 (2026-11-18 사용자). NULL 은 아직 안 매김 */
+export const PEOPLE_COUNTS = { one: '1명', multi: '2명 이상' } as const
+export type PeopleKey = keyof typeof PEOPLE_COUNTS
+export const PEOPLE_KEYS = Object.keys(PEOPLE_COUNTS) as PeopleKey[]
+export function isPeopleKey(v: unknown): v is PeopleKey {
+  return typeof v === 'string' && Object.hasOwn(PEOPLE_COUNTS, v)
+}
+
 /** 화면용 지역 라벨. 모름·미분류는 null (배지를 달지 않는다) */
 export function regionLabel(key: string | null): string | null {
   return isRegionKey(key) && key !== 'unknown' ? REGIONS[key] : null

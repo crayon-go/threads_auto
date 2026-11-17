@@ -372,6 +372,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
   category     TEXT,
   -- 찍은 곳 키 (REGIONS). NULL: 아직 안 매김 / 'unknown': 봤지만 사진에 근거가 없음
   region       TEXT,
+  -- 인물 사진에 나오는 사람 수: one(1명) / multi(2명 이상). NULL 은 아직 안 매김 (2026-11-18)
+  people       TEXT,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   used_at      TEXT,
   source_sha256 TEXT,

@@ -89,6 +89,9 @@ export type AssetView = {
   region?: string | null
   /** 찍은 곳 한글 라벨. 모르거나 안 매겼으면 null */
   regionLabel?: string | null
+  /** 인물 사진에 나오는 사람 수 (one·multi) */
+  people?: string | null
+  peopleLabel?: string | null
   /** rejected 사유 등 */
   note: string | null
   /** 서명된 미리보기 URL. media/ 밖이거나 파일이 없으면 null */
@@ -357,7 +360,7 @@ export function AssetCard({
           {screen ? <Badge tone={screen.tone}>{screen.label}</Badge> : null}
           {asset.subject === 'person' ? (
             <Badge tone="info" icon={UserRound}>
-              {asset.categoryLabel ?? '인물'}
+              {asset.categoryLabel ?? '인물'}{asset.peopleLabel ? ` · ${asset.peopleLabel}` : ''}
             </Badge>
           ) : asset.subject === 'scene' ? (
             <Badge tone="neutral" icon={Mountain}>

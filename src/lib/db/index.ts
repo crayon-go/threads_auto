@@ -445,6 +445,10 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'persona_remake', 'INTEGER NOT NULL DEFAULT 0')
   },
+  // 56) 인물 사진에 나오는 사람 수 — 1명 / 2명 이상 (2026-11-18 사용자). 검사와 분류가 같이 매긴다
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'people', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

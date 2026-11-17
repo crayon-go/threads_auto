@@ -660,6 +660,21 @@ describe('source identity and screening CAS', () => {
     expect(mock.files).toEqual(files)
   })
 
+  it('records how many people a person photo shows, and never for scene photos (2026-11-18)', async () => {
+    const person = addAsset('person.png', 'inbox_person')
+    const scene = addAsset('scene.png')
+    db.prepare("UPDATE media_assets SET screen_state='pending', subject='person', category='crew_group' WHERE id=?").run(person)
+    db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(scene)
+    mock.ai.mockResolvedValueOnce({ verdict: 'pass', flags: [], reason: '동료 둘', category: 'crew_group', people: 'multi' })
+    await screener.screenAsset(asset(person))
+    mock.ai.mockResolvedValueOnce({ verdict: 'pass', flags: [], reason: '음식', category: 'food_korean', people: 'one' })
+    await screener.screenAsset(asset(scene))
+    expect(asset(person).people).toBe('multi')
+    expect(asset(scene).people).toBeNull()
+    const [, , , options] = mock.ai.mock.calls.at(-1) as [string, unknown, unknown, { system: string }]
+    expect(options.system).toContain('나오는 사람 수(people)')
+  })
+
   it('judges the variant that will actually be posted and blocks an AI-looking one', async () => {
     const id = addAsset()
     addVariant(id)

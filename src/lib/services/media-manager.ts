@@ -40,6 +40,8 @@ export type MediaAssetRow = {
   category: string | null
   /** 찍은 곳 키 (lib/media/categories.ts REGIONS). NULL 은 아직 안 매김, 'unknown' 은 봤지만 알 수 없음 */
   region?: string | null
+  /** 인물 사진에 나오는 사람 수 (PEOPLE_COUNTS). NULL 은 아직 안 매김 */
+  people?: string | null
   created_at: string
   used_at: string | null
   source_sha256: string | null
