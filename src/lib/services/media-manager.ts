@@ -30,6 +30,8 @@ export type MediaAssetRow = {
   note: string | null
   used_by_post_id: number | null
   variation_attempts: number
+  /** 1 이면 페르소나 얼굴로 다시 만들 차례 — 기존 변형본은 그대로 보이되 확인·게시에 쓰지 않는다 */
+  persona_remake?: number
   screen_state: ScreenState
   screen_reason: string | null
   screen_flags: string | null

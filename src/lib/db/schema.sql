@@ -357,6 +357,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
   -- gpt-image-2 변형 실패 횟수. 1장에 ~$0.26 이라 30분마다 도는 잡이 같은 사진을
   -- 무한 재시도를 막는다. 한도에 도달하면 변형과 사진 게시를 보류한다.
   variation_attempts INTEGER NOT NULL DEFAULT 0,
+  -- 1 이면 페르소나 얼굴로 다시 만들 차례 (2026-11-17). 기존 변형본은 그대로 보이되 확인할 수 없다.
+  persona_remake INTEGER NOT NULL DEFAULT 0,
   -- 게시 전 사진 검사 결과. passed 와 skipped 만 게시에 배정된다.
   -- pending: 아직 안 봤다 / blocked: 격리 / skipped: 검사 대상이 아니거나 검사가 꺼져 있다
   screen_state TEXT NOT NULL DEFAULT 'pending' CHECK (screen_state IN ('pending','passed','blocked','skipped')),

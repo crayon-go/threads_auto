@@ -440,6 +440,11 @@ const migrations: Migration[] = [
     db.prepare(`INSERT OR IGNORE INTO settings(key, value)
       SELECT 'coupang_every_days', '0' FROM settings WHERE key='coupang_one_in' AND value='0'`).run()
   },
+  // 55) 페르소나 얼굴로 다시 만들 인물 사진 (2026-11-17). 기존 변형본은 지우지도 숨기지도 않고 그대로 두고,
+  //     자동 변형이 이 표시가 붙은 사진을 얼굴 변환으로 새로 만든다. 새 결과가 나오면 표시가 풀린다.
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'persona_remake', 'INTEGER NOT NULL DEFAULT 0')
+  },
 ]
 
 function applySchema(db: Database.Database) {

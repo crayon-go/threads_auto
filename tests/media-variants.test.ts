@@ -69,7 +69,8 @@ beforeEach(() => {
       bytes INTEGER, status TEXT, note TEXT, used_by_post_id INTEGER, variation_attempts INTEGER DEFAULT 0,
       screen_state TEXT DEFAULT 'passed', screen_reason TEXT, screen_flags TEXT, screened_at TEXT,
       subject TEXT, category TEXT, created_at TEXT, used_at TEXT, source_sha256 TEXT,
-      active_variant_id INTEGER REFERENCES media_variants(id), variation_token TEXT, variation_started_at TEXT, deleted_at TEXT);
+      active_variant_id INTEGER REFERENCES media_variants(id), variation_token TEXT, variation_started_at TEXT, deleted_at TEXT,
+      persona_remake INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE media_variants (id INTEGER PRIMARY KEY, asset_id INTEGER REFERENCES media_assets(id),
       source_sha256 TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL,
       parent_variant_id INTEGER REFERENCES media_variants(id), guide TEXT);

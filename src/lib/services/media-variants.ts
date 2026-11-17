@@ -272,7 +272,8 @@ export async function ensureVariation(
           parent_variant_id, guide) VALUES (?, ?, ?, ?, ?, ?, ?)`)
           .run(snapshot.id, sourceHash, hash, finalPath, nowIso(), refine?.baseVariantId ?? null, refine?.guide ?? null)
         const activated = db.prepare(`UPDATE media_assets SET active_variant_id=?, source_sha256=?,
-          variation_attempts=0, note=NULL, variation_token=NULL, variation_started_at=NULL
+          variation_attempts=0, note=NULL, variation_token=NULL, variation_started_at=NULL,
+          persona_remake=${personaFace ? 0 : 'persona_remake'}
           WHERE id=? AND variation_token=? AND path=? AND status=? AND deleted_at IS NULL
             AND active_variant_id IS ? AND source_sha256 IS ?`)
           .run(variant.lastInsertRowid, sourceHash, snapshot.id, token, snapshot.path, snapshot.status,

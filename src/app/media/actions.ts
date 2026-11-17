@@ -263,7 +263,7 @@ export async function selectVariant(assetId: number, variantId: number): Promise
       return { ok: false, message: '원본이 바뀌어 이 결과는 쓸 수 없습니다.' }
     }
     if (asset.active_variant_id === variantId) return { ok: true, message: '이미 등록된 변형본입니다.' }
-    const changed = db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=? AND variation_token IS NULL')
+    const changed = db.prepare('UPDATE media_assets SET active_variant_id=?, persona_remake=0 WHERE id=? AND variation_token IS NULL')
       .run(variantId, assetId).changes
     if (changed !== 1) return { ok: false, message: '변형이 진행 중입니다. 끝난 뒤 다시 고르세요.' }
     bindActiveVariantToPendingPosts(assetId)
@@ -291,6 +291,7 @@ export async function confirmPersonAction(assetId: number, confirm: boolean): Pr
     logInfo('media', `인물 사진 확인 취소: #${assetId}`)
   } else {
     if (!asset.active_variant_id) return { ok: false, message: '변형본이 없습니다. 변형본이 생긴 뒤 확인하세요.' }
+    if (asset.persona_remake) return { ok: false, message: '페르소나 얼굴로 바꾸기 전 결과입니다. 새로 만든 결과가 나온 뒤 확인하세요. 원본과 비교에서 다른 결과를 고르면 바로 확인할 수 있습니다.' }
     const variant = db.prepare('SELECT * FROM media_variants WHERE id=? AND asset_id=?').get(asset.active_variant_id, assetId) as
       | MediaVariantRow | undefined
     const bytesOk = variant ? await fileDigest(variant.path).then((hash) => hash === variant.sha256, () => false) : false

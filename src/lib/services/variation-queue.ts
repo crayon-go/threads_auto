@@ -404,8 +404,10 @@ export async function enqueueNextAutoVariation(): Promise<string | null> {
 
   for (const asset of candidates) {
     if (isVariationQueued(asset.id)) continue
-    if (await variationPath(asset.path)) continue
-    const r = enqueueVariation(asset.id)
+    // 페르소나 얼굴로 다시 만들 사진은 기존 변형본이 있어도 새로 만든다 (기존 것은 결과 줄에 남는다)
+    const remake = Boolean(asset.persona_remake)
+    if (!remake && await variationPath(asset.path)) continue
+    const r = enqueueVariation(asset.id, remake ? { force: true } : undefined)
     if (!r.ok) {
       logWarn('media', `자동 변형을 넣지 못했습니다: ${asset.filename} — ${r.message}`)
       continue
