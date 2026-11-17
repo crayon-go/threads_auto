@@ -20,6 +20,7 @@
  */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
+import { getSettings } from '@/lib/settings'
 import {
   MAX_VARIATION_ATTEMPTS,
   ensureVariation,
@@ -262,6 +263,27 @@ function pump() {
   }
 }
 
+/**
+ * 새로 만든 변형본을 바로 검사한다 (2026-11-17). 전에는 AI 티 재생성 때만 다시 검사해서, 인물 변형본 194장 중 186장은
+ * 검사가 원본만 보고 변형본은 한 번도 보지 않았다. 실제로 올라가는 것은 변형본이다.
+ * 검사가 AI 티를 찾으면 media-screener 가 원본에서 한 번 다시 만든다.
+ */
+async function screenNewVariant(assetId: number): Promise<void> {
+  const db = getDb()
+  if (!getSettings().media_screen_enabled) return
+  const asset = db.prepare('SELECT * FROM media_assets WHERE id=?').get(assetId) as MediaAssetRow | undefined
+  if (!asset || asset.deleted_at) return
+  const { screenAsset } = await import('@/lib/services/media-screener')
+  try {
+    await screenAsset(asset)
+  } catch (e) {
+    logWarn('media', `새 변형본 검사 실패 #${assetId}: ${e instanceof Error ? e.message : String(e)}`)
+    // 대기 사진만 검사 대기로 돌린다 — 정한 시각의 자동 검사가 다시 본다. 글에 붙은 사진은 자동 검사 대상이 아니라 그대로 둔다
+    db.prepare(`UPDATE media_assets SET screen_state='pending', screen_reason=NULL, screened_at=NULL
+      WHERE id=? AND status='inbox' AND deleted_at IS NULL`).run(assetId)
+  }
+}
+
 async function runJob(job: Job) {
   const s = state()
   try {
@@ -278,6 +300,7 @@ async function runJob(job: Job) {
       force: job.force, signal: job.controller.signal, refine: job.refine ?? undefined, fix: job.fix ?? undefined,
     })
     if (job.fix) await finishAiLookRetry(job.assetId, r)
+    else if (r.status === 'created') await screenNewVariant(job.assetId)
 
     // Registered variants are immutable history. Never unlink them from queue completion.
     if ((r.status === 'created' || r.status === 'cached') && !job.controller.signal.aborted) {

@@ -152,6 +152,11 @@ export type ImageQuality = 'low' | 'medium' | 'high'
 export type EditImageOptions = {
   /** 원본 이미지 경로 (PNG/JPG, WEBP 불가) */
   imagePath: string
+  /**
+   * 함께 보낼 참고 이미지 (페르소나 기준 얼굴 등). 있으면 `image[]` 로 대상 사진을 맨 앞에, 참고 이미지를 뒤에 붙인다.
+   * 2026-10-28 FTL Lab 게이트웨이에서 4장(대상 + 기준 얼굴 3장)이 동작하는 것을 확인했다.
+   */
+  referencePaths?: string[]
   prompt: string
   /** 결과를 저장할 디렉토리 */
   outDir: string
@@ -323,7 +328,18 @@ async function editImageOnce(opts: EditImageOptions, deadline: number, checkActi
 
   const form = new FormData()
   // Node 의 Blob 은 Uint8Array 를 받는다. 파일명을 넘겨야 Azure 가 형식을 인식한다.
-  form.set('image', new Blob([new Uint8Array(bytes)], { type: mime }), path.basename(opts.imagePath))
+  const blob = (b: Buffer, file: string) =>
+    new Blob([new Uint8Array(b)], { type: path.extname(file).toLowerCase() === '.png' ? 'image/png' : 'image/jpeg' })
+  if (opts.referencePaths?.length) {
+    form.append('image[]', blob(bytes, opts.imagePath), path.basename(opts.imagePath))
+    for (const ref of opts.referencePaths) {
+      const refBytes = await fs.readFile(ref)
+      checkActive()
+      form.append('image[]', blob(refBytes, ref), path.basename(ref))
+    }
+  } else {
+    form.set('image', new Blob([new Uint8Array(bytes)], { type: mime }), path.basename(opts.imagePath))
+  }
   form.set('prompt', opts.prompt)
   const model = opts.model?.trim() || deploymentName()
   form.set('model', model)

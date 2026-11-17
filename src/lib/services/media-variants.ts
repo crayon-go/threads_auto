@@ -6,6 +6,7 @@ import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
 import { GENERATED_DIR, GENERATED_DIRS, generatedDir, isInsideMedia, mediaFolderOf } from '@/lib/media/paths'
+import { PERSONA_FACE_REFS, personaFacePrompt } from '@/lib/media/persona-face'
 import { refinePrompt, withRealismGuard } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
@@ -225,8 +226,22 @@ export async function ensureVariation(
       // Preparation can be slow. Recheck the original immediately before the paid request.
       if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
       assertCurrent()
+      // 인물 사진은 페르소나 기준 얼굴로 바꾼다 (persona-face). 추가 변형은 이미 바꾼 변형본에서 고치므로 얼굴을 유지한다
+      const personaFace = snapshot.subject === 'person' && !refine
+      const references: string[] = []
+      if (personaFace) {
+        for (const [i, ref] of PERSONA_FACE_REFS.entries()) {
+          const copy = path.join(staging, `face-${i}${path.extname(ref)}`)
+          await fs.copyFile(ref, copy)
+          assertCurrent()
+          references.push((await prepareForImageEdit(copy, staging)).path)
+          assertCurrent()
+        }
+      }
       const edited = await editImage({ imagePath: prepped.path,
-        prompt: withRealismGuard(refine ? refinePrompt(refine.guide) : settings.image_variation_prompt, opts.fix?.aiLook),
+        prompt: withRealismGuard(refine ? refinePrompt(refine.guide)
+          : personaFace ? personaFacePrompt(snapshot.category) : settings.image_variation_prompt, opts.fix?.aiLook),
+        ...(references.length ? { referencePaths: references } : {}),
         outDir: staging, outBasename: 'result', signal,
         onWorkSettled: (work) => { azureWork = work.catch(() => {}) },
       })

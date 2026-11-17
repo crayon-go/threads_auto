@@ -19,6 +19,7 @@ const fake = vi.hoisted(() => ({
   forbidden: [] as string[],
   ensure: vi.fn<(asset: MediaAssetRow, opts?: { force?: boolean; signal?: AbortSignal; refine?: { baseVariantId: number; guide: string } }) => Promise<VariationOutcome>>(),
   cleanup: vi.fn<() => Promise<void>>(),
+  screen: vi.fn(async () => ({})),
   ai: vi.fn(),
 }))
 
@@ -32,11 +33,13 @@ vi.mock('@/lib/services/media-variants', async (importOriginal) => ({
 vi.mock('@/lib/services/media-screener', () => ({
   USABLE_SCREEN_SQL: "screen_state IN ('passed','skipped')",
   blockedAttachmentReason: () => null,
+  screenAsset: fake.screen,
 }))
 vi.mock('@/lib/media/file-hash', async () => import('../src/lib/media/file-hash'))
 vi.mock('@/lib/media/paths', async () => import('../src/lib/media/paths'))
 vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
+vi.mock('@/lib/media/persona-face', () => import('../src/lib/media/persona-face'))
 vi.mock('@/lib/media/image-prep', async () => import('../src/lib/media/image-prep'))
 vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: () => true }))
 vi.mock('@/lib/clients/claude', () => ({
