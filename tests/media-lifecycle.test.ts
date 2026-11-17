@@ -792,6 +792,16 @@ describe('source identity and screening CAS', () => {
       expect(mock.enqueue).toHaveBeenCalledWith(id, { force: true, fix: { aiLook: '스티커 글자가 뭉개져 있다' } })
     })
 
+    it('isolates text-only garbling at once instead of paying for a remake that rarely fixes it (2026-11-17)', async () => {
+      const id = addAsset()
+      addVariant(id)
+      mock.ai.mockResolvedValueOnce({ ...aiLook, text_only: true })
+      expect(await screened(id)).toMatchObject({ state: 'blocked' })
+      expect(asset(id)).toMatchObject({ screen_state: 'blocked', ai_look_state: 'failed', ai_look_reason: '스티커 글자가 뭉개져 있다' })
+      expect(asset(id).screen_reason).toContain('AI 티(글자)')
+      expect(mock.enqueue).not.toHaveBeenCalled()
+    })
+
     it('isolates it when the remade photo still looks fake, without trying again', async () => {
       const id = addAsset()
       addVariant(id)

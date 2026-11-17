@@ -85,6 +85,7 @@ const Verdict = z.object({
   reason: z.string().max(300).default(''),
   category: z.string().default('etc'),
   region: z.string().default('unknown'),
+  text_only: z.boolean().default(false),
 })
 
 /** 카테고리·지역 판정 지침. 검사 프롬프트와 분류 단독 프롬프트가 같은 기준을 쓴다. */
@@ -142,6 +143,7 @@ const VERDICT_SCHEMA = {
     reason: { type: 'string', description: '판단 근거 한 문장 (한국어). 사진에서 본 것을 구체적으로 적는다' },
     category: { type: 'string', enum: [...CATEGORY_KEYS, ...PERSON_CATEGORY_KEYS], description: '사진 주제 카테고리 키 (인물 사진이면 인물용 키)' },
     region: { type: 'string', enum: REGION_KEYS, description: '찍은 곳 키. 근거가 없으면 unknown' },
+    text_only: { type: 'boolean', description: 'ai_look 사유가 글자(명찰·스티커·로고·간판·안내문)가 뭉개지거나 바뀐 것뿐이면 true. 그 밖의 흔적이 있거나 ai_look 이 아니면 false' },
   },
   required: ['verdict', 'flags', 'reason', 'category', 'region'],
 }
@@ -316,7 +318,7 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
     return finish(asset, 'passed', '인물 원본 — AI 티는 변형본에서 봅니다.', [], undefined, category)
   }
   if (verdict.verdict === 'block' && flags.includes('ai_look') && !flags.some((f) => f === 'uniform' || f === 'name')) {
-    return handleAiLook(asset, reason ?? 'AI 로 만든 티가 납니다.', flags, category, Boolean(variant))
+    return handleAiLook(asset, reason ?? 'AI 로 만든 티가 납니다.', flags, category, Boolean(variant), verdict.text_only)
   }
   if (verdict.verdict === 'block') return finish(asset, 'blocked', reason ?? '검사에서 걸렀습니다.', flags, undefined, category)
   const passed = await finish(asset, 'passed', reason, flags, undefined, category)
@@ -333,8 +335,16 @@ export async function screenAsset(asset: MediaAssetRow): Promise<ScreenOutcome> 
  * 덧붙여), 다시 만든 것도 티가 나면 그때 격리한다. 다시 만드는 동안에는 게시에 쓰이지 않게 격리 상태로 둔다.
  * 사진 카드에는 ai_look_state 로 'AI 티' 표시가 남는다.
  */
-async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[], category: Classified, judgedVariant: boolean): Promise<ScreenOutcome> {
+async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[], category: Classified, judgedVariant: boolean, textOnly = false): Promise<ScreenOutcome> {
   const settings = getSettings()
+  // 글자만 뭉개진 것은 다시 만들지 않는다 (2026-11-17 사용자) — 이미지 모델이 사진 전체를 다시 그려서, 명찰·스티커처럼
+  // 또렷한 글자가 크게 찍힌 사진은 시험 10장에서 다시 만들어도 한 번도 고쳐지지 않았다. 비용만 두 번 든다.
+  if (judgedVariant && textOnly) {
+    const outcome = await finish(asset, 'blocked', `AI 티(글자) — 다시 만들어도 글자는 대부분 다시 뭉개져 바로 격리했습니다: ${reason}`, flags, undefined, category)
+    getDb().prepare("UPDATE media_assets SET ai_look_state='failed', ai_look_reason=? WHERE id=?").run(reason, asset.id)
+    logInfo('media', `글자가 뭉개져 다시 만들지 않고 격리했습니다: ${asset.filename}`, { reason })
+    return outcome
+  }
   const canRetry = judgedVariant && !asset.ai_look_retried_at && settings.image_variation_enabled === true && isAzureImageConfigured()
   if (canRetry) {
     const outcome = await finish(asset, 'blocked', `AI 티 — 원본에서 한 번 다시 만드는 중: ${reason}`, flags, undefined, category)
