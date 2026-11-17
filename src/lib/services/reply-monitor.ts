@@ -178,6 +178,9 @@ const CAUTION_RULES: [RegExp, string][] = [
   [/(카톡|카카오톡|오픈\s*채팅|오픈톡|텔레그램|텔레\s*아이디|라인\s*아이디|인스타\s*(아이디|계정|주소)|아이디\s*(가\s*)?(뭐|알려|좀|주|줘)|연락처|전화\s*번호|번호\s*(좀|뭐|알려|주|줘|교환)|010[-\s.]?\d{3,4}|쪽지\s*(보내|주|줘|드|할)|메[시세]지\s*(보내|주|줘|드|할))/i, '연락처·메신저 요청'],
   // 사진·정체 의심 — '같다' 는 '같아·같은데·같네' 만 잡는다 ('AI 같은 거 배우는 중', '로봇 같은 하루' 는 일상 대화)
   [/(남(의)?\s*사진(\s*(같|아니|아냐|이지|인\s*듯|인데|쓰|퍼|도용|가져|훔)|\s*$|[.?!…])|(퍼온|퍼\s*온|훔친|주운|가져온)\s*사진|사진\s*(퍼\s*온|퍼왔|훔|도용|주워)|(사진|계정|얼굴)\s*도용|사칭|(가짜|페이크|fake)\s*(계정|사진|인물|같(아|은데|네|다)|아니(지|야|죠|에요)|아냐|이지|임)|가계정|주작|합성\s*(사진|같(아|은데|네|다)|티)|(?<![가-힣a-z])(ai|에이아이)\s*(사진|같(아|은데|네|다)|아니(지|야|죠|에요)|아냐|이지|이죠|임|로\s*만든|생성)|(?<![가-힣a-z])(봇|bot)\s*(같(아|은데|네|다)|아니(지|야|죠|에요)|아냐|이지|인가|이야|임)|본인\s*(맞(아|나|냐|으세요|음|죠)|인증|사진\s*(맞|아니|인가))|인증\s*해\s*(봐|줘|주세요|보세요)|인증\s*부탁|실존\s*인물|컨셉\s*계정|업자\s*(같(아|은데|네|다)|계정|아니(지|야|죠|에요)|아냐)|사기\s*(꾼|계정)|승무원\s*(맞(아|나|냐|으세요|음|죠|긴)|인\s*척|코스프레))/i, '사진·정체 의심'],
+  // AI 라는 말만 던지거나 AI 티를 말하는 댓글 (2026-11-18 사용자: "ai..." 는 누가 봐도 AI 의심이다. 사진 글이면 더더욱).
+  // 상대가 자기 얘기를 하는 "AI로 음악 만든다" 는 잡지 않는다 — 'ai로' 뒤에 바로 만들다가 올 때만 본다
+  [/(^\s*(ai|에이아이|인공지능)\s*[.…?!~ㅋㅎㅠㅜ;,\s]*$|^\s*(ai|에이아이)\s*[.…]{2,}|(?<![가-힣a-z])(ai|에이아이|인공지능)\s*(티|느낌|꽃|그림|얼굴|인물|이미지|필터|돌린|극혐|쓴|썼|인\s*(뎅|듯|가|거|데|줄)|냐|야\s*[?？]|맞(지|죠|네|는|아)|로\s*(다\s*)?(만(든|들|드)|돌|생성))|가짜\s*같(음|아요|네요|은)|(?<![가-힣a-z])(ai|에이아이)\s*$)/i, '사진·정체 의심'],
   // 성인·도박·유흥·불법은 홍보여도 주의 (2026-11-12 사용자). '오피스텔'·'대마도'·'~일수록' 같은 일상어에 걸리지 않게 좁게 잡는다
   [/(토토\s*사이트|카지노|바카라|홀덤\s*(펍|사이트)|먹튀|도박|베팅|배팅|조건\s*만남|풀싸롱|룸살롱|노래방\s*도우미|유흥\s*(업소|알바|주점)|성인\s*(방송|사이트|용품|채팅|인증)|19금|야동|마약|대포\s*(통장|폰)|불법\s*(대출|촬영|도박)|급전|카드\s*깡)/i, '성인·도박·유흥·불법'],
   [/(실명|본명|이름\s*(이|은)?\s*(뭐|알려)|어디\s*(살|사세|사시|사는|사냐)|사는\s*곳|집\s*(이|은)?\s*어디|(동네|사는\s*동)\s*(가|는|이)?\s*어디|(무슨|어느|어디)\s*항공(사)?|항공사\s*(가|는|이)?\s*(어디|뭐|알려|어느)|회사\s*(가|는|이)?\s*(어디|알려)|얼굴\s*(공개|보여|사진)|셀카\s*(좀|올려|보여|보내))/, '개인 신상 질문'],
@@ -257,6 +260,7 @@ export async function scoreSpam(text: string): Promise<SpamResult> {
             '만나자는 제안, 연락처·메신저 아이디·DM 요청, 실명·사는 곳·다니던 회사(항공사)·얼굴 사진 같은',
             '개인 신상을 묻는 말, 내가 남의 사진을 쓰거나 가짜·AI·봇·업자 계정이라고 의심하거나 본인 인증을 요구하는 말,',
             '성인·도박·유흥·불법(마약·불법 대출·대포통장 등)과 관련된 말 — 홍보여도 caution 이다.',
+            '"ai...", "AI티", "ai 꽃" 처럼 AI 라는 말만 던지거나 AI 같다고 하는 말도 정체 의심이라 caution 이다. 특히 사진을 올린 글에 달리면 그렇다. 상대가 자기 일(AI로 음악 만든다 등)을 말하는 것은 아니다.',
             'DM 요청은 나와 따로 개인적으로 연락하자는 것만 caution 이다. 자기 상품을 사려면 디엠 달라는 홍보는 아니다.',
             '돌려 말해도 포함한다 (예: "근처면 커피 한잔?", "따로 얘기하고 싶어요", "사진이 너무 완벽한데…").',
             '일상 대화 속 가벼운 질문(어디 카페예요? 몇 시에 일어나요?)은 caution 이 아니다.',
@@ -312,11 +316,13 @@ function recordSpamVerdict(row: { id: number; text: string; threads_reply_id: st
 export function applyCautionRules(): number {
   const db = getDb()
   const rows = db.prepare(`SELECT id, text, threads_reply_id FROM incoming_replies
-    WHERE status IN ('new','drafted') AND caution_reason IS NULL AND caution_cleared_at IS NULL
+    WHERE status IN ('new','drafted','ignored') AND caution_reason IS NULL AND caution_cleared_at IS NULL
       AND is_reply_owned_by_me=0 AND gone_at IS NULL AND trim(COALESCE(text,''))<>''`)
     .all() as { id: number; text: string; threads_reply_id: string }[]
+  // 응답하지 않기로 한 댓글(AI 생략 포함)도 주의에 해당하면 주의로 옮긴다 (2026-11-18 사용자: 'ai...' 가 AI 생략에 들어가 있었다).
+  // 사람이 주의를 해제한 댓글(caution_cleared_at)은 건드리지 않는다
   const mark = db.prepare(`UPDATE incoming_replies SET caution_reason=?, status='ignored'
-    WHERE id=? AND caution_reason IS NULL AND caution_cleared_at IS NULL AND status IN ('new','drafted') AND text=?`)
+    WHERE id=? AND caution_reason IS NULL AND caution_cleared_at IS NULL AND status IN ('new','drafted','ignored') AND text=?`)
   let marked = 0
   for (const row of rows) {
     const reason = cautionRule(row.text)
