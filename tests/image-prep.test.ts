@@ -217,8 +217,8 @@ describe('reframe (2026-11-17)', () => {
         const box = reframeBox(w, h, random)
         expect(Math.abs(box.angle)).toBeGreaterThanOrEqual(0.3)
         expect(Math.abs(box.angle)).toBeLessThanOrEqual(1.2)
-        // 전체로 잘려 나가는 폭이 8% 를 넘지 않는다 (2026-11-18 사용자: 심했다)
-        expect(box.extract.width / w).toBeGreaterThan(0.92)
+        // 전체로 잘려 나가는 폭이 6% 를 넘지 않는다 (2026-11-18 사용자: 추가 자르기 2~3%)
+        expect(box.extract.width / w).toBeGreaterThan(0.94)
         // 원래 비율을 거의 유지한다
         expect(Math.abs(box.extract.width / box.extract.height - w / h)).toBeLessThan(0.01)
       }
