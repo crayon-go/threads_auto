@@ -142,10 +142,12 @@ export function isPeopleKey(v: unknown): v is PeopleKey {
 }
 
 /**
- * 인물 사진에 명찰·사원증 말고 글자가 보이는지 (2026-11-18 사용자). NULL 은 아직 안 매김.
- * 글자가 있으면 변형 때 뭉개져 격리되기 쉽다 — 미리 골라 보려고 쓴다
+ * 인물 사진의 글자 (2026-11-18 사용자). NULL 은 아직 안 매김.
+ * - overlay: 사람이 사진 위에 넣은 글자 — 스토리 문구·캡션·날짜 도장·텍스트 스티커·손글씨 낙서. 원래 주인이 쓴 말이라
+ *   그대로 올리면 남의 사진인 게 드러난다. 둘 다 있으면 overlay 가 먼저다
+ * - scene: 원래 찍힌 글자 — 간판·스티커·안내문·로고·화면 (명찰·사원증은 세지 않는다). 변형 때 뭉개져 격리되기 쉽다
  */
-export const TEXT_MARKS = { yes: '글자 있음', no: '글자 없음' } as const
+export const TEXT_MARKS = { overlay: '넣은 글자', scene: '사진 속 글자', no: '글자 없음' } as const
 export type TextMarkKey = keyof typeof TEXT_MARKS
 export function isTextMarkKey(v: unknown): v is TextMarkKey {
   return typeof v === 'string' && Object.hasOwn(TEXT_MARKS, v)

@@ -235,14 +235,16 @@ it('lets the person view filter by how many people are in the photo (2026-11-18)
   expect(view.container.querySelectorAll('[data-asset-id]')).toHaveLength(1)
   // 명찰 말고 글자가 보이는지도 같은 방식으로 거른다
   mocks.assets.mockReturnValue([
-    { ...row, id: 1, subject: 'person', category: 'crew_cabin', people: 'one', has_text: 'yes' },
+    { ...row, id: 1, subject: 'person', category: 'crew_cabin', people: 'one', has_text: 'overlay' },
+    { ...row, id: 3, subject: 'person', filename: 'c.jpg', category: 'crew_cabin', people: 'one', has_text: 'scene' },
     { ...row, id: 2, subject: 'person', filename: 'b.jpg', category: 'crew_cabin', people: 'one', has_text: 'no' },
   ])
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
   const text = within(screen.getByRole('navigation', { name: '글자' }))
-  expect(text.getByRole('link', { name: '글자 있음 1' }).getAttribute('href')).toBe('/media?view=person&text=yes')
+  expect(text.getByRole('link', { name: '넣은 글자 1' }).getAttribute('href')).toBe('/media?view=person&text=overlay')
+  expect(text.getByRole('link', { name: '사진 속 글자 1' })).toBeDefined()
   expect(text.getByRole('link', { name: '글자 없음 1' })).toBeDefined()
-  expect(screen.getByText('기내 근무 · 1명 · 글자')).toBeDefined()
+  expect(screen.getByText('기내 근무 · 1명 · 넣은 글자')).toBeDefined()
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', text: 'no' }) }))
   expect([...view.container.querySelectorAll('[data-asset-id]')].map((e) => e.getAttribute('data-asset-id'))).toEqual(['2'])
   // 인원은 인물 없는 사진에는 없다

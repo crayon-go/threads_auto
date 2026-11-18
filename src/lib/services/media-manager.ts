@@ -42,7 +42,7 @@ export type MediaAssetRow = {
   region?: string | null
   /** 인물 사진에 나오는 사람 수 (PEOPLE_COUNTS). NULL 은 아직 안 매김 */
   people?: string | null
-  /** 인물 사진에 명찰·사원증 말고 글자가 보이는지 (TEXT_MARKS). NULL 은 아직 안 매김 */
+  /** 인물 사진의 글자 (TEXT_MARKS: overlay·scene·no). NULL 은 아직 안 매김 */
   has_text?: string | null
   created_at: string
   used_at: string | null
