@@ -141,6 +141,16 @@ export function isPeopleKey(v: unknown): v is PeopleKey {
   return typeof v === 'string' && Object.hasOwn(PEOPLE_COUNTS, v)
 }
 
+/**
+ * 인물 사진에 명찰·사원증 말고 글자가 보이는지 (2026-11-18 사용자). NULL 은 아직 안 매김.
+ * 글자가 있으면 변형 때 뭉개져 격리되기 쉽다 — 미리 골라 보려고 쓴다
+ */
+export const TEXT_MARKS = { yes: '글자 있음', no: '글자 없음' } as const
+export type TextMarkKey = keyof typeof TEXT_MARKS
+export function isTextMarkKey(v: unknown): v is TextMarkKey {
+  return typeof v === 'string' && Object.hasOwn(TEXT_MARKS, v)
+}
+
 /** 화면용 지역 라벨. 모름·미분류는 null (배지를 달지 않는다) */
 export function regionLabel(key: string | null): string | null {
   return isRegionKey(key) && key !== 'unknown' ? REGIONS[key] : null

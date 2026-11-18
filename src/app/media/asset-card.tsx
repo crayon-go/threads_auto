@@ -92,6 +92,8 @@ export type AssetView = {
   /** 인물 사진에 나오는 사람 수 (one·multi) */
   people?: string | null
   peopleLabel?: string | null
+  /** 명찰·사원증 말고 글자가 보이는지 (yes·no) */
+  hasText?: string | null
   /** 격리 사유 키 (격리된 사진만) */
   whys?: string[]
   /** rejected 사유 등 */
@@ -362,7 +364,7 @@ export function AssetCard({
           {screen ? <Badge tone={screen.tone}>{screen.label}</Badge> : null}
           {asset.subject === 'person' ? (
             <Badge tone="info" icon={UserRound}>
-              {asset.categoryLabel ?? '인물'}{asset.peopleLabel ? ` · ${asset.peopleLabel}` : ''}
+              {asset.categoryLabel ?? '인물'}{asset.peopleLabel ? ` · ${asset.peopleLabel}` : ''}{asset.hasText === 'yes' ? ' · 글자' : ''}
             </Badge>
           ) : asset.subject === 'scene' ? (
             <Badge tone="neutral" icon={Mountain}>

@@ -92,7 +92,7 @@ export function ScreenPanel({
     ? cat && cat.total > 0
       ? `분류 중 ${cat.done + cat.failed}/${cat.total}장`
       : '분류 중…'
-    : `카테고리·지역·인원 ${uncategorized}장 분류`
+    : `카테고리·지역·인원·글자 ${uncategorized}장 분류`
 
   return (
     <Card as="section">
@@ -108,7 +108,7 @@ export function ScreenPanel({
                   icon={Tags}
                   loading={starting}
                   disabled={!claudeReady || catRunning}
-                  title="카테고리·지역(인물 사진은 인원도)이 비었거나 나누기 전 카테고리인 것을 AI 가 채웁니다. 이미 매긴 값은 덮지 않습니다"
+                  title="카테고리·지역(인물 사진은 인원·글자도)이 비었거나 나누기 전 카테고리인 것을 AI 가 채웁니다. 이미 매긴 값은 덮지 않습니다"
                   onClick={() => runAndTrack(categorizeAll)}
                 >
                   {catLabel}

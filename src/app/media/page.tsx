@@ -6,7 +6,7 @@ import { imageEnvNames, isAzureImageConfigured } from '@/lib/clients/azure-image
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { mediaPreviewUrl } from '@/lib/clients/media-host'
 import { getDb } from '@/lib/db'
-import { CATEGORY_GROUPS, PEOPLE_COUNTS, PERSON_GROUPS, REGIONS, categoryGroupOf, categoryLabel, isCategoryKey, isPeopleKey, isPersonCategoryKey, isRegionKey, regionLabel } from '@/lib/media/categories'
+import { CATEGORY_GROUPS, PEOPLE_COUNTS, PERSON_GROUPS, REGIONS, TEXT_MARKS, categoryGroupOf, categoryLabel, isCategoryKey, isPeopleKey, isPersonCategoryKey, isRegionKey, isTextMarkKey, regionLabel } from '@/lib/media/categories'
 import { formatBytes } from '@/lib/media/spec'
 import {
   MAX_VARIATION_ATTEMPTS,
@@ -92,7 +92,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string; text?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -190,6 +190,9 @@ export default async function MediaPage({
   // 인원은 인물 사진에만 — 1명 / 2명 이상 (2026-11-18 사용자)
   const withPeople = view === 'person'
   const people = withPeople && params.people && (isPeopleKey(params.people) || params.people === 'none') ? params.people : null
+  // 명찰·사원증 말고 글자가 보이는지 — 인물 사진에만 (2026-11-18 사용자)
+  const textMark = withPeople && params.text && (isTextMarkKey(params.text) || params.text === 'none') ? params.text : null
+  const textName = (t: string): string => t === 'none' ? '글자 안 매김' : TEXT_MARKS[t as keyof typeof TEXT_MARKS] ?? t
   const peopleName = (p: string): string => p === 'none' ? '인원 안 매김' : PEOPLE_COUNTS[p as keyof typeof PEOPLE_COUNTS] ?? p
   const withWhy = view === 'blocked'
   const why: WhyKey | null = withWhy && params.why && Object.hasOwn(WHYS, params.why) ? params.why as WhyKey : null
@@ -242,6 +245,7 @@ export default async function MediaPage({
       people: a.people ?? null,
       whys: a.screen_state === 'blocked' ? whysOf(a.screen_flags, a.screen_reason) : [],
       peopleLabel: isPeopleKey(a.people) ? PEOPLE_COUNTS[a.people] : null,
+      hasText: a.has_text ?? null,
       note: exists ? a.note : '파일이 media/ 에서 사라졌습니다.',
       previewUrl: previews && exists
         ? mediaPreviewUrl(a.path, a.kind === 'image' ? 480 : undefined, a.source_sha256 ?? undefined) : null,
@@ -319,6 +323,10 @@ export default async function MediaPage({
   const peopleCounts = new Map<string, number>()
   if (withPeople) for (const v of shown) peopleCounts.set(v.people ?? 'none', (peopleCounts.get(v.people ?? 'none') ?? 0) + 1)
   if (people) shown = shown.filter((v) => (v.people ?? 'none') === people)
+  const textCounts = new Map<string, number>()
+  const beforeText = shown.length
+  if (withPeople) for (const v of shown) textCounts.set(v.hasText ?? 'none', (textCounts.get(v.hasText ?? 'none') ?? 0) + 1)
+  if (textMark) shown = shown.filter((v) => (v.hasText ?? 'none') === textMark)
   // 격리 사유 — 격리 화면 안에서 센다
   const whyCounts = new Map<WhyKey, number>()
   const beforeWhy = shown.length
@@ -357,7 +365,7 @@ export default async function MediaPage({
   const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null; text?: string | null }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
@@ -368,6 +376,8 @@ export default async function MediaPage({
     if (withPeople && nextPeople) q.set('people', nextPeople)
     const nextWhy = patch.why === undefined ? why : patch.why
     if (withWhy && nextWhy) q.set('why', nextWhy)
+    const nextText = patch.text === undefined ? textMark : patch.text
+    if (withPeople && nextText) q.set('text', nextText)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
     if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
@@ -496,18 +506,18 @@ export default async function MediaPage({
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">카테고리</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     {/* 카테고리를 바꾸면 지역은 푼다 — 지역은 고른 카테고리 안의 하위 조건이다 */}
-                    <FilterPill href={href({ cat: null, region: null, people: null })} label="전체" count={catViews.length} active={!cat} />
+                    <FilterPill href={href({ cat: null, region: null, people: null, text: null })} label="전체" count={catViews.length} active={!cat} />
                     {groups.map((g) => ({ key: g.key, label: g.label, n: catKeys(g.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0) }))
                     .map(({ key, label, n }) => {
                       const on = activeGroup?.key === key
                       if (onlyFilledCats && n === 0 && !on) return null
                       return (
-                        <FilterPill key={key} href={href({ cat: key, region: null, people: null })} label={label} count={n} active={on} />
+                        <FilterPill key={key} href={href({ cat: key, region: null, people: null, text: null })} label={label} count={n} active={on} />
                       )
                     })}
                     {uncategorized > 0 || cat === 'none' ? (
                       <FilterPill
-                        href={href({ cat: 'none', region: null, people: null })}
+                        href={href({ cat: 'none', region: null, people: null, text: null })}
                         label="카테고리 없음"
                         count={uncategorized}
                         active={cat === 'none'}
@@ -539,10 +549,10 @@ export default async function MediaPage({
                 <nav aria-label="세부 카테고리" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">세부</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                    <FilterPill href={href({ cat: activeGroup.key, region: null, people: null })} label={`${activeGroup.label} 전체`}
+                    <FilterPill href={href({ cat: activeGroup.key, region: null, people: null, text: null })} label={`${activeGroup.label} 전체`}
                       count={catKeys(activeGroup.key).reduce((sum, k) => sum + (catCounts.get(k) ?? 0), 0)} active={cat === activeGroup.key} />
                     {activeGroup.children.map((k) => (
-                      <FilterPill key={k} href={href({ cat: k, region: null, people: null })} label={categoryLabel(k, subjectKey) ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
+                      <FilterPill key={k} href={href({ cat: k, region: null, people: null, text: null })} label={categoryLabel(k, subjectKey) ?? k} count={catCounts.get(k) ?? 0} active={cat === k} />
                     ))}
                     {catCounts.get(activeGroup.key) ? (
                       <span className="pt-0.5 text-xs text-muted-foreground" title="나누기 전에 분류된 사진입니다. 미디어 머리의 분류 버튼으로 다시 나눕니다">
@@ -557,7 +567,7 @@ export default async function MediaPage({
                 <nav aria-label="지역" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
                   <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">지역</span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                    <FilterPill href={href({ region: null, people: null })} label="전체" count={inCategory} active={!region} />
+                    <FilterPill href={href({ region: null, people: null, text: null })} label="전체" count={inCategory} active={!region} />
                     {Object.entries(REGIONS).map(([key, label]) => {
                       const n = regionCounts.get(key) ?? 0
                       if (n === 0 && region !== key) return null
@@ -594,6 +604,21 @@ export default async function MediaPage({
                     ))}
                     {peopleCounts.get('none') || people === 'none' ? (
                       <FilterPill href={href({ people: 'none' })} label="아직 안 매김" count={peopleCounts.get('none') ?? 0} active={people === 'none'} tone="warn" />
+                    ) : null}
+                  </div>
+                </nav>
+              ) : null}
+              {/* 명찰·사원증 말고 글자가 보이는지 — 인물 사진에만. 인원까지 고른 안에서 거른다 */}
+              {withPeople ? (
+                <nav aria-label="글자" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">글자</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ text: null })} label="전체" count={beforeText} active={!textMark} />
+                    {Object.entries(TEXT_MARKS).map(([key, label]) => (
+                      <FilterPill key={key} href={href({ text: key })} label={label} count={textCounts.get(key) ?? 0} active={textMark === key} />
+                    ))}
+                    {textCounts.get('none') || textMark === 'none' ? (
+                      <FilterPill href={href({ text: 'none' })} label="아직 안 매김" count={textCounts.get('none') ?? 0} active={textMark === 'none'} tone="warn" />
                     ) : null}
                   </div>
                 </nav>
@@ -656,13 +681,13 @@ export default async function MediaPage({
 
           {/* 지우는 범위 = 지금 화면에 보이는 사진 (카테고리·지역·변형 필터를 모두 건 것). 이름에도 지역을 넣는다 —
               '해외여행 전체 삭제' 로 보였는데 실제로는 해외여행 중 일본만 지워 헷갈렸다 (2026-11-15 사용자) */}
-          {(cat || region || people) && shown.length > 0 ? (
+          {(cat || region || people || textMark) && shown.length > 0 ? (
             <div className="mb-2 flex justify-end">
               <CategoryDelete
-                key={`${cat ?? ''}-${region ?? ''}-${people ?? ''}-${varFilter ?? ''}`}
+                key={`${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${varFilter ?? ''}`}
                 ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
                 reserved={shown.filter((v) => v.status === 'reserved').length}
-                label={[cat ? catName(cat) : null, region ? regionName(region) : null, people ? peopleName(people) : null].filter(Boolean).join(' · ')}
+                label={[cat ? catName(cat) : null, region ? regionName(region) : null, people ? peopleName(people) : null, textMark ? textName(textMark) : null].filter(Boolean).join(' · ')}
               />
             </div>
           ) : null}

@@ -374,6 +374,8 @@ CREATE TABLE IF NOT EXISTS media_assets (
   region       TEXT,
   -- 인물 사진에 나오는 사람 수: one(1명) / multi(2명 이상). NULL 은 아직 안 매김 (2026-11-18)
   people       TEXT,
+  -- 인물 사진에 명찰·사원증 말고 글자가 보이는지: yes / no. NULL 은 아직 안 매김 (2026-11-18)
+  has_text     TEXT,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   used_at      TEXT,
   source_sha256 TEXT,

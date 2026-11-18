@@ -449,6 +449,10 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'people', 'TEXT')
   },
+  // 57) 인물 사진에 명찰·사원증 말고 글자가 보이는지 (2026-11-18 사용자). 검사와 분류가 같이 매긴다
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'has_text', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {
