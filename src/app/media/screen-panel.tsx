@@ -104,7 +104,8 @@ export function ScreenPanel({
               <>
                 <Button
                   size="sm"
-                  variant="ghost"
+                  // 흰 바탕에 테두리 없이 두었더니 버튼인 줄 몰랐다 (2026-11-18 사용자) — 테두리 있는 버튼으로
+                  variant="secondary"
                   icon={Tags}
                   loading={starting}
                   disabled={!claudeReady || catRunning}
@@ -116,7 +117,7 @@ export function ScreenPanel({
                 {catRunning ? (
                   <Button
                     size="sm"
-                    variant="ghost"
+                    variant="secondary"
                     icon={Ban}
                     title="분류를 멈춥니다. 이미 매겨진 분류는 남습니다"
                     onClick={() => runAndTrack(cancelCategorize)}
