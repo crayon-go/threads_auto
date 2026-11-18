@@ -200,7 +200,10 @@ function buildGroups(rootLimit: number): CommentGroup[] {
 
 export function listCommentGroups(opts: { filter?: CommentFilter; replyId?: number; rootLimit?: number } = {}): CommentGroup[] {
   const filter = opts.filter === 'spam' ? 'caution' : opts.filter === 'declined' ? 'ignored' : opts.filter ?? 'all'
-  const groups = buildGroups(opts.rootLimit ?? 20)
+  // 필터를 고르면 모든 글에서 찾는다 — 위쪽 숫자는 모든 글을 세는데 목록은 최근 20개 글만 봐서,
+  // 오래된 글의 주의 댓글이 '주의 1' 인데 '조건에 맞는 댓글이 없습니다' 로 나왔다 (2026-11-18 사용자)
+  const everything = filter !== 'all' || opts.replyId !== undefined
+  const groups = buildGroups(opts.rootLimit ?? (everything ? -1 : 20))
   const keep = (c: CommentItem) => opts.replyId !== undefined
     ? c.id === opts.replyId || c.follow_ups.some(f => f.id === opts.replyId)
     : matches(c, filter) || c.follow_ups.some(f => matches(f, filter))

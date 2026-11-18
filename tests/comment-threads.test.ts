@@ -411,3 +411,14 @@ describe('how often each person has commented', () => {
     expect([by('a1'), by('b1'), by('b1-f'), by('b2')]).toEqual([3, 3, 3, 1])
   })
 })
+
+it('finds a caution comment on an old post when filtering, even beyond the 20 latest posts (2026-11-18)', () => {
+  const old = root('old-post')
+  const id = comment(old, 'old-ai', null, { text: 'Ai 극혐', at: '2026-01-01T00:00:00Z' })
+  db.prepare("UPDATE incoming_replies SET caution_reason='사진·정체 의심', status='ignored' WHERE id=?").run(id)
+  for (let i = 0; i < 21; i++) comment(root(`new-${i}`), `new-${i}`, null, { at: `2026-03-${String(i + 1).padStart(2, '0')}T00:00:00Z` })
+  expect(commentStats().caution).toBe(1)
+  // 필터 없는 전체 보기는 최근 20개 글만
+  expect(listCommentGroups().some((g) => g.rootPostId === old)).toBe(false)
+  expect(listCommentGroups({ filter: 'caution' }).flatMap((g) => g.comments.map((c) => c.id))).toEqual([id])
+})
