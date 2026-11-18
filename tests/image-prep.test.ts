@@ -209,16 +209,16 @@ describe('phone finish (2026-11-17)', () => {
 })
 
 describe('reframe (2026-11-17)', () => {
-  it('tilts 0.3-1.2 degrees and crops only a few percent without ever showing the blank corners from tilting', async () => {
+  it('tilts 0.3-0.8 degrees and crops only a few percent without ever showing the blank corners from tilting', async () => {
     for (const [w, h] of [[1086, 1448], [1254, 1254], [1440, 960]]) {
       for (const seed of [0, 0.25, 0.5, 0.999]) {
         let i = 0
         const random = () => [seed, 1 - seed, seed / 2, 0.7, 0.3][i++ % 5]
         const box = reframeBox(w, h, random)
         expect(Math.abs(box.angle)).toBeGreaterThanOrEqual(0.3)
-        expect(Math.abs(box.angle)).toBeLessThanOrEqual(1.2)
-        // 전체로 잘려 나가는 폭이 6% 를 넘지 않는다 (2026-11-18 사용자: 추가 자르기 2~3%)
-        expect(box.extract.width / w).toBeGreaterThan(0.94)
+        expect(Math.abs(box.angle)).toBeLessThanOrEqual(0.8)
+        // 전체로 잘려 나가는 폭이 4.5% 를 넘지 않는다 (2026-11-18 사용자: 기울기 0.3~0.8°, 추가 자르기 1~2%)
+        expect(box.extract.width / w).toBeGreaterThan(0.955)
         // 원래 비율을 거의 유지한다
         expect(Math.abs(box.extract.width / box.extract.height - w / h)).toBeLessThan(0.01)
       }
