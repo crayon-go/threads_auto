@@ -30,6 +30,8 @@ const scheduleSchema = z
     coupang_count: integer(1, 5),
     // 0 = 끔, 1~3 = N일에 한 번
     shari_every_days: z.enum(['0', '1', '2', '3']).transform(Number),
+    // 기내 TMI 시리즈 — 0 = 끔, 1~3 = N일에 한 번
+    cabin_every_days: z.enum(['0', '1', '2', '3']).transform(Number),
     auto_publish: checkbox,
     image_variation_enabled: checkbox,
     image_variation_prompt: z.string().trim().max(4000),

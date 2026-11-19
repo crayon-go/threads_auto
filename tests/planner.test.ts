@@ -42,6 +42,7 @@ beforeEach(() => {
     // 이 파일은 일반글 배치를 본다. 쿠팡글 시간대 배치는 tests/coupang.test.ts 에서 본다
     coupang_every_days: 0,
     shari_every_days: 0,
+    cabin_every_days: 0,
     // 저녁 고정 자리는 아래 전용 테스트에서 본다 — 나머지는 슬롯이 놓이는 정확한 시각을 본다
     evening_slot: false,
   })

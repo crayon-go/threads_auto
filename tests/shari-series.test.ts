@@ -41,7 +41,7 @@ describe('스하리 프로젝트 series', () => {
     // 2026-01-15 목요일 00:05 KST
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
     setSettings({ posts_per_day_min: 4, posts_per_day_max: 4, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60,
-      coupang_every_days: 0, shari_every_days: 2, last_planned_date: '' })
+      coupang_every_days: 0, shari_every_days: 2, cabin_every_days: 0, last_planned_date: '' })
     await planToday()
     const rows = db.prepare("SELECT kind, scheduled_at FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { kind: string | null; scheduled_at: string }[]
     expect(rows).toHaveLength(4)

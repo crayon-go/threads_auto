@@ -18,6 +18,8 @@ export type TimelinePost = {
   coupang: boolean
   /** 스하리 프로젝트 글 */
   series: boolean
+  /** 기내 TMI 시리즈 */
+  cabin: boolean
   status: PostRow['status']
   text: string
   title: string | null
@@ -98,6 +100,7 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
       at: (r.published_at ?? r.scheduled_at) as string,
       coupang: r.kind === 'coupang',
       series: r.kind === 'shari',
+      cabin: r.kind === 'cabin',
       status: r.status as PostRow['status'],
       text: r.text as string,
       title: r.title as string | null,

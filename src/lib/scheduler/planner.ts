@@ -4,6 +4,7 @@ import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { createDraft } from '@/lib/services/composer'
 import { pickCoupangMinutes, shariWindows } from '@/lib/coupang/timing'
 import { shariDue } from '@/lib/services/shari-series'
+import { cabinDue } from '@/lib/services/cabin-series'
 import { getSettings, setSetting } from '@/lib/settings'
 import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/time'
 
@@ -196,6 +197,10 @@ export async function planToday(): Promise<void> {
       gapMin,
       taken: [...taken, ...coupangMinutes, ...shariMinutes, ...eveningMinutes],
     })]
+    // 기내 TMI 시리즈 — 일반글 자리 하나를 시리즈로 쓴다. 저녁 고정 자리가 있으면 그 자리(댓글이 가장 많은 시간), 없으면 아무 자리
+    const cabinMinute = normalMinutes.length > 0 && cabinDue(settings.cabin_every_days, dayStart)
+      ? eveningMinutes[0] ?? normalMinutes[Math.floor(Math.random() * normalMinutes.length)]
+      : undefined
     const coupangSet = new Set(coupangMinutes)
     const shariSet = new Set(shariMinutes)
     const minutes = [...coupangMinutes, ...shariMinutes, ...normalMinutes].sort((a, b) => a - b)
@@ -209,6 +214,7 @@ export async function planToday(): Promise<void> {
       if (!result.ok) throw new Error(`예약 슬롯 생성 실패: ${result.error}`)
       if (coupangSet.has(minute)) db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(result.id)
       else if (shariSet.has(minute)) db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(result.id)
+      else if (minute === cabinMinute) db.prepare("UPDATE posts SET kind='cabin' WHERE id=?").run(result.id)
       times.push(scheduledAt)
     }
     const coupang = coupangMinutes.length

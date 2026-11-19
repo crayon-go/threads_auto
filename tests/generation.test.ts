@@ -623,3 +623,18 @@ describe('variety (2026-11-17 점검)', () => {
     expect(pickTopicArea(['people'], () => 0)).toBe('watching')
   })
 })
+
+it('writes a cabin TMI slot from the picked topic as a text-only crew post with the series tag (2026-11-19)', async () => {
+  setSetting('cabin_series_log', '')
+  const id = draft('', 'draft')
+  db.prepare("UPDATE posts SET kind='cabin' WHERE id=?").run(id)
+  const result = await generateNewPost({ slotPostId: id, media: 'none' })
+  if (!result.ok) throw new Error(result.error)
+  const [prompt] = fake.ai.mock.calls.at(-1) as [string]
+  expect(prompt).toContain("'승무원만 아는 기내 TMI' 시리즈")
+  expect(prompt).toContain('이번 소재: 비행기 창문 아래쪽에 뚫린 아주 작은 구멍')
+  // 승무원 차례로 쓰므로 '승무원 시절은 쓰지 않는다' 가 붙지 않는다
+  expect(prompt).toContain('## 이번 소재 방향: 승무원 시절')
+  expect(prompt).not.toContain('## 이번 글에서 쓰지 않는')
+  expect(getPost(id)).toMatchObject({ kind: 'cabin', topic_tag: '승무원', theme: 'crew', media_type: 'TEXT' })
+})

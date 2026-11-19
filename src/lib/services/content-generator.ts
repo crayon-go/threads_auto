@@ -45,6 +45,7 @@ import { hasSharariVariant, isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
 import { SERIES_KIND, shariSeries } from '@/lib/services/shari-series'
+import { CABIN_KIND, cabinSeries } from '@/lib/services/cabin-series'
 import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
 import { recentPostTopics } from './recent-post-topics'
 import { topicCalendar, type TopicBrief } from './topic-context'
@@ -835,6 +836,8 @@ export async function generateDraftText(opts: {
   /** 명시한 소재가 없으면 관심사 목록에 제한하지 않는다. */
   topic?: string | null
   topicBrief?: TopicBrief
+  /** 승무원 소재로 쓰기로 이미 정한 글 (기내 TMI 시리즈) — 확률로 정하지 않고 승무원 차례로 쓴다 */
+  crewTurn?: boolean
 }): Promise<GenerateTextResult> {
   const assertCurrent = () => {
     if (opts.generationGuard && !opts.generationGuard()) throw new Error('Generation lease expired')
@@ -848,8 +851,8 @@ export async function generateDraftText(opts: {
   const avoidPast = dwellsOnPast(recent)
   // 승무원 소재 차례 — 정한 소재·사진이 없는 글에서, 바로 앞 두 글이 모두 승무원 이야기가 아닐 때 비율만큼.
   // 결보다 먼저 정한다 — 승무원 글은 정보형이라 고민·질문 결과 섞지 않는다 (2026-11-17 점검)
-  const crewTurn = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
-    Math.random() < Math.min(1, Math.max(0, settings.crew_post_ratio))
+  const crewTurn = opts.crewTurn ?? (!topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
+    Math.random() < Math.min(1, Math.max(0, settings.crew_post_ratio)))
   const angle = opts.angle ?? (crewTurn ? 'free' : pickAngle(settings.question_post_ratio))
   const voice = opts.voice ?? pickVoice(angle, assets.some((a) => a.kind === 'image'))
   // 길이는 사용자 요청·시리즈 지시가 없을 때만 굴린다 (스하리 글은 진행 상황을 말해야 한다)
@@ -1295,9 +1298,11 @@ async function generateNewPostImpl(
       throw new MediaIntegrityError('기획 때 본 사진이 변경됐습니다. 최신 사진으로 다시 기획하세요.')
     }
 
-    // 3) 본문 생성 — 스하리 프로젝트 자리면 시리즈 지시와 태그를 붙인다
-    const series = getPost(postId)?.kind === SERIES_KIND ? shariSeries() : null
+    // 3) 본문 생성 — 스하리 프로젝트·기내 TMI 자리면 시리즈 지시와 태그를 붙인다
+    const slotKind = getPost(postId)?.kind
+    const series = slotKind === SERIES_KIND ? shariSeries() : slotKind === CABIN_KIND ? cabinSeries(postId) : null
     const gen = await withAiContext({ postId }, async () => generateDraftText({
+      ...(slotKind === CABIN_KIND ? { crewTurn: true } : {}),
       angle: opts.angle,
       voice: opts.voice,
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
@@ -1544,8 +1549,9 @@ async function regeneratePostImpl(
     }
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId))
     const selectedStyle = opts.preserveTopic && post.style_id ? getDb().prepare('SELECT name,description FROM writing_styles WHERE id=?').get(post.style_id) as StyleOption | undefined : undefined
-    const series = post.kind === SERIES_KIND ? shariSeries() : null
+    const series = post.kind === SERIES_KIND ? shariSeries() : post.kind === CABIN_KIND ? cabinSeries(postId) : null
     const gen = await withAiContext({ postId, batchId: post.candidate_batch }, () => generateDraftText({
+      ...(post.kind === CABIN_KIND ? { crewTurn: true } : {}),
       angle: opts.angle ?? (post.angle as PostAngle | null) ?? undefined,
       // 말투를 바꾸려고 "다시 생성" 을 누르는 경우가 있으니, 새로 지정한 값이 있으면
       // 그것을 쓰고 없을 때만 기존 글의 말투를 유지한다.

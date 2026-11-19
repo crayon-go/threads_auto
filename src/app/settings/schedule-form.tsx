@@ -205,6 +205,14 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                     <option value="3">3일에 1번</option>
                   </Select>
                 </Field>
+                <Field label="기내 TMI 시리즈" htmlFor="cabin_every_days" hint="손님은 잘 모르는 기내 디테일 하나를 글만으로 올립니다. 소재가 떨어지면 쉽니다">
+                  <Select id="cabin_every_days" name="cabin_every_days" defaultValue={String(settings.cabin_every_days)}>
+                    <option value="0">끔</option>
+                    <option value="1">매일</option>
+                    <option value="2">2일에 1번</option>
+                    <option value="3">3일에 1번</option>
+                  </Select>
+                </Field>
                 <Field label="쿠팡글" htmlFor="coupang_every_days" hint="하루 글 수 안에서 날짜에 고르게 나눕니다. 시간대는 위 쿠팡 카드에">
                   <div className="flex gap-2">
                     <Select id="coupang_every_days" name="coupang_every_days" defaultValue={String(settings.coupang_every_days)}>

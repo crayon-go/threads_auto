@@ -214,7 +214,8 @@ export async function generateDueSlots(): Promise<void> {
       if (!again || again.kind || again.text || again.status !== 'draft' || again.generation_token) continue
       target = again
     }
-    const result = await generateNewPost({ media: 'auto', slotPostId: target.id,
+    // 기내 TMI 시리즈는 글만 올린다 — 이상한 댓글은 승무복 인물 사진 글에 몰렸다 (cabin-series.ts)
+    const result = await generateNewPost({ media: target.kind === 'cabin' ? 'none' : 'auto', slotPostId: target.id,
       schedulerSlot: { revision: target.content_revision, scheduledAt: target.scheduled_at } })
 
     if (result.ok || result.skipped) continue
