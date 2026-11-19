@@ -9,6 +9,12 @@ import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/tim
 
 export const PLAN_BUFFER_MINUTES = GENERATION_WINDOW.leadMinutes
 
+/**
+ * 저녁 고정 자리 — 20:00~22:30 (그날 0시부터 분). 22:30 을 넘기면 댓글이 자정 뒤에 달려 답글이 아침까지 밀린다
+ * (게시 가능 시간 밖에서는 답글을 올리지 않는다). 그래서 창을 24시가 아니라 22:30 에서 닫는다.
+ */
+export const EVENING_SLOT = { from: 20 * 60, to: 22 * 60 + 30 } as const
+
 /** 한국 날짜가 토·일요일인지 */
 export function isWeekend(dayKey: string): boolean {
   const day = new Date(`${dayKey}T12:00:00+09:00`).getUTCDay()
@@ -165,13 +171,31 @@ export async function planToday(): Promise<void> {
         fits: (minute, chosen) => [...taken, ...coupangMinutes, ...chosen].every((t) => Math.abs(t - minute) >= gap),
       })
       : []
-    const normalMinutes = pickSlotMinutes({
+    // 저녁 고정 자리 (2026-11-19 사용자) — 20~24시 글이 댓글이 가장 많았다(평균 26개). 일반글·스하리 글이 저녁 창에
+    // 하나도 없으면 일반글 한 자리를 먼저 거기에 놓는다. 쿠팡글은 반응이 적어 세지 않는다
+    const normalCount = need - coupangMinutes.length - shariMinutes.length
+    const inEvening = (m: number) => m >= EVENING_SLOT.from && m <= EVENING_SLOT.to
+    const eveningTaken = rows.some((row) => {
+      if (row.kind === 'coupang') return false
+      const at = parseDbTime(row.published_at)?.getTime() ?? parseDbTime(row.scheduled_at)?.getTime()
+      return at !== undefined && at >= dayStart && inEvening((at - dayStart) / 60_000)
+    }) || shariMinutes.some(inEvening)
+    const eveningMinutes = settings.evening_slot && normalCount > 0 && !eveningTaken
+      ? pickSlotMinutes({
+        startMin: Math.max(startMin, EVENING_SLOT.from),
+        endMin: Math.min(endMin, EVENING_SLOT.to),
+        count: 1,
+        gapMin,
+        taken: [...taken, ...coupangMinutes, ...shariMinutes],
+      })
+      : []
+    const normalMinutes = [...eveningMinutes, ...pickSlotMinutes({
       startMin,
       endMin,
-      count: need - coupangMinutes.length - shariMinutes.length,
+      count: normalCount - eveningMinutes.length,
       gapMin,
-      taken: [...taken, ...coupangMinutes, ...shariMinutes],
-    })
+      taken: [...taken, ...coupangMinutes, ...shariMinutes, ...eveningMinutes],
+    })]
     const coupangSet = new Set(coupangMinutes)
     const shariSet = new Set(shariMinutes)
     const minutes = [...coupangMinutes, ...shariMinutes, ...normalMinutes].sort((a, b) => a - b)

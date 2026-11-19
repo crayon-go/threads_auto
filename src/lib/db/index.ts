@@ -453,6 +453,10 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'has_text', 'TEXT')
   },
+  // 58) 되물음으로 끝낸 답글 표시 (2026-11-19 사용자). 상대가 그 질문에 답하면 한 번만 더 답한다 (reply-level 'answer')
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'asks_back', 'INTEGER NOT NULL DEFAULT 0')
+  },
 ]
 
 function applySchema(db: Database.Database) {

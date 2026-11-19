@@ -57,7 +57,7 @@ export type CommentBucket = 'reply' | 'drafted' | 'blank' | 'follow_up' | 'cauti
 export type CommentFilter = 'all' | CommentBucket
 
 type Row = ReplyView & { draft_permalink: string | null; draft_publish_error: string | null }
-type OwnPost = { threads_media_id: string; type: string; text: string; reply_to_threads_id: string | null }
+type OwnPost = { threads_media_id: string; type: string; text: string; reply_to_threads_id: string | null; asks_back?: number }
 
 const hiddenOf = (r: Pick<Row, 'hidden_at' | 'hide_status'>) =>
   r.hidden_at !== null || Boolean(r.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(r.hide_status))
@@ -120,7 +120,7 @@ function buildGroups(rootLimit: number): CommentGroup[] {
       LEFT JOIN posts draft ON draft.id = r.replied_post_id
      WHERE ${inRoots} AND r.gone_at IS NULL
      ORDER BY COALESCE(r.timestamp, r.fetched_at)`).all(...ids) as Row[]
-  const own = db.prepare(`SELECT threads_media_id,type,text,reply_to_threads_id FROM posts
+  const own = db.prepare(`SELECT threads_media_id,type,text,reply_to_threads_id,asks_back FROM posts
      WHERE status='published' AND type<>'post' AND threads_media_id IS NOT NULL`).all() as OwnPost[]
   const ownById = new Map(own.map(p => [p.threads_media_id, p]))
   // 사람마다 지금까지 내 글에 단 댓글 수 — 모든 글을 통틀어 센다 (화면에 보이는 글만이 아니라)
@@ -136,6 +136,10 @@ function buildGroups(rootLimit: number): CommentGroup[] {
       rootMediaId: root.threads_media_id,
       incoming: (id) => byId.get(id) as ReplyNode | undefined,
       ownPostType: (id) => ownById.get(id)?.type,
+      ownReply: (id) => {
+        const post = ownById.get(id)
+        return post?.type === 'reply' ? { asks: post.asks_back === 1, replyTo: post.reply_to_threads_id } : undefined
+      },
     }
     const items = new Map<string, CommentItem>()
     for (const r of mine) {

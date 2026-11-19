@@ -42,6 +42,8 @@ beforeEach(() => {
     // 이 파일은 일반글 배치를 본다. 쿠팡글 시간대 배치는 tests/coupang.test.ts 에서 본다
     coupang_every_days: 0,
     shari_every_days: 0,
+    // 저녁 고정 자리는 아래 전용 테스트에서 본다 — 나머지는 슬롯이 놓이는 정확한 시각을 본다
+    evening_slot: false,
   })
 })
 
@@ -445,5 +447,27 @@ describe('KST and activity boundaries', () => {
     seed({ scheduled: at(0, 0, '2026-01-16') })
     await planToday()
     expect(slots()).toEqual([{ scheduled_at: at(9) }])
+  })
+})
+
+describe('evening slot (2026-11-19)', () => {
+  const kstMinute = (iso: string) => { const d = new Date(new Date(iso).getTime() + 9 * 3_600_000); return d.getUTCHours() * 60 + d.getUTCMinutes() }
+  const planned = () => (db.prepare("SELECT scheduled_at FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { scheduled_at: string }[]).map((r) => kstMinute(r.scheduled_at))
+
+  it('puts one normal post between 20:00 and 22:30 and the rest anywhere in the day', async () => {
+    setSettings({ evening_slot: true, active_hours_start: 7, active_hours_end: 24 })
+    await planToday()
+    const minutes = planned()
+    expect(minutes).toHaveLength(3)
+    expect(minutes.filter((m) => m >= 20 * 60 && m <= 22 * 60 + 30)).toHaveLength(1)
+  })
+
+  it('does not add a second evening post when one is already scheduled there', async () => {
+    setSettings({ evening_slot: true, active_hours_start: 7, active_hours_end: 24 })
+    const result = createDraft({ type: 'post', text: 'Synthetic', media_type: 'TEXT', scheduled_at: at(21, 0) }, { forceStatus: 'pending' })
+    if (!result.ok) throw new Error(result.error)
+    await planToday()
+    // Math.random 이 0 이라 나머지는 아침부터 놓인다
+    expect(planned().filter((m) => m >= 20 * 60 && m <= 22 * 60 + 30)).toHaveLength(1)
   })
 })

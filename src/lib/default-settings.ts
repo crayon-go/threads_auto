@@ -24,6 +24,8 @@ export type Settings = {
    */
   coupang_every_days: number
   coupang_count: number
+  /** 하루 계획에서 일반글 한 자리를 저녁(20:00~22:30)에 먼저 놓는다 (2026-11-19 사용자 — 저녁 글이 댓글이 가장 많았다) */
+  evening_slot: boolean
   /** '스하리 N명 프로젝트' 글을 며칠에 한 번 올릴지 (0 이면 끈다). 점심 전후·저녁에 놓는다 (2026-11-10 사용자: 1~2일에 한 번) */
   shari_every_days: number
   image_variation_prompt: string
@@ -178,6 +180,7 @@ export const DEFAULT_SETTINGS: Settings = {
   coupang_every_days: 1, // 1일에
   coupang_count: 1, // 1개
   shari_every_days: 2,
+  evening_slot: true,
 
   image_variation_prompt:
     '이 사진의 인물, 구도, 배경을 그대로 유지하면서 색감과 빛만 자연스럽게 다듬어 주세요. ' +

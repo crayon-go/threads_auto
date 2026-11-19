@@ -86,7 +86,8 @@ export type ReplyCardProps = {
   claudeReady: boolean
   canCallApi: boolean
   /** 'follow_up' 에는 답글을 달지 않는다 */
-  level?: 'comment' | 'follow_up'
+  /** answer — 내 되물음에 답한 대댓글. 댓글처럼 한 번 더 답한다 */
+  level?: 'comment' | 'follow_up' | 'answer'
   replyTo?: string | null
   cautionReason?: string | null
   /** 답글 승인 큐에서 초안을 거절한 댓글 — 답글은 달지 않는다 */

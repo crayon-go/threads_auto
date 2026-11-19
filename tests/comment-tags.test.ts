@@ -12,3 +12,13 @@ it('builds a profile link only for a plain Threads username', () => {
   expect(threadsProfileUrl('agoodday_seoul')).toBe('https://www.threads.com/@agoodday_seoul')
   for (const bad of [null, '', 'a/b', '../x', 'x'.repeat(31)]) expect(threadsProfileUrl(bad), String(bad)).toBeNull()
 })
+
+it('treats twisted spellings as sharari, and flags them so my replies never echo them (2026-11-19)', async () => {
+  const { hasSharariVariant, isSharari } = await import('../src/lib/comment-tags')
+  for (const t of ['스와리 하고 갑니다', '슽하링 했어요~', '스하뤼 완료', 'Su하ri 🙌', '하뤼 하고 가요']) {
+    expect(isSharari(t), t).toBe(true)
+    expect(hasSharariVariant(t), t).toBe(true)
+  }
+  expect(hasSharariVariant('스하리 고마워!')).toBe(false)
+  expect(hasSharariVariant('하루 종일 바빴어')).toBe(false)
+})

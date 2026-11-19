@@ -41,7 +41,7 @@ import { getPersona, personaPrompt, type Persona } from '@/lib/services/persona'
 import { getSettings, setSetting } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
-import { isSharari } from '@/lib/comment-tags'
+import { hasSharariVariant, isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
 import { SERIES_KIND, shariSeries } from '@/lib/services/shari-series'
@@ -356,6 +356,8 @@ const SHARARI_RULES = [
     '"반가워요! 앞으로 자주 봐요", "들러줘서 고마워요 🙌 저도 슬쩍 가볼게요". 예문을 그대로 베끼지 않는다.',
   '- 스하리 말고 다른 말이 없으면 한두 줄로 끝낸다. 상대가 한 말이 더 있으면 그 말에 한마디 얹는다.',
   '- 아직 하지 않은 일을 했다고 쓰지 않는다. "반하리 완료", "팔로우했어요"는 쓰지 않는다.',
+  // 2026-11-19: 답글이 상대의 "스와리" 를 그대로 받아 "스와리 확인했어요!" 라고 썼다
+  '- 상대가 "스와리", "슽하링", "스하뤼", "Su하ri" 처럼 비틀어 써도 그 표기를 따라 쓰지 않는다. 나는 "스하리" 라고만 쓰거나 그 말을 아예 쓰지 않는다.',
   '- 리포스트하겠다고 약속하지 않는다. "반하리 갈게요"도 리포스트까지 뜻하니 쓰지 않는다.',
   '- 스하리와 함께 글 내용에 대한 말이 있으면 그 말에 답하는 것이 먼저다.',
 ]
@@ -1773,6 +1775,12 @@ export type ReplyDraftInput = {
   commentedAt?: string | null
   /** 지금 시각 — 답글은 이 뒤 몇 시간 안에 올라간다 (대기열 간격) */
   now?: Date
+  /**
+   * 이번 답글의 차례 (코드가 정한다, 2026-11-19 사용자).
+   * - ask: 내용 있는 댓글에 세 번에 한 번쯤, 가벼운 되물음 하나로 끝낸다 — 대화가 한 번 더 이어지게
+   * - close: 내가 되물은 데에 상대가 답했다. 받아서 마무리하고 다시 묻지 않는다 (왕복은 두 번까지)
+   */
+  turn?: 'ask' | 'close'
 }
 
 export type DeclinedReply = { comment: string; reply: string; reason: string }
@@ -1784,7 +1792,7 @@ export type DeclinedReply = { comment: string; reply: string; reason: string }
  */
 export async function generateReplyText(
   input: ReplyDraftInput,
-): Promise<{ ok: true; text: string; mocked: boolean; skip?: boolean; reason?: string; reviewReason?: string } | { ok: false; error: string; outcome?: ClaudeError['outcome'] }> {
+): Promise<{ ok: true; text: string; mocked: boolean; skip?: boolean; reason?: string; reviewReason?: string; asked?: boolean } | { ok: false; error: string; outcome?: ClaudeError['outcome'] }> {
   const reply = input.replyText.trim()
   if (!reply && !input.media) return { ok: false, error: '답글 본문이 비어 있어 답할 내용이 없습니다.' }
 
@@ -1843,6 +1851,12 @@ export async function generateReplyText(
     parts.push(`- 댓글에 ${input.media.label}이 있지만 볼 수 없다. 사진 내용을 짐작해 말하지 않고, 글만으로 답하기 어려우면 action="skip" 을 고른다.`)
   }
   if (isSharari(reply)) parts.push(...SHARARI_RULES)
+  if (input.turn === 'ask') {
+    parts.push('- **이번 답글은 가벼운 되물음 하나로 끝낸다.** 상대가 한 말에서 이어지는, 한두 마디로 답하기 쉬운 질문 하나 (예: "어디서 샀어?", "그럼 넌 어느 쪽이야?"). ' +
+      '신상을 캐묻거나 숙제 같은 질문은 하지 않는다. 물을 게 정말 없으면 묻지 않고 asked=false 로 둔다. 물었으면 asked=true.')
+  } else if (input.turn === 'close') {
+    parts.push('- **상대가 내 질문에 답해 준 것이다.** history 의 내 질문과 이어지게 그 답을 받아 한두 마디로 마무리한다. 다시 묻지 않는다 (물음표로 끝내지 않는다). asked=false.')
+  }
   if (input.recentMine?.length) {
     parts.push('- myRecentReplies 는 내가 최근에 단 답글이다. 같은 시작·끝맺음·웃음 표기를 되풀이하지 않는다.')
     // 모델은 "다양하게" 만으로는 못 고친다 — 몇 번이나 썼는지 숫자로 보여 준다 (이모지 빈도를 코드가 정하는 것과 같은 이유)
@@ -1862,6 +1876,7 @@ export async function generateReplyText(
     text: z.string(),
     reason: z.string().optional(),
     needs_review: z.boolean().optional(),
+    asked: z.boolean().optional(),
   })
   try {
     const system = systemPrompt('chat', /\p{Extended_Pictographic}/u.test(reply), 'reply', input.persona)
@@ -1875,6 +1890,7 @@ export async function generateReplyText(
             text: { type: 'string', description: '답글 본문. 120자 이내. 무응답이면 빈 문자열.' },
             reason: { type: 'string', description: '무응답 또는 검토 사유. 문제가 없으면 빈 문자열.' },
             needs_review: { type: 'boolean', description: '사람의 확인이 필요한 초안이면 true.' },
+            asked: { type: 'boolean', description: '답글을 상대에게 되묻는 질문으로 끝냈으면 true.' },
           },
           required: ['action', 'text', 'reason', 'needs_review'],
         },
@@ -1902,6 +1918,7 @@ export async function generateReplyText(
     if ([...res.text.trim()].length > 120 || [...fitted.text].length > 120 || fitted.trimmed) {
       reviewReasons.push('답글이 120자를 초과합니다. 내용을 확인하고 줄여 주세요.')
     }
+    if (hasSharariVariant(fitted.text)) reviewReasons.push('스하리를 비틀어 쓴 표기(스와리·슽하링 등)가 답글에 들어 있습니다. 따라 쓰지 않습니다.')
     if (isSharari(reply) && /반\s*하\s*리|리포스트|팔로우\s*했|완료/.test(fitted.text)) {
       reviewReasons.push('스하리 답글에 아직 하지 않은 반하리나 리포스트를 약속하거나 했다고 썼습니다.')
     }
@@ -1913,7 +1930,10 @@ export async function generateReplyText(
     if ([...normalized].length >= 8 && input.history?.some((h) => h.from === 'me' && normalize(h.text) === normalized)) {
       reviewReasons.push('이 대화에서 이미 한 내 답글과 중복됩니다.')
     }
-    return { ok: true, text: fitted.text, mocked: false,
+    // 되물었는지는 차례가 ask 였고, 모델이 그렇게 답했고, 실제로 물음표가 있을 때만 인정한다
+    const asked = input.turn === 'ask' && res.asked === true && /[?？]/.test(fitted.text)
+    if (input.turn === 'close' && /[?？]\s*[^\p{L}\p{N}]*$/u.test(fitted.text)) reviewReasons.push('마무리 답글이 다시 질문으로 끝납니다. 대화가 끝없이 이어지지 않게 확인하세요.')
+    return { ok: true, text: fitted.text, mocked: false, ...(asked ? { asked } : {}),
       ...(reviewReasons.length ? { reviewReason: reviewReasons.join(' / ') } : {}) }
   } catch (e) {
     const outcome = e instanceof Error && 'outcome' in e ? e.outcome : undefined

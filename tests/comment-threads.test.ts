@@ -4,7 +4,7 @@ import { getPost } from '@/lib/services/queue'
 import { replyPublishBlockReason } from '@/lib/services/reply-safety'
 import { replyLevel } from '@/lib/services/reply-level'
 import { commentStats, listCommentGroups, markCaution, replyDraftTargets } from '../src/lib/services/comment-threads'
-import { applyCautionRules, cautionRule, draftPendingReplies, draftReplyFor, draftRequestedReply, getReply, ignoreReply, resetReply, saveManualReply, scoreSpam } from '../src/lib/services/reply-monitor'
+import { applyCautionRules, cautionRule, draftPendingReplies, draftReplyFor, draftRequestedReply, getReply, ignoreReply, replyTurn, resetReply, saveManualReply, scoreSpam } from '../src/lib/services/reply-monitor'
 import { db } from './setup'
 
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), claude: vi.fn(() => false), structured: vi.fn() }))
@@ -421,4 +421,48 @@ it('finds a caution comment on an old post when filtering, even beyond the 20 la
   // 필터 없는 전체 보기는 최근 20개 글만
   expect(listCommentGroups().some((g) => g.rootPostId === old)).toBe(false)
   expect(listCommentGroups({ filter: 'caution' }).flatMap((g) => g.comments.map((c) => c.id))).toEqual([id])
+})
+
+describe('one more turn after asking back (2026-11-19)', () => {
+  const level = (id: number) => replyLevel(getReply(id)!)
+  it('answers the same person once when they reply to my question, and stops there', () => {
+    const rootId = root('ask-root')
+    const first = comment(rootId, 'c1', 'ask-root', { author: 'mina', text: '나도 그 카페 좋아해 분위기 최고더라' })
+    ownPost(rootId, 'reply', 'my-ask', 'c1', '오 진짜? 거기서 뭐 마셔?')
+    db.prepare("UPDATE posts SET asks_back=1 WHERE threads_media_id='my-ask'").run()
+    const theirAnswer = comment(rootId, 'c2', 'my-ask', { author: 'mina', text: '난 항상 바닐라라떼!' })
+    const stranger = comment(rootId, 'c3', 'my-ask', { author: 'other', text: '저도 궁금해요' })
+    expect(level(first)).toBe('comment')
+    expect(level(theirAnswer)).toBe('answer')
+    // 다른 사람이 끼어든 것은 대댓글 그대로
+    expect(level(stranger)).toBe('follow_up')
+    // 내 마무리 답글에 또 달린 것은 다시 대댓글 — 왕복은 두 번에서 끝난다
+    ownPost(rootId, 'reply', 'my-close', 'c2', '바닐라라떼 인정ㅎㅎ')
+    db.prepare("UPDATE posts SET asks_back=1 WHERE threads_media_id='my-close'").run()
+    expect(level(comment(rootId, 'c4', 'my-close', { author: 'mina', text: '다음에 같이 가자' }))).toBe('follow_up')
+    // 화면에서는 댓글 밑에 붙고, 답글 대기로 센다
+    const group = listCommentGroups().find((g) => g.rootPostId === rootId)!
+    expect(group.comments.map((c) => c.id)).toEqual([first])
+    expect(group.comments[0].follow_ups.find((f) => f.id === theirAnswer)?.level).toBe('answer')
+    expect(group.draftTargets).toContain(theirAnswer)
+  })
+
+  it('does not treat a follow-up as an answer when my reply did not ask', () => {
+    const rootId = root('plain-root')
+    comment(rootId, 'p1', 'plain-root', { author: 'mina' })
+    ownPost(rootId, 'reply', 'my-plain', 'p1', '고마워ㅎㅎ')
+    expect(level(comment(rootId, 'p2', 'my-plain', { author: 'mina', text: '응응' }))).toBe('follow_up')
+  })
+
+  it('asks back about one substantive comment in three, never on sharari greetings, and closes after an answer', () => {
+    const turns = (text: string, r: number) => replyTurn('comment', text, [], () => r)
+    expect(turns('나도 그 카페 좋아해 분위기 최고더라', 0.1)).toBe('ask')
+    expect(turns('나도 그 카페 좋아해 분위기 최고더라', 0.5)).toBeUndefined()
+    expect(turns('스하리 하고 가요 반가워요 자주 봐요', 0.1)).toBeUndefined()
+    expect(turns('스와리 완료 ㅎㅎ 자주 소통해요', 0.1)).toBeUndefined()
+    expect(turns('ㅋㅋㅋ 귀엽다', 0.1)).toBeUndefined()
+    expect(replyTurn('comment', '나도 그 카페 좋아해 분위기 최고더라', [{ from: 'me' }], () => 0.1)).toBeUndefined()
+    expect(replyTurn('answer', '난 항상 바닐라라떼!', [{ from: 'me' }], () => 0.9)).toBe('close')
+    expect(replyTurn('follow_up', '난 항상 바닐라라떼!', [], () => 0.1)).toBeUndefined()
+  })
 })

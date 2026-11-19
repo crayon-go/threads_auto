@@ -21,6 +21,7 @@ import { z } from 'zod'
 import { trackMenuWork } from './menu-work'
 import { createHash } from 'node:crypto'
 import { logInfo, logWarn } from '@/lib/activity-log'
+import { isSharari } from '@/lib/comment-tags'
 import { apiPause } from '@/lib/api-block'
 import { cancelReplyDrafts, cancellationNote, conversationBlockReason, hasObservedOwnedAnswer } from '@/lib/services/reply-safety'
 import { generateStructured, isClaudeConfigured, withRetry } from '@/lib/clients/claude'
@@ -41,7 +42,7 @@ import { mutationBlocked } from '@/lib/services/post-safety'
 import { getPersona } from '@/lib/services/persona'
 import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
-import { replyLevel } from '@/lib/services/reply-level'
+import { answerable, replyLevel } from '@/lib/services/reply-level'
 import { commentMediaLabel, hasCommentMedia, isBlankComment } from '@/lib/comment-media'
 import { replyLookbackDays, AUTO_DRAFT_SAFETY_CAP } from '@/lib/reply-settings'
 
@@ -837,7 +838,7 @@ export function saveManualReply(replyId: number, text: string, expected: {
     const lf = (value: string) => value.replace(/\r\n?/g, '\n')
     if (lf(reply.text ?? '') !== lf(expected.text) || reply.replied_post_id !== expected.draftId) return { ok: false, error: '댓글이나 연결된 초안이 변경됐습니다. 최신 내용을 다시 확인하세요.' }
     if (reply.caution_reason) return { ok: false, error: `주의 댓글(${reply.caution_reason})입니다. 답글을 달려면 먼저 주의를 해제하세요.` }
-    if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
+    if (!answerable(replyLevel(reply))) return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
     if (isBlankComment(reply)) return { ok: false, error: '본문 없는 댓글(봇 의심)에는 답글을 달지 않습니다.' }
     const blocked = conversationBlockReason(reply.threads_reply_id) ?? replySyncBlockReason(reply.root_post_id)
     if (blocked) return { ok: false, error: blocked }
@@ -893,7 +894,8 @@ export async function draftReplyFor(
     reply.status === 'ignored' || reply.is_spam || reply.hidden_at ||
     (reply.hide_status && !['NOT_HUSHED', 'UNHUSHED'].includes(reply.hide_status))
   ) return { ok: false, error: '무시, 스팸 또는 숨김 처리된 답글에는 초안을 만들 수 없습니다.' }
-  if (replyLevel(reply) !== 'comment') return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
+  const level = replyLevel(reply)
+  if (!answerable(level)) return { ok: false, error: '대댓글에는 답글을 달지 않습니다.' }
   if (isBlankComment(reply)) return { ok: false, error: '글도 사진도 없어 답할 내용이 없습니다.' }
   // 판정 뒤에 늘어난 규칙도 막는다 — 수집 때 applyCautionRules 가 표시하기 전이라도. 사람이 해제했으면 따른다.
   const ruled = reply.caution_cleared_at ? null : cautionRule(reply.text ?? '')
@@ -938,6 +940,7 @@ export async function draftReplyFor(
     recentMine: recentOwnReplies(),
     media,
     commentedAt: reply.timestamp ?? reply.fetched_at,
+    turn: replyTurn(level, reply.text ?? '', history),
   })
   if (!gen.ok && gen.outcome !== 'unknown' && gen.outcome !== 'invalid_output') return { ok: false, error: gen.error }
   const inspectionError = gen.ok ? '' : `Claude ${gen.outcome}: ${gen.error} 자동 재시도를 중단했습니다. 비용이 발생했을 수 있습니다. 빈 답글을 직접 작성하거나 초기화한 뒤 다시 생성을 요청하세요.`
@@ -990,6 +993,8 @@ export async function draftReplyFor(
       .run(draft.id, replyId)
     const review = gen.ok ? (gen.reviewReason ? `검토 필요: ${gen.reviewReason}` : '') : inspectionError
     if (review) db.prepare('UPDATE posts SET error=? WHERE id=?').run(review, draft.id)
+    // 되물음으로 끝낸 답글 — 상대가 답하면 한 번 더 답한다 (reply-level 'answer')
+    if (gen.ok && gen.asked) db.prepare('UPDATE posts SET asks_back=1 WHERE id=?').run(draft.id)
     return draft
   }).immediate()
   if (!created.ok) return created
@@ -1001,6 +1006,18 @@ export async function draftReplyFor(
     length: [...gen.text].length,
   })
   return { ok: true, postId: created.id, text: gen.text, mocked: gen.mocked, ...(gen.reviewReason ? { reviewReason: gen.reviewReason } : {}) }
+}
+
+/**
+ * 이번 답글의 차례 (2026-11-19 사용자).
+ * - 내 되물음에 상대가 답한 대댓글이면 마무리(close) — 다시 묻지 않는다.
+ * - 내 글에 직접 달린, 내용 있는 댓글이면 세 번에 한 번쯤 되묻는다(ask). 스하리 인사나 한두 마디 반응에는 묻지 않는다.
+ */
+export function replyTurn(level: ReturnType<typeof replyLevel>, text: string, history: { from: 'me' | 'them' }[], random: () => number = Math.random): 'ask' | 'close' | undefined {
+  if (level === 'answer') return 'close'
+  if (level !== 'comment' || isSharari(text) || history.some((h) => h.from === 'me')) return undefined
+  const letters = [...text.replace(/[^\p{L}\p{N}]/gu, '')].length
+  return letters >= 10 && random() < 1 / 3 ? 'ask' : undefined
 }
 
 /** 내가 최근에 단(또는 달려고 둔) 답글. 연달아 만드는 초안끼리도 표현이 겹치지 않게 대기 중인 것도 넣는다. */
@@ -1093,8 +1110,8 @@ export async function draftPendingReplies(limit = 5, opts: { autoPublish?: boole
   for (const t of targets) {
     if (out.length >= limit) break
     if (conversationBlockReason(t.threads_reply_id) || replySyncBlockReason(t.root_post_id)) continue
-    // 대댓글에는 답하지 않는다 — 한도를 쓰지 않고 건너뛴다
-    if (replyLevel(t) !== 'comment') continue
+    // 대댓글에는 답하지 않는다 — 한도를 쓰지 않고 건너뛴다. 내 되물음에 답한 대댓글(answer)만 한 번 더 답한다
+    if (!answerable(replyLevel(t))) continue
     const r = await draftReplyFor(t.id, { autoPublish: opts.autoPublish })
     out.push(r)
     if (!r.ok && !r.skipped) logWarn('replies', `답글 초안 실패 (답글 ${t.id}): ${r.error}`)
