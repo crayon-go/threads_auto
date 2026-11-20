@@ -167,6 +167,9 @@ export function AssetCard({
   // 이 카드의 수동 통과 버튼은 미배정 사진에만 표시한다.
   const screenable = asset.status === 'inbox'
   // 인물 사진은 변형본이 있고 아직 쓰지 않았을 때 게시 확인을 받는다
+  // 카드·크게 보기·비교 창이 같은 문구를 쓴다
+  const blockedText = asset.screen === 'blocked' && asset.screenReason
+    ? `격리: ${asset.screenReason}${asset.screenFlags.length ? ` (${asset.screenFlags.join(', ')})` : ''}` : null
   const needsConfirm = asset.kind === 'image' && asset.subject === 'person' && Boolean(asset.variationUrl) &&
     (asset.status === 'inbox' || asset.status === 'reserved')
   // 여러 장 골라 확인하는 중이면 카드를 누를 때 비교 대신 선택이 바뀐다
@@ -385,12 +388,7 @@ export function AssetCard({
         ) : null}
 
         {/* 검사 사유는 격리됐을 때만 표시해 보관·통과 여부를 판단하게 한다. */}
-        {asset.screen === 'blocked' && asset.screenReason ? (
-          <p className="text-xs text-destructive">
-            격리: {asset.screenReason}
-            {asset.screenFlags.length ? ` (${asset.screenFlags.join(', ')})` : ''}
-          </p>
-        ) : null}
+        {blockedText ? <p className="text-xs text-destructive">{blockedText}</p> : null}
 
         {failed ? (
           <div className="rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/5 p-1.5 text-xs">
@@ -635,12 +633,18 @@ export function AssetCard({
           onClose={() => setZoomed(false)}
           className="cursor-zoom-out bg-black/80"
         >
-          {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 원본을 그대로 띄운다 */}
-          <img
-            src={asset.fullUrl}
-            alt={asset.filename}
-            className="max-h-full max-w-full rounded-[var(--radius-md)] object-contain"
-          />
+          {/* 격리 사유는 크게 볼 때도 사진 아래에 둔다 (2026-11-20 사용자) */}
+          <div className="flex max-h-full max-w-full flex-col items-center gap-2">
+            {/* eslint-disable-next-line @next/next/no-img-element -- 서명 URL 원본을 그대로 띄운다 */}
+            <img
+              src={asset.fullUrl}
+              alt={asset.filename}
+              className="min-h-0 max-h-full max-w-full rounded-[var(--radius-md)] object-contain"
+            />
+            {blockedText ? (
+              <p className="max-w-3xl shrink-0 rounded-[var(--radius-md)] bg-card px-3 py-2 text-xs text-destructive">{blockedText}</p>
+            ) : null}
+          </div>
         </Overlay>
       ) : null}
 
@@ -666,6 +670,7 @@ export function AssetCard({
           job={job}
           elapsedSec={variation.elapsedSec}
           refineBlocked={creationBlocked}
+          blockedText={blockedText}
           onQueued={variation.refresh}
           onClose={() => setCompare(false)}
         />
@@ -707,6 +712,7 @@ function CompareDialog({
   job,
   elapsedSec,
   refineBlocked,
+  blockedText = null,
   onQueued,
   onClose,
 }: {
@@ -719,6 +725,8 @@ function CompareDialog({
   job: VariationJobView | null
   elapsedSec: number
   refineBlocked: string | null
+  /** 격리된 사진이면 '격리: 사유' — 비교 창 아래에도 보인다 (2026-11-20 사용자) */
+  blockedText?: string | null
   onQueued: () => void
   onClose: () => void
 }) {
@@ -908,6 +916,7 @@ function CompareDialog({
             <p className={`min-h-4 text-xs ${recent?.ok === false ? 'text-destructive' : 'text-muted-foreground'}`}>{recent?.message}</p>
           </form>
         </div>
+        {blockedText ? <p className="border-t border-border px-3 py-2 text-xs text-destructive">{blockedText}</p> : null}
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
           얼굴이 페르소나 얼굴이 아니거나 체형·옷차림이 바뀌었다면 다른 결과를 고르거나 수정 요청으로 고치세요. 등록된 변형본을 바꾸면
           이 사진이 붙은 미게시 글은 다시 확인해야 합니다. 원본은 게시하지 않습니다.

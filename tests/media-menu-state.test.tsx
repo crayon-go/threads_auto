@@ -337,6 +337,22 @@ it('keeps failed Studio results downloadable but only enables transfer for a com
   expect(mocks.retryGeneration).not.toHaveBeenCalled()
 })
 
+it('shows the quarantine reason under the zoomed photo and the comparison (2026-11-20)', () => {
+  const blocked = { ...asset, screen: 'blocked' as const, screenReason: '명찰에 다른 이름', screenFlags: ['name'] }
+  const view = render(<AssetCard asset={blocked} variationDisabledReason={null} />)
+  fireEvent.click(screen.getByRole('button', { name: 'synthetic.jpg 크게 보기' }))
+  expect(within(screen.getByRole('dialog', { name: 'synthetic.jpg 크게 보기' })).getByText('격리: 명찰에 다른 이름 (name)')).toBeDefined()
+  fireEvent.click(screen.getByRole('dialog'))
+  const variants = [{ id: 11, thumbUrl: '/synthetic/v11', url: '/synthetic/v11', parentId: null, guide: null, when: '어제', downloadUrl: null, downloadName: '' }]
+  view.rerender(<AssetCard asset={{ ...blocked, variationUrl: '/synthetic/v11', variationThumbUrl: '/synthetic/v11', activeVariantId: 11, variants }} variationDisabledReason={null} />)
+  fireEvent.click(screen.getByRole('button', { name: 'synthetic.jpg 원본과 변형 비교' }))
+  expect(within(screen.getByRole('dialog', { name: 'synthetic.jpg 원본과 변형 비교' })).getByText('격리: 명찰에 다른 이름 (name)')).toBeDefined()
+  view.unmount()
+  render(<AssetCard asset={asset} variationDisabledReason={null} />)
+  fireEvent.click(screen.getByRole('button', { name: 'synthetic.jpg 크게 보기' }))
+  expect(within(screen.getByRole('dialog')).queryByText(/격리:/)).toBeNull()
+})
+
 it('compares the original with the registered variant, registers a strip result, and sends a guided refinement', async () => {
   const variants = [
     { id: 11, thumbUrl: '/synthetic/v11', url: '/synthetic/v11', parentId: null, guide: null, when: '어제', downloadUrl: '/synthetic/full11', downloadName: '사진1-결과1.png' },
