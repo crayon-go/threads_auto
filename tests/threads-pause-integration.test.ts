@@ -274,3 +274,43 @@ describe('token validation with real client pauses', () => {
     expect(fetchLocal).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('reply target permission', () => {
+  function replyDraft() {
+    const root = draft()
+    db.prepare("UPDATE posts SET status='published', threads_media_id='9001', published_at=datetime('now') WHERE id=?").run(root)
+    const id = Number(db.prepare(`INSERT INTO posts (type,status,text,reply_to_threads_id,parent_post_id,content_checked_at)
+      VALUES ('reply','approved','Synthetic answer','555',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`).run(root).lastInsertRowid)
+    db.prepare(`INSERT INTO incoming_replies (threads_reply_id,root_post_id,parent_reply_id,replied_post_id,status,hide_status)
+      VALUES ('555',?,'9001',?,'drafted','NOT_HUSHED')`).run(root, id)
+    return id
+  }
+  const containerRejection = (status: number) => response({ error: { code: 10, message: 'Application does not have permission for this action' } }, status)
+
+  it('cancels only that reply when Meta denies replying to one comment', async () => {
+    const id = replyDraft()
+    fetchLocal.mockResolvedValueOnce(response(quota)).mockResolvedValueOnce(containerRejection(400))
+    expect(await finish(publishPost(id, undefined, { manual: true }))).toMatchObject({ ok: false, retryable: false })
+    expect(getPost(id)).toMatchObject({ status: 'rejected', publication_uncertain: 0 })
+    expect(db.prepare("SELECT status, declined_at IS NOT NULL AS declined FROM incoming_replies WHERE threads_reply_id='555'").get())
+      .toEqual({ status: 'ignored', declined: 1 })
+    expect(apiPause('publish')).toBeNull()
+    expect(getSettings().api_pause_state).toBe('')
+  })
+
+  it('still pauses publishing when a top-level post gets the same error', async () => {
+    const id = draft()
+    fetchLocal.mockResolvedValueOnce(response(quota)).mockResolvedValueOnce(containerRejection(400))
+    expect(await finish(publishPost(id, undefined, { manual: true }))).toMatchObject({ ok: false, retryable: true })
+    expect(getPost(id)).toMatchObject({ status: 'approved' })
+    expect(apiPause('publish')).toMatchObject({ reason: 'permission' })
+  })
+
+  it('still pauses publishing on a 403 for a reply', async () => {
+    const id = replyDraft()
+    fetchLocal.mockResolvedValueOnce(response(quota)).mockResolvedValueOnce(containerRejection(403))
+    expect(await finish(publishPost(id, undefined, { manual: true }))).toMatchObject({ ok: false, retryable: true })
+    expect(getPost(id)).toMatchObject({ status: 'approved' })
+    expect(apiPause('publish')).toMatchObject({ reason: 'permission' })
+  })
+})

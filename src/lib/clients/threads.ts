@@ -76,6 +76,15 @@ export class ThreadsRequestPausedError extends ThreadsApiError {
   get isPermissionError(): boolean { return this.pause.reason === 'permission' }
 }
 
+/**
+ * 남의 댓글에 답글 컨테이너를 만들다 code 10 을 받은 경우. 토큰·권한·한도 조회가 다 정상인데도
+ * 그 댓글 하나에만 답할 수 없는 일이 있다(2026-11-19). 계정 권한 문제가 아니므로 게시 전체를
+ * 멈추지 않고, 그 답글만 실패로 둔다.
+ */
+export class ReplyTargetDeniedError extends ThreadsApiError {
+  get isPermissionError(): boolean { return false }
+}
+
 /* ── 저수준 요청 ───────────────────────────────────────────── */
 
 type QueryValue = string | number | boolean | undefined | null
@@ -109,7 +118,7 @@ async function request<T>(
   path: string,
   query: Record<string, QueryValue>,
   opts: { label: string; body?: Record<string, QueryValue>; probe?: boolean; expectedCredential?: ApiCredential;
-    assertCurrent?: () => void } = { label: path },
+    assertCurrent?: () => void; replyTarget?: boolean } = { label: path },
 ): Promise<T> {
   const url = buildUrl(path, method === 'GET' ? query : {})
   if (new URL(url).origin !== GRAPH) throw new ThreadsApiError('Threads API 주소가 올바르지 않습니다.', 400, undefined, undefined, undefined, undefined, false)
@@ -181,7 +190,8 @@ async function request<T>(
       const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as MetaErrorBody : null
       if (!res.ok || body?.error) {
         const err = body?.error ?? {}
-        const apiError = new ThreadsApiError(redact(err.message || `HTTP ${res.status}`, secrets), res.status,
+        const ErrorClass = opts.replyTarget && err.code === 10 && res.status !== 403 ? ReplyTargetDeniedError : ThreadsApiError
+        const apiError = new ErrorClass(redact(err.message || `HTTP ${res.status}`, secrets), res.status,
           err.code, err.error_subcode, err.type, err.fbtrace_id)
         try {
           if (apiError.isRateLimited) recordApiPause(credential, scope, 'rate_limit', Math.max(1000, Number.isFinite(retryAfterMs) ? retryAfterMs : 300_000))
@@ -337,7 +347,7 @@ function mockId(prefix: string): string {
 }
 
 /** 1단계: 컨테이너 생성. 반환된 ID 는 24시간 안에 publish 해야 한다. */
-export async function createContainer(input: CreateContainerInput): Promise<string> {
+export async function createContainer(input: CreateContainerInput, opts: { replyTarget?: boolean } = {}): Promise<string> {
   if (isMockMode()) {
     const id = mockId('container')
     logInfo('threads', `[모의] 컨테이너 생성 ${input.media_type}`, { id, text: input.text?.slice(0, 60) })
@@ -362,6 +372,7 @@ export async function createContainer(input: CreateContainerInput): Promise<stri
   const res = await request<{ id: string }>('POST', `${userId()}/threads`, {}, {
     label: 'createContainer',
     body,
+    replyTarget: opts.replyTarget && Boolean(input.reply_to_id),
   })
   if (typeof res.id !== 'string' || !res.id.trim()) throw new ThreadsApiError('컨테이너 응답에 유효한 ID가 없습니다.', 0)
   logInfo('threads', `컨테이너 생성 ${input.media_type}`, { id: res.id })

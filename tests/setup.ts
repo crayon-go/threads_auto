@@ -58,11 +58,12 @@ const api = vi.hoisted(() => {
     get isRateLimited() { return this.status === 429 }
     readonly isAccessBlocked = false
   }
+  class ReplyTargetDeniedError extends ThreadsApiError {}
   const containers = new Map<string, CreateContainerInput>()
   const published: { containerId: string; text: string | undefined }[] = []
   const state = { failures: 0, rejectStatus: 429 }
   return {
-    containers, published, state, ThreadsApiError,
+    containers, published, state, ThreadsApiError, ReplyTargetDeniedError,
     getPublishingLimit: vi.fn(async () => ({ quotaUsage: 0, quotaTotal: 250, replyUsage: 0, replyTotal: 1000 })),
     createContainer: vi.fn(async (input: CreateContainerInput) => {
       const id = `container-${containers.size + 1}`

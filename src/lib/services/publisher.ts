@@ -13,6 +13,7 @@
  */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import {
+  ReplyTargetDeniedError,
   ThreadsApiError,
   createContainer,
   getContainerStatus,
@@ -521,7 +522,7 @@ export async function publishPost(postId: number, expectedRevision?: number, opt
 
     if (!containerId) {
       const input = await buildContainerInput(post, (fn) => { cleanups.push(fn) })
-      containerId = await createContainer(input)
+      containerId = await createContainer(input, { replyTarget: post.type === 'reply' })
       getDb()
         .prepare(
           `UPDATE posts SET threads_container_id=?, container_fingerprint=?, updated_at=${SQL_NOW}
@@ -592,6 +593,15 @@ export async function publishPost(postId: number, expectedRevision?: number, opt
       return deferPublication(post, { kind: e.code === 'busy' ? 'wait' : 'review', message: e.message }, true)
     }
     if (e instanceof PublicationDeferred) return deferPublication(post, e.gate, true)
+    if (e instanceof ReplyTargetDeniedError && !publishRequested && post.reply_to_threads_id) {
+      // 이 댓글에만 답할 수 없다. 게시 전체는 멈추지 않고, 이 댓글에는 다시 답하지 않는다.
+      const reason = `이 댓글에는 답글을 달 수 없다는 응답을 받았습니다: ${e.message}`
+      cancelReplyDrafts(post.reply_to_threads_id, reason)
+      getDb().prepare(`UPDATE incoming_replies SET status='ignored', skip_reason=NULL, declined_at=${SQL_NOW}, decline_reason=?
+        WHERE threads_reply_id=? AND status IN ('new','drafted')`).run(reason, post.reply_to_threads_id)
+      logWarn('publisher', `답글 #${postId} 취소 — 대상 댓글에 답할 권한이 없습니다`, { postId })
+      return { ok: false, error: reason, retryable: false }
+    }
     // Only a definite API rejection proves that a publish request did not succeed.
     const rejected = publishRequested && e instanceof ThreadsApiError &&
       (e.requestSent === false || (e.status >= 400 && e.status < 500))
