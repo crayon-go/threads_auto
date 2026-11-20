@@ -352,7 +352,7 @@ const LAUGH_RULES = [
 const SHARARI_RULES = [
   '- 이 댓글은 스하리 댓글이다. 스하리는 상대가 내 계정을 팔로우하고 내 글에 하트와 리포스트를 했다는 인사이고, 나도 돌려주길(반하리) 바라는 뜻이 담겨 있다.',
   '- 고마움을 전하고, 나도 놀러 가거나 팔로우하러 간다는 친근한 말로 받는다. 친목이 목적이라 이런 말은 매번 들어가도 된다.',
-  '- 다만 같은 문장을 되풀이하지 않는다. myRecentReplies 와 다른 말로, 상대 아이디·말투·댓글에 붙은 이모지나 한마디에 맞춰 그때그때 다르게 쓴다. ' +
+  '- 다만 같은 문장을 되풀이하지 않는다. myRecentReplies 와 다른 말로, 상대 말투·댓글에 붙은 이모지나 한마디에 맞춰 그때그때 다르게 쓴다. ' +
     '예: "와줘서 고마워요! 저도 구경 갈게요", "오 반가워요ㅎㅎ 피드 놀러 갈게요", "스하리 감동… 이따 꼭 들를게요", "헉 3종 세트 고마워요 저도 바로 갈게요", ' +
     '"반가워요! 앞으로 자주 봐요", "들러줘서 고마워요 🙌 저도 슬쩍 가볼게요". 예문을 그대로 베끼지 않는다.',
   '- 스하리 말고 다른 말이 없으면 한두 줄로 끝낸다. 상대가 한 말이 더 있으면 그 말에 한마디 얹는다.',
@@ -1792,6 +1792,24 @@ export type ReplyDraftInput = {
 export type DeclinedReply = { comment: string; reply: string; reason: string }
 
 /**
+ * 답글에서 상대 아이디를 지운다 — "저도 peterkiml_44님 계정 구경하러 갈게요" → "저도 계정 구경하러 갈게요" (2026-11-20 사용자).
+ * 모델에게 아이디를 넘기지 않지만, 상대가 댓글에 자기 아이디를 쓰면 따라 쓸 수 있다.
+ */
+export function withoutAddressee(text: string, username: string | null): string {
+  const id = username?.trim().replace(/^@/, '')
+  if (!id) return text
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // 아이디 글자(영문·숫자·_·.)에 붙어 있으면 다른 낱말이다. 조사는 아이디나 '님' 바로 뒤에 붙은 것만 같이 지운다
+  const pattern = new RegExp(`(?<![A-Za-z0-9_.])@?${escaped}(?![A-Za-z0-9_])(?:\\s*님)?(?:도|은|는|께|한테|의)?`, 'giu')
+  if (!pattern.test(text)) return text
+  return text.replace(pattern, ' ')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').replace(/ +([!?.,~…)])/g, '$1').replace(/^[ ,]+/, '').trimEnd())
+    .join('\n')
+    .trim()
+}
+
+/**
  * 받은 답글에 달 답글을 생성한다.
  *
  * 답변·감사·공감·마무리 또는 무응답을 고른다. 불확실한 초안은 사람이 검토한다.
@@ -1819,7 +1837,6 @@ export async function generateReplyText(
       rootText: input.rootText.slice(0, 600),
       replyText: reply.slice(0, 600),
       ...(input.media ? { replyMedia: input.media.label } : {}),
-      authorUsername: input.authorUsername,
       history: (input.history ?? []).slice(-6).map((h) => ({ from: h.from, text: h.text.slice(0, 500) })),
       ...(input.recentMine?.length ? { myRecentReplies: input.recentMine.slice(0, 10).map((t) => t.slice(0, 200)) } : {}),
       ...(input.declined?.length ? { declined: input.declined.slice(0, 8).map((d) => ({
@@ -1848,6 +1865,8 @@ export async function generateReplyText(
     '- 가게·카페·동네가 어디냐고 물으면 이름이나 정확한 위치는 알려 주지 않는다. "합정 쪽이에요" 처럼 번화가 정도로 둘러대거나 "비밀이에요ㅎㅎ" 처럼 가볍게 넘긴다.',
     '- 상대의 높임말 수준에 맞춘다. 시비에는 반박하지 않고 담백하게 닫거나 무응답을 고른다.',
     '- 해시태그는 넣지 않는다.',
+    // 2026-11-20 사용자: "저도 peterkiml_44님 계정 구경하러 갈게요" — 답글에서 상대 아이디를 부르는 사람은 없다
+    '- 상대 아이디나 이름을 부르지 않는다. 답글은 이미 그 사람에게 다는 것이라 "○○님", "○○ 계정" 처럼 짚지 않아도 된다. "저도 놀러 갈게요" 처럼 쓴다.',
     '- 반환 전에 소리 내어 말하듯 읽고, 일상 대화에서 잘 쓰지 않는 비유·번역투·억지 농담은 쉬운 말로 고친다. 어색함을 감추려고 ㅋㅋ·ㅎㅎ·이모지를 붙이지 않는다. 자연스럽게 고치기 어려우면 needs_review=true로 표시한다.',
     '- 사실·맥락·말투 확인이 필요하면 needs_review=true와 reason에 검토 사유를 쓴다. 문제가 없으면 false와 빈 reason을 쓴다.',
   )
@@ -1914,7 +1933,7 @@ export async function generateReplyText(
     if (res.action === 'skip') {
       return { ok: true, text: '', mocked: false, skip: true, reason: res.reason?.trim() || '답할 내용이 없어 건너뜁니다.' }
     }
-    const fitted = fitText(res.text)
+    const fitted = fitText(withoutAddressee(res.text, input.authorUsername))
     if (!fitted.text) return { ok: false, error: '생성된 답글 본문이 비어 있습니다.', outcome: 'invalid_output' }
     const reviewReasons: string[] = []
     if (res.action === undefined || res.needs_review === undefined || res.reason === undefined) {
