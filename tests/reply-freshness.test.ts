@@ -35,6 +35,28 @@ describe('replies fit the time they go up', () => {
     expect(getPost(fresh)).toMatchObject({ status: 'approved' })
   })
 
+  it('redrafts an automatic reply that went stale while waiting, without asking a person', async () => {
+    const { STALE_REVIEW_MESSAGE } = await import('@/lib/services/publication-policy')
+    setSettings({ active_hours_start: 8, active_hours_end: 23, reply_auto_draft: true, reply_auto_publish: true })
+    const stale = aiReply('2026-01-15T00:10:00Z', 'stale') // 오늘 09:10
+    const flagged = aiReply('2026-01-15T00:20:00Z', 'flagged')
+    db.prepare("UPDATE posts SET status='pending', error=? WHERE id=?").run(STALE_REVIEW_MESSAGE, stale)
+    db.prepare("UPDATE posts SET status='pending', error='검토 필요: 확인하지 못한 내용' WHERE id=?").run(flagged)
+    expect(refreshOvernightReplies()).toBe(1)
+    expect(getPost(stale)).toMatchObject({ status: 'rejected' })
+    expect(db.prepare("SELECT status, replied_post_id FROM incoming_replies WHERE threads_reply_id='stale'").get()).toEqual({ status: 'new', replied_post_id: null })
+    expect(getPost(flagged)).toMatchObject({ status: 'pending' })
+  })
+
+  it('leaves a stale reply for a person when replies are not published automatically', async () => {
+    const { STALE_REVIEW_MESSAGE } = await import('@/lib/services/publication-policy')
+    setSettings({ active_hours_start: 8, active_hours_end: 23, reply_auto_draft: true, reply_auto_publish: false })
+    const stale = aiReply('2026-01-15T00:10:00Z', 'manual')
+    db.prepare("UPDATE posts SET status='pending', error=? WHERE id=?").run(STALE_REVIEW_MESSAGE, stale)
+    expect(refreshOvernightReplies()).toBe(0)
+    expect(getPost(stale)).toMatchObject({ status: 'pending' })
+  })
+
   it('does not post a queued automatic reply written before today opened', async () => {
     setSettings({ active_hours_start: 8, active_hours_end: 23 })
     const night = aiReply('2026-01-14T14:30:00Z', 'night-q')
