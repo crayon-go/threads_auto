@@ -68,6 +68,11 @@ const WHYS = {
 } as const
 type WhyKey = keyof typeof WHYS
 
+/** 격리된 사진이 어디서 왔는지 (2026-11-20 사용자: 인물 없음에서 격리됐는지 인물에서 격리됐는지 구분) */
+const FROMS = { person: '인물', scene: '인물 없음', none: '미분류' } as const
+type FromKey = keyof typeof FROMS
+const fromOf = (subject: string | null): FromKey => subject === 'person' ? 'person' : subject === 'scene' ? 'scene' : 'none'
+
 /** 격리된 사진의 사유 키 — 검사가 붙인 flags 와 사유 문구로 나눈다. 여러 사유면 각 칸에 모두 든다 */
 function whysOf(flagsJson: string | null, reason: string | null): WhyKey[] {
   let flags: string[] = []
@@ -92,7 +97,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string; text?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string; text?: string; from?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -196,6 +201,7 @@ export default async function MediaPage({
   const peopleName = (p: string): string => p === 'none' ? '인원 안 매김' : PEOPLE_COUNTS[p as keyof typeof PEOPLE_COUNTS] ?? p
   const withWhy = view === 'blocked'
   const why: WhyKey | null = withWhy && params.why && Object.hasOwn(WHYS, params.why) ? params.why as WhyKey : null
+  const from: FromKey | null = withWhy && params.from && Object.hasOwn(FROMS, params.from) ? params.from as FromKey : null
   const regionName = (r: string): string => r === 'none' ? '지역 안 매김' : REGIONS[r as keyof typeof REGIONS] ?? r
   const varFilter: VarKey | null = params.var && Object.hasOwn(VARS, params.var) ? (params.var as VarKey) : null
   const onlyFilledCats = params.cats === 'has'
@@ -327,6 +333,11 @@ export default async function MediaPage({
   const beforeText = shown.length
   if (withPeople) for (const v of shown) textCounts.set(v.hasText ?? 'none', (textCounts.get(v.hasText ?? 'none') ?? 0) + 1)
   if (textMark) shown = shown.filter((v) => (v.hasText ?? 'none') === textMark)
+  // 인물·인물 없음 구분 — 사유보다 먼저 거른다. 사유 숫자는 고른 구분 안에서 센다
+  const fromCounts = new Map<FromKey, number>()
+  const beforeFrom = shown.length
+  if (withWhy) for (const v of shown) fromCounts.set(fromOf(v.subject), (fromCounts.get(fromOf(v.subject)) ?? 0) + 1)
+  if (from) shown = shown.filter((v) => fromOf(v.subject) === from)
   // 격리 사유 — 격리 화면 안에서 센다
   const whyCounts = new Map<WhyKey, number>()
   const beforeWhy = shown.length
@@ -365,7 +376,7 @@ export default async function MediaPage({
   const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null; text?: string | null }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null; text?: string | null; from?: FromKey | null }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
@@ -376,6 +387,8 @@ export default async function MediaPage({
     if (withPeople && nextPeople) q.set('people', nextPeople)
     const nextWhy = patch.why === undefined ? why : patch.why
     if (withWhy && nextWhy) q.set('why', nextWhy)
+    const nextFrom = patch.from === undefined ? from : patch.from
+    if (withWhy && nextFrom) q.set('from', nextFrom)
     const nextText = patch.text === undefined ? textMark : patch.text
     if (withPeople && nextText) q.set('text', nextText)
     const nextVar = patch.var === undefined ? varFilter : patch.var
@@ -576,6 +589,20 @@ export default async function MediaPage({
                     {regionCounts.get('none') || region === 'none' ? (
                       <FilterPill href={href({ region: 'none' })} label="아직 안 매김" count={regionCounts.get('none') ?? 0} active={region === 'none'} tone="warn" />
                     ) : null}
+                  </div>
+                </nav>
+              ) : null}
+              {/* 인물에서 격리됐는지 인물 없음에서 격리됐는지 — 격리 화면에만 */}
+              {withWhy ? (
+                <nav aria-label="격리 구분" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">구분</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ from: null })} label="전체" count={beforeFrom} active={!from} />
+                    {(Object.entries(FROMS) as [FromKey, string][]).map(([key, label]) => {
+                      const n = fromCounts.get(key) ?? 0
+                      if (n === 0 && from !== key) return null
+                      return <FilterPill key={key} href={href({ from: key })} label={label} count={n} active={from === key} />
+                    })}
                   </div>
                 </nav>
               ) : null}

@@ -275,6 +275,28 @@ it('splits the quarantine view by reason, keeping AI text garbling apart from ot
   expect(screen.queryByRole('navigation', { name: '격리 사유' })).toBeNull()
 })
 
+it('tells quarantined person photos apart from scene photos (2026-11-20)', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, subject: 'person', screen_state: 'blocked', screen_flags: '["name"]', screen_reason: '명찰에 다른 이름' },
+    { ...row, id: 2, subject: 'person', filename: 'b.jpg', screen_state: 'blocked', screen_flags: '["ai_look"]', screen_reason: 'AI 티(글자) — 다시 만들어도…' },
+    { ...row, id: 3, subject: 'scene', filename: 'c.jpg', screen_state: 'blocked', screen_flags: '["ai_look"]', screen_reason: 'AI 티(글자) — 다시 만들어도…' },
+    { ...row, id: 4, subject: 'scene', filename: 'd.jpg', screen_state: 'passed', screen_flags: null },
+  ])
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked' }) }))
+  const nav = () => within(screen.getByRole('navigation', { name: '격리 구분' }))
+  expect(nav().getByRole('link', { name: '전체 3' })).toBeDefined()
+  expect(nav().getByRole('link', { name: '인물 2' }).getAttribute('href')).toBe('/media?view=blocked&from=person')
+  expect(nav().getByRole('link', { name: '인물 없음 1' })).toBeDefined()
+  expect(nav().queryByRole('link', { name: /미분류/ })).toBeNull()
+
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked', from: 'scene', why: 'ai_text' }) }))
+  expect([...view.container.querySelectorAll('[data-asset-id]')].map((e) => e.getAttribute('data-asset-id'))).toEqual(['3'])
+  expect(within(screen.getByRole('navigation', { name: '격리 사유' })).getByRole('link', { name: 'AI 티 — 글자 1' }).getAttribute('href'))
+    .toBe('/media?view=blocked&why=ai_text&from=scene')
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', from: 'scene' }) }))
+  expect(screen.queryByRole('navigation', { name: '격리 구분' })).toBeNull()
+})
+
 it('lets a missing asset use the existing recheck action after restoring the original file', async () => {
   render(<AssetCard asset={{ ...asset, status: 'missing', previewUrl: null }} variationDisabledReason={null} />)
   const button = screen.getByRole('button', { name: '다시 검사' })
