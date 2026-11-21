@@ -57,6 +57,60 @@ function pickSlotMinutes(opts: {
 }
 
 /**
+ * 일반글을 하루에 고르게 놓는다 (2026-11-22 사용자: 일반글 세 자리가 모두 18시 뒤에 몰렸다).
+ *
+ * [startMin, endMin] 을 (그 안에 이미 놓인 글 + 새로 놓을 글) 수만큼 같은 너비로 나누고, 비어 있는 구간마다
+ * 하나씩 그 안에서 무작위로 고른다. 이미 놓인 쿠팡글·스하리·저녁 자리가 구간 하나씩을 차지하므로 새 글은 그 사이 빈 시간으로 간다.
+ * 구간 안에 간격을 지킬 자리가 없으면 남은 수는 [startMin, endMin] 전체에서, 그래도 모자라면 lateEndMin 까지 넓혀서 놓는다.
+ */
+function pickSpreadMinutes(opts: {
+  startMin: number
+  endMin: number
+  lateEndMin: number
+  count: number
+  gapMin: number
+  taken: number[]
+}): number[] {
+  const { startMin, endMin, lateEndMin, count, gapMin, taken } = opts
+  if (count <= 0) return []
+  const gap = Math.max(1, gapMin)
+  const chosen: number[] = []
+  const fits = (minute: number) => [...taken, ...chosen].every((t) => Math.abs(t - minute) >= gap)
+
+  if (startMin <= endMin) {
+    const inside = taken.filter((t) => t >= startMin && t <= endMin)
+    const segments = inside.length + count
+    const width = (endMin - startMin + 1) / segments
+    const segmentOf = (minute: number) => Math.min(segments - 1, Math.floor((minute - startMin) / width))
+    const occupied = new Set(inside.map(segmentOf))
+    const free = Array.from({ length: segments }, (_, i) => i).filter((i) => !occupied.has(i))
+    // 같은 구간에 이미 놓인 글이 둘 이상이면 빈 구간이 새 글보다 많다 — 어느 구간을 쓸지도 무작위로
+    for (let i = free.length - 1; i > 0; i--) {
+      const j = randInt(0, i)
+      ;[free[i], free[j]] = [free[j], free[i]]
+    }
+    for (const segment of free.slice(0, count).sort((a, b) => a - b)) {
+      const lo = Math.ceil(startMin + segment * width)
+      const hi = Math.min(endMin, Math.ceil(startMin + (segment + 1) * width) - 1)
+      let picked: number | undefined
+      for (let i = 0; i < 50 && picked === undefined; i++) {
+        const minute = randInt(lo, hi)
+        if (fits(minute)) picked = minute
+      }
+      for (let minute = lo; minute <= hi && picked === undefined; minute++) {
+        if (fits(minute)) picked = minute
+      }
+      if (picked !== undefined) chosen.push(picked)
+    }
+  }
+  for (const end of [endMin, lateEndMin]) {
+    if (chosen.length >= count) break
+    chosen.push(...pickSlotMinutes({ startMin, endMin: end, count: count - chosen.length, gapMin, taken: [...taken, ...chosen] }))
+  }
+  return chosen.sort((a, b) => a - b)
+}
+
+/**
  * 오늘 새로 놓을 쿠팡글 수 — 'N일에 M개' (2026-11-17 사용자: 글 비율 대신 날짜 기준으로, 바꾼 개수가 바로 반영되게).
  *
  * 오늘로 끝나는 최근 j일(j = 1..N)마다 쿠팡글이 ceil(j·M/N) 개를 넘지 않는 한에서 최대한 놓는다.
@@ -190,13 +244,16 @@ export async function planToday(): Promise<void> {
         taken: [...taken, ...coupangMinutes, ...shariMinutes],
       })
       : []
-    const normalMinutes = [...eveningMinutes, ...pickSlotMinutes({
+    // 나머지 일반글은 하루에 고르게, 22:30 까지 (저녁 고정 자리와 같은 이유 — 그 뒤 글은 답글이 아침까지 밀린다)
+    const rest = {
       startMin,
-      endMin,
       count: normalCount - eveningMinutes.length,
       gapMin,
       taken: [...taken, ...coupangMinutes, ...shariMinutes, ...eveningMinutes],
-    })]
+    }
+    const normalMinutes = [...eveningMinutes, ...(settings.spread_slots
+      ? pickSpreadMinutes({ ...rest, endMin: Math.min(endMin, EVENING_SLOT.to), lateEndMin: endMin })
+      : pickSlotMinutes({ ...rest, endMin }))]
     // 기내 TMI 시리즈 — 일반글 자리 하나를 시리즈로 쓴다. 저녁 고정 자리가 있으면 그 자리(댓글이 가장 많은 시간), 없으면 아무 자리
     const cabinMinute = normalMinutes.length > 0 && cabinDue(settings.cabin_every_days, dayStart)
       ? eveningMinutes[0] ?? normalMinutes[Math.floor(Math.random() * normalMinutes.length)]

@@ -30,6 +30,11 @@ export type Settings = {
   cabin_series_log: string
   /** 하루 계획에서 일반글 한 자리를 저녁(20:00~22:30)에 먼저 놓는다 (2026-11-19 사용자 — 저녁 글이 댓글이 가장 많았다) */
   evening_slot: boolean
+  /**
+   * 하루 계획에서 일반글을 고르게 펼친다 — 남은 시간을 구간으로 나눠 빈 구간마다 하나씩, 22:30 까지만
+   * (2026-11-22 사용자: 일반글 세 자리가 모두 18시 뒤에 몰렸다). 끄면 07~24시 전체에서 무작위로 뽑던 예전 동작이다
+   */
+  spread_slots: boolean
   /** '스하리 N명 프로젝트' 글을 며칠에 한 번 올릴지 (0 이면 끈다). 점심 전후·저녁에 놓는다 (2026-11-10 사용자: 1~2일에 한 번) */
   shari_every_days: number
   image_variation_prompt: string
@@ -185,6 +190,7 @@ export const DEFAULT_SETTINGS: Settings = {
   coupang_count: 1, // 1개
   shari_every_days: 2,
   evening_slot: true,
+  spread_slots: true,
   cabin_every_days: 2,
   cabin_series_log: '',
 

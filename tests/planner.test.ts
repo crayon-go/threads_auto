@@ -45,6 +45,8 @@ beforeEach(() => {
     cabin_every_days: 0,
     // 저녁 고정 자리는 아래 전용 테스트에서 본다 — 나머지는 슬롯이 놓이는 정확한 시각을 본다
     evening_slot: false,
+    // 일반글 펼치기도 아래 전용 테스트에서 본다
+    spread_slots: false,
   })
 })
 
@@ -470,5 +472,67 @@ describe('evening slot (2026-11-19)', () => {
     await planToday()
     // Math.random 이 0 이라 나머지는 아침부터 놓인다
     expect(planned().filter((m) => m >= 20 * 60 && m <= 22 * 60 + 30)).toHaveLength(1)
+  })
+})
+
+describe('spread normal slots (2026-11-22)', () => {
+  const kstMinute = (iso: string) => { const d = new Date(new Date(iso).getTime() + 9 * 3_600_000); return d.getUTCHours() * 60 + d.getUTCMinutes() }
+  const planned = () => slots().map((r) => kstMinute(r.scheduled_at))
+  const hm = (hour: number, minute = 0) => hour * 60 + minute
+
+  beforeEach(() => setSettings({ spread_slots: true }))
+
+  it.each([0, 0.5, 0.999999])('puts one slot in each equal part of the day (random %s)', async (random) => {
+    vi.mocked(Math.random).mockReturnValue(random)
+    await planToday()
+    // 09:00~21:59 를 세 구간(260분씩)으로 — 09:00~13:19, 13:20~17:39, 17:40~21:59
+    const minutes = planned()
+    expect(minutes).toHaveLength(3)
+    expect(minutes[0]).toBeGreaterThanOrEqual(hm(9))
+    expect(minutes[0]).toBeLessThan(hm(13, 20))
+    expect(minutes[1]).toBeGreaterThanOrEqual(hm(13, 20))
+    expect(minutes[1]).toBeLessThan(hm(17, 40))
+    expect(minutes[2]).toBeGreaterThanOrEqual(hm(17, 40))
+    expect(minutes[2]).toBeLessThanOrEqual(hm(21, 59))
+  })
+
+  it('fills the empty parts between fixed posts instead of crowding the evening (the 2026-11-22 day)', async () => {
+    setSettings({ posts_per_day_min: 5, posts_per_day_max: 5, active_hours_start: 7, active_hours_end: 24, evening_slot: true })
+    seed({ scheduled: at(12, 5) })
+    seed({ scheduled: at(20, 49) })
+    vi.mocked(Math.random).mockReturnValue(0.999999)
+    await planToday()
+    // 07:00~22:30 을 다섯 구간(약 186분씩)으로 — 12:05 와 20:49 가 둘을 차지하고 나머지 셋에 하나씩
+    const minutes = planned()
+    expect(minutes).toHaveLength(3)
+    expect(minutes[0]).toBeLessThan(hm(10, 7))
+    expect(minutes[1]).toBeGreaterThanOrEqual(hm(13, 12))
+    expect(minutes[1]).toBeLessThan(hm(16, 19))
+    expect(minutes[2]).toBeGreaterThanOrEqual(hm(16, 19))
+    expect(minutes[2]).toBeLessThan(hm(19, 25))
+  })
+
+  it('does not plan normal posts after 22:30 while earlier time fits', async () => {
+    setSettings({ posts_per_day_min: 1, posts_per_day_max: 1, active_hours_start: 7, active_hours_end: 24 })
+    vi.mocked(Math.random).mockReturnValue(0.999999)
+    await planToday()
+    expect(planned()).toEqual([hm(22, 30)])
+  })
+
+  it('still uses the late window when nothing fits before 22:30', async () => {
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2, active_hours_start: 7, active_hours_end: 24 })
+    vi.setSystemTime(new Date(at(21, 30))) // 첫 자리는 22:00 부터
+    await planToday()
+    expect(planned()).toEqual([hm(22), hm(23)])
+  })
+
+  it('keeps the minimum gap from fixed posts at a part boundary', async () => {
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2 })
+    seed({ scheduled: at(15, 30) })
+    vi.mocked(Math.random).mockReturnValue(0)
+    await planToday()
+    const minutes = planned()
+    expect(minutes).toHaveLength(1)
+    expect(Math.abs(minutes[0] - hm(15, 30))).toBeGreaterThanOrEqual(60)
   })
 })
