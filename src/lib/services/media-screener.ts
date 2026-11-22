@@ -16,6 +16,7 @@ import { personConfirmedSql } from './person-confirm'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { shortScreenReason } from '@/lib/media/screen-reason'
 import { generateStructured, isClaudeConfigured, withRetry, type ImageInput } from '@/lib/clients/claude'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { getDb } from '@/lib/db'
@@ -34,6 +35,7 @@ export type ScreenState = 'pending' | 'passed' | 'blocked' | 'skipped'
 
 /** 게시에 배정될 수 있는 검사 상태. SQL 에 그대로 박지 않고 여기서 한 번만 정한다. */
 export const USABLE_SCREEN_STATES = ['passed', 'skipped'] as const
+export { shortScreenReason }
 export const USABLE_SCREEN_SQL = `screen_state IN ('passed','skipped')`
 
 /**
@@ -358,27 +360,26 @@ async function handleAiLook(asset: MediaAssetRow, reason: string, flags: string[
   // 글자만 뭉개진 것은 다시 만들지 않는다 (2026-11-17 사용자) — 이미지 모델이 사진 전체를 다시 그려서, 명찰·스티커처럼
   // 또렷한 글자가 크게 찍힌 사진은 시험 10장에서 다시 만들어도 한 번도 고쳐지지 않았다. 비용만 두 번 든다.
   if (judgedVariant && textOnly) {
-    const outcome = await finish(asset, 'blocked', `AI 티(글자) — 다시 만들어도 글자는 대부분 다시 뭉개져 바로 격리했습니다: ${reason}`, flags, undefined, category)
+    const outcome = await finish(asset, 'blocked', `AI 티(글자): ${reason}`, flags, undefined, category)
     getDb().prepare("UPDATE media_assets SET ai_look_state='failed', ai_look_reason=? WHERE id=?").run(reason, asset.id)
     logInfo('media', `글자가 뭉개져 다시 만들지 않고 격리했습니다: ${asset.filename}`, { reason })
     return outcome
   }
   const canRetry = judgedVariant && !asset.ai_look_retried_at && settings.image_variation_enabled === true && isAzureImageConfigured()
   if (canRetry) {
-    const outcome = await finish(asset, 'blocked', `AI 티 — 원본에서 한 번 다시 만드는 중: ${reason}`, flags, undefined, category)
+    const outcome = await finish(asset, 'blocked', `AI 티: ${reason}`, flags, undefined, category)
     getDb().prepare(`UPDATE media_assets SET ai_look_state='retrying', ai_look_reason=?, ai_look_retried_at=${SQL_NOW} WHERE id=?`).run(reason, asset.id)
     const { enqueueVariation } = await import('@/lib/services/variation-queue')
     const queued = enqueueVariation(asset.id, { force: true, fix: { aiLook: reason } })
     if (!queued.ok) {
       getDb().prepare(`UPDATE media_assets SET ai_look_state='failed', screen_reason=? WHERE id=? AND ai_look_state='retrying'`)
-        .run(`AI 티 — 다시 만들 수 없어 격리했습니다 (${queued.message}): ${reason}`, asset.id)
+        .run(`AI 티: ${reason}`, asset.id)
     }
     logInfo('media', `AI 티가 나서 원본에서 한 번 다시 만듭니다: ${asset.filename}`, { reason })
     return outcome
   }
-  const again = Boolean(asset.ai_look_retried_at)
   const outcome = await finish(asset, 'blocked',
-    again ? `AI 티 — 원본에서 다시 만들어도 남아 격리했습니다: ${reason}` : `AI 티 — 다시 만들 수 없어 격리했습니다: ${reason}`,
+    `AI 티: ${reason}`,
     flags, undefined, category)
   getDb().prepare('UPDATE media_assets SET ai_look_state=\'failed\', ai_look_reason=COALESCE(ai_look_reason, ?) WHERE id=?').run(reason, asset.id)
   return outcome
@@ -948,7 +949,7 @@ export function blockedAttachmentReason(postId: number): string | null {
         LIMIT 1`,
     )
     .get(postId) as { filename: string; screen_reason: string | null } | undefined
-  if (row) return `${row.filename} 이 사진 검사에서 격리된 사진입니다: ${row.screen_reason ?? '사유 없음'}`
+  if (row) return `${row.filename} 이 사진 검사에서 격리된 사진입니다: ${shortScreenReason(row.screen_reason) ?? '사유 없음'}`
   // 확인하지 않은 인물 사진은 이미 글에 붙어 있어도 올리지 않는다
   const person = getDb()
     .prepare(
@@ -978,6 +979,11 @@ export async function approveBlocked(assetId: number): Promise<{ ok: boolean; me
 
   try {
     const outcome = await finish(asset, 'passed', '사람이 직접 통과시켰습니다.', [])
+    // 격리 이력 (2026-11-23 사용자) — 풀어 준 뒤에도 인물·인물 없음 메뉴에서 왜 격리됐었는지 보이게 짧은 사유를 남긴다
+    if (asset.screen_state === 'blocked') {
+      db.prepare("UPDATE media_assets SET released_reason=? WHERE id=? AND screen_state='passed'")
+        .run(shortScreenReason(asset.screen_reason) ?? '사유 기록 없음', asset.id)
+    }
     return { ok: true, message: `${outcome.filename} 을 통과 처리했습니다. 파일 위치는 그대로 유지합니다.` }
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }

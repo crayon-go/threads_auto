@@ -457,6 +457,13 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'posts', 'asks_back', 'INTEGER NOT NULL DEFAULT 0')
   },
+  // 59) 격리 이력 — 사람이 격리를 풀어 준 사진에 왜 격리됐었는지 짧게 남긴다 (2026-11-23 사용자).
+  //     예전에 풀어 준 사진은 원래 사유가 지워졌으니, 남아 있는 AI 티 사유로 채운다
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'released_reason', 'TEXT')
+    db.prepare(`UPDATE media_assets SET released_reason='AI 티: ' || ai_look_reason
+      WHERE released_reason IS NULL AND screen_reason LIKE '사람이 직접 통과%' AND ai_look_reason IS NOT NULL`).run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

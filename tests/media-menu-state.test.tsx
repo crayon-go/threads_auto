@@ -45,6 +45,7 @@ vi.mock('@/lib/clients/media-host', () => ({ mediaPreviewUrl: mocks.preview }))
 vi.mock('@/lib/media/categories', () => import('../src/lib/media/categories'))
 vi.mock('@/lib/media/spec', () => import('../src/lib/media/spec'))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
+vi.mock('@/lib/media/screen-reason', () => import('../src/lib/media/screen-reason'))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: vi.fn() }))
 vi.mock('@/lib/media/paths', () => ({ GENERATED_DIR: '/synthetic/generated' }))
 vi.mock('@/lib/services/media-manager', () => ({
@@ -607,4 +608,27 @@ it('splits the trash into person / scene / unclassified and keeps the split whil
   } finally {
     mem.close()
   }
+})
+
+it('shows a short quarantine history on released photos and drops the padding from quarantine reasons (2026-11-23)', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, subject: 'person', screen_state: 'passed', screen_reason: '사람이 직접 통과시켰습니다.', released_reason: 'AI 티(글자): 명찰 글자가 뭉개짐' },
+    { ...row, id: 2, subject: 'person', filename: 'b.jpg', screen_state: 'passed', screen_reason: null },
+  ])
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
+  const card = (id: string) => within(view.container.querySelector(`[data-asset-id="${id}"]`) as HTMLElement)
+  expect(card('1').getByText('격리 이력: AI 티(글자): 명찰 글자가 뭉개짐')).toBeDefined()
+  expect(card('2').queryByText(/격리 이력/)).toBeNull()
+
+  mocks.assets.mockReturnValue([
+    { ...row, id: 3, subject: 'person', filename: 'c.jpg', screen_state: 'blocked', screen_flags: '["ai_look"]',
+      screen_reason: 'AI 티(글자) — 다시 만들어도 글자는 대부분 다시 뭉개져 바로 격리했습니다: 스티커 글자가 뭉개짐', released_reason: '본인이 아닌 이름' },
+  ])
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'blocked' }) }))
+  // 다시 격리된 사진은 지금 사유만 — 부연 설명 없이
+  expect(card('3').getByText(/^격리: AI 티\(글자\): 스티커 글자가 뭉개짐/)).toBeDefined()
+  expect(card('3').queryByText(/다시 만들어도/)).toBeNull()
+  expect(card('3').queryByText(/격리 이력/)).toBeNull()
+  // 글자만 뭉개진 것은 여전히 'AI 티 — 글자' 로 나뉜다
+  expect(within(screen.getByRole('navigation', { name: '격리 사유' })).getByRole('link', { name: 'AI 티 — 글자 1' })).toBeDefined()
 })

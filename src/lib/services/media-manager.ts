@@ -52,6 +52,8 @@ export type MediaAssetRow = {
   ai_look_state?: 'retrying' | 'fixed' | 'failed' | null
   ai_look_reason?: string | null
   ai_look_retried_at?: string | null
+  /** 격리 이력 — 사람이 격리를 풀어 줄 때의 짧은 사유 */
+  released_reason?: string | null
   /** 사람이 게시를 확인한 변형본 (인물 사진). active_variant_id 와 같을 때만 유효 */
   confirmed_variant_id: number | null
   variation_token: string | null

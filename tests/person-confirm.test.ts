@@ -5,6 +5,7 @@ import { db } from './setup'
 
 // The production aliases are blocked by the shared setup; load only what the publish guard needs.
 vi.mock('@/lib/media/categories', async () => import('../src/lib/media/categories'))
+vi.mock('@/lib/media/screen-reason', () => import('../src/lib/media/screen-reason'))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: vi.fn() }))
 const { blockedAttachmentReason } = await import('../src/lib/services/media-screener')
 

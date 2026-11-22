@@ -73,11 +73,13 @@ export type AssetView = {
   screen: 'pending' | 'passed' | 'blocked' | 'skipped'
   /** 격리 사유 — 사람이 읽는 한 줄 */
   screenReason: string | null
+  /** 격리 이력 — 사람이 격리를 풀어 준 사진이면 그때의 짧은 사유 (2026-11-23 사용자) */
+  releasedReason?: string | null
   /** 걸린 항목 한글 라벨 */
   screenFlags: string[]
   /** 본인 아닌 이름이 읽혀 격리됐고, 아직 글에 안 쓴 사진 — 가릴 곳을 골라 모자이크할 수 있다 */
   canMosaic?: boolean
-  /** AI 티 처리 — retrying(다시 만드는 중)·fixed(다시 만들어 해결)·failed(다시 만들어도 남음) */
+  /** AI 티 처리 — retrying(다시 만드는 중)·fixed(다시 만들어 해결)·failed(남음 — 배지는 'AI 티' 만, 2026-11-23 부연 설명 빼기) */
   aiLook: { state: 'retrying' | 'fixed' | 'failed'; reason: string | null } | null
   /** 인물 유무. null 은 미분류 — 카드에서 지정할 수 있다 */
   subject: 'person' | 'scene' | null
@@ -170,6 +172,7 @@ export function AssetCard({
   // 카드·크게 보기·비교 창이 같은 문구를 쓴다
   const blockedText = asset.screen === 'blocked' && asset.screenReason
     ? `격리: ${asset.screenReason}${asset.screenFlags.length ? ` (${asset.screenFlags.join(', ')})` : ''}` : null
+  const releasedText = asset.screen !== 'blocked' && asset.releasedReason ? `격리 이력: ${asset.releasedReason}` : null
   const needsConfirm = asset.kind === 'image' && asset.subject === 'person' && Boolean(asset.variationUrl) &&
     (asset.status === 'inbox' || asset.status === 'reserved')
   // 여러 장 골라 확인하는 중이면 카드를 누를 때 비교 대신 선택이 바뀐다
@@ -389,6 +392,7 @@ export function AssetCard({
 
         {/* 검사 사유는 격리됐을 때만 표시해 보관·통과 여부를 판단하게 한다. */}
         {blockedText ? <p className="text-xs text-destructive">{blockedText}</p> : null}
+        {releasedText ? <p className="text-xs text-[var(--status-pending)]">{releasedText}</p> : null}
 
         {failed ? (
           <div className="rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/5 p-1.5 text-xs">
@@ -644,6 +648,9 @@ export function AssetCard({
             {blockedText ? (
               <p className="max-w-3xl shrink-0 rounded-[var(--radius-md)] bg-card px-3 py-2 text-xs text-destructive">{blockedText}</p>
             ) : null}
+            {releasedText ? (
+              <p className="max-w-3xl shrink-0 rounded-[var(--radius-md)] bg-card px-3 py-2 text-xs text-[var(--status-pending)]">{releasedText}</p>
+            ) : null}
           </div>
         </Overlay>
       ) : null}
@@ -671,6 +678,7 @@ export function AssetCard({
           elapsedSec={variation.elapsedSec}
           refineBlocked={creationBlocked}
           blockedText={blockedText}
+          releasedText={releasedText}
           onQueued={variation.refresh}
           onClose={() => setCompare(false)}
         />
@@ -713,6 +721,7 @@ function CompareDialog({
   elapsedSec,
   refineBlocked,
   blockedText = null,
+  releasedText = null,
   onQueued,
   onClose,
 }: {
@@ -727,6 +736,8 @@ function CompareDialog({
   refineBlocked: string | null
   /** 격리된 사진이면 '격리: 사유' — 비교 창 아래에도 보인다 (2026-11-20 사용자) */
   blockedText?: string | null
+  /** 격리를 풀어 준 사진이면 '격리 이력: 사유' (2026-11-23 사용자) */
+  releasedText?: string | null
   onQueued: () => void
   onClose: () => void
 }) {
@@ -917,6 +928,7 @@ function CompareDialog({
           </form>
         </div>
         {blockedText ? <p className="border-t border-border px-3 py-2 text-xs text-destructive">{blockedText}</p> : null}
+        {releasedText ? <p className="border-t border-border px-3 py-2 text-xs text-[var(--status-pending)]">{releasedText}</p> : null}
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
           얼굴이 페르소나 얼굴이 아니거나 체형·옷차림이 바뀌었다면 다른 결과를 고르거나 수정 요청으로 고치세요. 등록된 변형본을 바꾸면
           이 사진이 붙은 미게시 글은 다시 확인해야 합니다. 원본은 게시하지 않습니다.
@@ -929,7 +941,7 @@ function CompareDialog({
 const AI_LOOK_LABEL = {
   retrying: { text: 'AI 티 · 다시 만드는 중', color: 'var(--status-pending)' },
   fixed: { text: 'AI 티 → 다시 만들어 해결', color: 'var(--status-published)' },
-  failed: { text: 'AI 티 · 다시 만들어도 남음', color: 'var(--c-destructive)' },
+  failed: { text: 'AI 티', color: 'var(--c-destructive)' },
 } as const
 
 /** 사진 위에 붙는 'AI 티' 표시 — 검사가 변형본에서 AI 로 만든 티를 찾았던 사진 (2026-11-10 사용자) */

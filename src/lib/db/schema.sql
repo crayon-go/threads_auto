@@ -393,6 +393,7 @@ CREATE TABLE IF NOT EXISTS media_assets (
   ai_look_state TEXT,
   ai_look_reason TEXT,             -- 처음 찾은 AI 티 (검사가 본 것 한 문장)
   ai_look_retried_at TEXT,         -- 다시 만든 시각 — 한 번만 한다
+  released_reason TEXT,            -- 격리 이력: 사람이 격리를 풀어 줄 때의 짧은 사유 (2026-11-23)
   import_key TEXT UNIQUE,
   import_fingerprint TEXT
 );

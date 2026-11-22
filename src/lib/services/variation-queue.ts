@@ -243,7 +243,7 @@ async function finishAiLookRetry(assetId: number, r: VariationOutcome): Promise<
   if (r.status === 'cancelled') return
   const reason = 'reason' in r ? r.reason : '다시 만들지 못했습니다.'
   db.prepare(`UPDATE media_assets SET ai_look_state='failed', screen_state='blocked',
-      screen_reason='AI 티 — 원본에서 다시 만들지 못해 격리했습니다: ' || ?
+      screen_reason='AI 티: ' || COALESCE(ai_look_reason, ?)
     WHERE id=? AND ai_look_state='retrying'`).run(reason, assetId)
 }
 

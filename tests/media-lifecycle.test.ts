@@ -39,6 +39,7 @@ vi.mock('@/lib/services/media-integrity', () => ({ captureAssetSnapshot: mock.sn
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: mock.digest }))
 vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
+vi.mock('@/lib/media/screen-reason', () => import('../src/lib/media/screen-reason'))
 vi.mock('@/lib/media/categories', async () => import('../src/lib/media/categories'))
 vi.mock('@/lib/media/paths', () => ({
   INBOX_DIR: '/synthetic/media/inbox',
@@ -803,7 +804,8 @@ describe('source identity and screening CAS', () => {
       mock.ai.mockResolvedValueOnce(aiLook)
       expect(await screened(id)).toMatchObject({ state: 'blocked' })
       expect(asset(id)).toMatchObject({ screen_state: 'blocked', ai_look_state: 'retrying', ai_look_reason: '스티커 글자가 뭉개져 있다' })
-      expect(asset(id).screen_reason).toContain('원본에서 한 번 다시 만드는 중')
+      // 사유에는 부연 설명 없이 핵심만 (2026-11-23) — 다시 만드는 중이라는 건 ai_look_state 표시가 맡는다
+      expect(asset(id).screen_reason).toBe('AI 티: 스티커 글자가 뭉개져 있다')
       expect(mock.enqueue).toHaveBeenCalledWith(id, { force: true, fix: { aiLook: '스티커 글자가 뭉개져 있다' } })
     })
 
@@ -813,7 +815,7 @@ describe('source identity and screening CAS', () => {
       mock.ai.mockResolvedValueOnce({ ...aiLook, text_only: true })
       expect(await screened(id)).toMatchObject({ state: 'blocked' })
       expect(asset(id)).toMatchObject({ screen_state: 'blocked', ai_look_state: 'failed', ai_look_reason: '스티커 글자가 뭉개져 있다' })
-      expect(asset(id).screen_reason).toContain('AI 티(글자)')
+      expect(asset(id).screen_reason).toBe('AI 티(글자): 스티커 글자가 뭉개져 있다')
       expect(mock.enqueue).not.toHaveBeenCalled()
     })
 
@@ -824,8 +826,29 @@ describe('source identity and screening CAS', () => {
       mock.ai.mockResolvedValueOnce(aiLook)
       await screened(id)
       expect(asset(id)).toMatchObject({ screen_state: 'blocked', ai_look_state: 'failed', ai_look_reason: '처음 본 것' })
-      expect(asset(id).screen_reason).toContain('다시 만들어도 남아 격리')
+      expect(asset(id).screen_reason).toBe('AI 티: 스티커 글자가 뭉개져 있다')
       expect(mock.enqueue).not.toHaveBeenCalled()
+    })
+
+    it('keeps a short quarantine history when a person releases the photo (2026-11-23)', async () => {
+      const id = addAsset()
+      addVariant(id)
+      mock.ai.mockResolvedValueOnce({ ...aiLook, text_only: true })
+      await screened(id)
+      expect(await screener.approveBlocked(id)).toMatchObject({ ok: true })
+      expect(asset(id)).toMatchObject({ screen_state: 'passed', screen_reason: '사람이 직접 통과시켰습니다.',
+        released_reason: 'AI 티(글자): 스티커 글자가 뭉개져 있다' })
+    })
+
+    it('shortens old padded reasons to the core reason', () => {
+      expect(screener.shortScreenReason('AI 티(글자) — 다시 만들어도 글자는 대부분 다시 뭉개져 바로 격리했습니다: 명찰 글자가 뭉개짐'))
+        .toBe('AI 티(글자): 명찰 글자가 뭉개짐')
+      expect(screener.shortScreenReason('AI 티 — 원본에서 다시 만들어도 남아 격리했습니다: 손가락이 여섯 개')).toBe('AI 티: 손가락이 여섯 개')
+      expect(screener.shortScreenReason('AI 티 — 원본에서 한 번 다시 만드는 중: 손가락')).toBe('AI 티: 손가락')
+      expect(screener.shortScreenReason('AI 티 — 다시 만들 수 없어 격리했습니다 (대기열이 가득 찼습니다): 손가락')).toBe('AI 티: 손가락')
+      expect(screener.shortScreenReason('AI 티 — 원본에서 다시 만들지 못해 격리했습니다: 손가락')).toBe('AI 티: 손가락')
+      expect(screener.shortScreenReason("가슴 명찰에 '최수현'이 아닌 이름")).toBe("가슴 명찰에 '최수현'이 아닌 이름")
+      expect(screener.shortScreenReason(null)).toBeNull()
     })
 
     it('keeps a "fixed" label when the remade photo passes', async () => {

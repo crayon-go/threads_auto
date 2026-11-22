@@ -23,6 +23,7 @@ import {
   bulkScreenProgress,
   screenFlagLabels,
 } from '@/lib/services/media-screener'
+import { shortScreenReason } from '@/lib/media/screen-reason'
 import { variationProgress } from '@/lib/services/variation-queue'
 import { getSettings } from '@/lib/settings'
 import { formatSeoul, timeAgo } from '@/lib/time'
@@ -263,7 +264,9 @@ export default async function MediaPage({
       size: previews && a.bytes ? formatBytes(a.bytes) : '—',
       when: previews ? timeAgo(a.used_at ?? a.created_at) : '',
       screen: a.screen_state,
-      screenReason: a.screen_reason,
+      screenReason: shortScreenReason(a.screen_reason),
+      // 격리를 풀어 준 사진의 격리 이력 — 다시 격리되면 격리 사유가 대신 보인다
+      releasedReason: a.screen_state !== 'blocked' ? a.released_reason ?? null : null,
       screenFlags: previews ? screenFlagLabels(a.screen_flags) : [],
       canMosaic: a.screen_state === 'blocked' && a.kind === 'image' && a.status === 'inbox' && a.used_by_post_id === null
         && (a.screen_flags ?? '').includes('"name"'),
