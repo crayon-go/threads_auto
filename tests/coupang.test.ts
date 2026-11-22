@@ -21,7 +21,7 @@ const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
-const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
+const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, PADDING_SHARE, wantsPadding, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
 const sharp = (await import('sharp')).default
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
@@ -371,6 +371,31 @@ describe('picking a product', () => {
         expect(write[3].images).toHaveLength(2)
       } finally {
         vi.unstubAllGlobals()
+      }
+    })
+
+    it('mixes in women padding for some winter fashion posts only (2026-11-22)', async () => {
+      const at = (iso: string) => ({ postAt: new Date(iso), weather: null })
+      expect(PADDING_SHARE).toBe(0.3)
+      expect(wantsPadding(at('2026-11-22T03:00:00Z'), () => 0.29)).toBe(true)
+      expect(wantsPadding(at('2026-11-22T03:00:00Z'), () => 0.3)).toBe(false)
+      expect(wantsPadding(at('2027-02-10T03:00:00Z'), () => 0)).toBe(true)
+      expect(wantsPadding(at('2027-03-01T03:00:00Z'), () => 0)).toBe(false)
+      expect(wantsPadding(at('2026-07-01T03:00:00Z'), () => 0)).toBe(false)
+
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+      try {
+        vi.setSystemTime(new Date('2026-12-05T03:00:00Z'))
+        aiAnswers(0)
+        await pickCoupangProduct(fakeClient([product(1, { title: '여성 슬림 숏패딩', ratingCount: 60 })]), { angle: 'fashion' })
+        const keywordPrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
+        expect(keywordPrompt).toContain('검색어 하나를 여성 패딩으로 넣는다')
+        mocks.structured.mockClear()
+        aiAnswers(0)
+        await pickCoupangProduct(fakeClient([product(2)]), { angle: 'daily' })
+        expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0]).not.toContain('여성 패딩')
+      } finally {
+        random.mockRestore()
       }
     })
 

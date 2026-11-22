@@ -206,6 +206,20 @@ const ANGLE_GUIDE: Record<CoupangAngle, string> = {
     '헐렁한 기본템보다 입었을 때 태가 나는 옷이 좋다. 속옷·수영복은 고르지 않는다.',
 }
 
+/**
+ * 겨울 패딩 (2026-11-22 사용자: "겨울이니까 여성 패딩도 좋아 보여, 적당히 살짝 섞으면"). 11~2월 패션 글의 이 비율만
+ * 검색어 하나를 여성 패딩으로 넣는다 — 패션 글이 전부 패딩이 되지 않게. 패딩은 옷보다 비싸 가격 기준도 그때만 넓힌다.
+ */
+export const PADDING_SHARE = 0.3
+
+export function wantsPadding(ctx: PickContext, random = Math.random): boolean {
+  const month = Number(seoulDateKey(ctx.postAt).slice(5, 7))
+  return (month >= 11 || month <= 2) && random() < PADDING_SHARE
+}
+
+const PADDING_RULE = '- 이번에는 검색어 하나를 여성 패딩으로 넣는다 (숏패딩·경량패딩·롱패딩 중 지금 날씨에 맞는 것). ' +
+  '허리 라인이 들어간 슬림핏처럼 입었을 때 태가 나는 쪽으로 고르고, 패딩은 10만원 안팎까지 괜찮다. 나머지 검색어는 패딩이 아닌 옷으로.'
+
 /** 방향마다 검색어를 고르는 기준 — 생활용품 기준을 패션에 그대로 쓰면 "실용 생활용품" 만 나온다 */
 const KEYWORD_RULES: Record<'goods' | 'fashion', string[]> = {
   goods: [
@@ -223,7 +237,7 @@ const KEYWORD_RULES: Record<'goods' | 'fashion', string[]> = {
   ],
 }
 
-async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContext): Promise<string[]> {
+async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContext, padding = false): Promise<string[]> {
   const prompt = [
     'Threads 에 쿠팡파트너스 상품 소개글을 올린다. 사람들이 실제로 많이 사고, 보자마자 "오 이거 필요했는데" 할 만한 상품의 쿠팡 검색어를 고른다.',
     '',
@@ -231,6 +245,7 @@ async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContex
     '',
     '## 고르는 기준',
     ...KEYWORD_RULES[angle === 'fashion' ? 'fashion' : 'goods'],
+    ...(angle === 'fashion' && padding ? [PADDING_RULE] : []),
     '- 건강기능식품, 의약품, 의료기기, 다이어트 보조제, 화장품 효능처럼 효과를 말해야 팔리는 상품은 고르지 않는다',
     '- 성인용품, 주류, 담배는 고르지 않는다',
     '',
@@ -428,7 +443,7 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const fashion = angle === 'fashion'
   const recent = recentPicks()
   // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다
-  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx).catch((error) => {
+  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx, fashion && wantsPadding(ctx)).catch((error) => {
     if (!client.discover) throw error
     logWarn('coupang', '검색어를 정하지 못해 쿠팡 베스트 목록에서만 고릅니다', { error: error instanceof Error ? error.message : String(error) })
     return [] as string[]
