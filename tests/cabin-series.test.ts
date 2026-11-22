@@ -18,6 +18,18 @@ describe('cabin TMI series (2026-11-19)', () => {
     for (const t of CABIN_TOPICS) expect(t.fact).not.toMatch(/보안|조종실\s*문|비밀번호/)
   })
 
+  it('uses behind-the-curtain topics before passenger trivia and bans invented customer scenes (2026-11-22)', () => {
+    const keys = CABIN_TOPICS.map((t) => t.key)
+    // 창문 구멍·창문 덮개 같은 승객 상식은 커튼 뒤 소재를 다 쓴 뒤에 온다
+    for (const passenger of ['window_hole', 'window_shade', 'food_taste', 'oxygen_mask']) {
+      expect(keys.indexOf(passenger)).toBeGreaterThan(keys.indexOf('door_mode'))
+    }
+    expect(keys.slice(0, 3)).toEqual(['crew_shoes', 'crew_rotation', 'meal_reheat'])
+    const { instruction } = cabinSeries(post('cabin', ''))!
+    expect(instruction).not.toContain('내가 타던 비행기')
+    expect(instruction).toContain('손님·동료가 나오는 장면이나 대화를 지어내지 않는다')
+  })
+
   it('picks topics in order, keeps the same topic when a post is regenerated, and never repeats one', () => {
     const a = post('cabin', '')
     const first = cabinSeries(a)!

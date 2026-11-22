@@ -632,7 +632,7 @@ it('writes a cabin TMI slot from the picked topic as a text-only crew post with 
   if (!result.ok) throw new Error(result.error)
   const [prompt] = fake.ai.mock.calls.at(-1) as [string]
   expect(prompt).toContain("'승무원만 아는 기내 TMI' 시리즈")
-  expect(prompt).toContain('이번 소재: 비행기 창문 아래쪽에 뚫린 아주 작은 구멍')
+  expect(prompt).toContain('이번 소재: 승무원은 기내에서 신발을 갈아 신는다')
   // 승무원 차례로 쓰므로 '승무원 시절은 쓰지 않는다' 가 붙지 않는다
   expect(prompt).toContain('## 이번 소재 방향: 승무원 시절')
   expect(prompt).not.toContain('## 이번 글에서 쓰지 않는')
