@@ -104,22 +104,47 @@ export default async function MediaPage({
   if (params.view === 'archived') {
     const cursor = Number(params.before)
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : Number.MAX_SAFE_INTEGER
+    // 인물 / 인물 없음 / 미분류로 나눠 본다 (2026-11-22 사용자) — 격리함의 '구분' 과 같은 기준
+    const from: FromKey | null = params.from && Object.hasOwn(FROMS, params.from) ? params.from as FromKey : null
+    const fromCounts = new Map((getDb().prepare(`SELECT CASE subject WHEN 'person' THEN 'person' WHEN 'scene' THEN 'scene' ELSE 'none' END AS k,
+      COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL GROUP BY k`).all() as { k: FromKey; n: number }[]).map((r) => [r.k, r.n]))
+    const fromSql = { person: " AND a.subject='person'", scene: " AND a.subject='scene'", none: " AND a.subject IS NOT 'person' AND a.subject IS NOT 'scene'" }
     const rows = getDb().prepare(`SELECT a.*, v.path AS variant_path, v.sha256 AS variant_hash
       FROM media_assets a LEFT JOIN media_variants v ON v.id=a.active_variant_id AND v.asset_id=a.id
         AND v.source_sha256=a.source_sha256 AND a.kind='image'
-      WHERE a.deleted_at IS NOT NULL AND a.id<? ORDER BY a.id DESC LIMIT 51`).all(before) as
+      WHERE a.deleted_at IS NOT NULL AND a.id<?${from ? fromSql[from] : ''} ORDER BY a.id DESC LIMIT 51`).all(before) as
       (MediaAssetRow & { variant_path: string | null; variant_hash: string | null })[]
     const shown = rows.slice(0, 50)
+    const archivedHref = (patch: { from?: FromKey | null; before?: number }) => {
+      const q = new URLSearchParams({ view: 'archived' })
+      const nextFrom = patch.from === undefined ? from : patch.from
+      if (nextFrom) q.set('from', nextFrom)
+      if (patch.before) q.set('before', String(patch.before))
+      return `/media?${q}`
+    }
     return <>
       <PageHeader title="삭제함" description={`${archivedCount}개`} />
       <div className="mb-3 flex gap-2"><LinkButton href="/media">라이브러리로</LinkButton>
-        {params.before ? <LinkButton href="/media?view=archived">처음으로</LinkButton> : null}</div>
+        {params.before ? <LinkButton href={archivedHref({})}>처음으로</LinkButton> : null}</div>
+      {archivedCount > 0 ? (
+        <nav aria-label="삭제함 구분" className="mb-3 flex flex-wrap items-start gap-x-3 gap-y-1.5 rounded-[var(--radius-md)] border border-border bg-muted/40 px-2.5 py-2">
+          <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">구분</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            <FilterPill href={archivedHref({ from: null })} label="전체" count={archivedCount} active={!from} />
+            {(Object.entries(FROMS) as [FromKey, string][]).map(([key, label]) => {
+              const n = fromCounts.get(key) ?? 0
+              if (n === 0 && from !== key) return null
+              return <FilterPill key={key} href={archivedHref({ from: key })} label={label} count={n} active={from === key} />
+            })}
+          </div>
+        </nav>
+      ) : null}
       <ArchivedMedia total={archivedCount} assets={shown.map((asset) => ({
         id: asset.id, filename: asset.filename, kind: asset.kind, used: asset.status === 'used', setAside: asset.set_aside_at !== null, when: timeAgo(asset.deleted_at),
         previewUrl: mediaPreviewUrl(asset.variant_path ?? asset.path, asset.kind === 'image' ? 480 : undefined, asset.variant_hash ?? asset.source_sha256 ?? undefined),
         fullUrl: mediaPreviewUrl(asset.variant_path ?? asset.path, undefined, asset.variant_hash ?? asset.source_sha256 ?? undefined),
       }))} />
-      {rows.length > 50 ? <div className="mt-3"><LinkButton href={`/media?view=archived&before=${shown[shown.length - 1].id}`}>다음 50개</LinkButton></div> : null}
+      {rows.length > 50 ? <div className="mt-3"><LinkButton href={archivedHref({ before: shown[shown.length - 1].id })}>다음 50개</LinkButton></div> : null}
     </>
   }
   if (params.view === 'aside') {

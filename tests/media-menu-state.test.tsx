@@ -569,3 +569,42 @@ it('counts regions inside the chosen category so a region with no photos there i
   // 해외여행에는 없는 '그 외 아시아' 는 보이지 않는다 (전에는 전체에서 세 '1' 로 보였고 누르면 빈 화면이었다)
   expect(regions.queryByRole('link', { name: /그 외 아시아/ })).toBeNull()
 })
+
+it('splits the trash into person / scene / unclassified and keeps the split while paging (2026-11-22)', async () => {
+  // 삭제함은 SQL 로 거르므로 실제 SQLite 에 돌린다
+  const Database = (await import('better-sqlite3')).default
+  const mem = new Database(':memory:')
+  mem.exec(`CREATE TABLE media_assets (id INTEGER PRIMARY KEY, filename TEXT, kind TEXT, status TEXT, path TEXT, subject TEXT,
+      deleted_at TEXT, set_aside_at TEXT, active_variant_id INTEGER, source_sha256 TEXT);
+    CREATE TABLE media_variants (id INTEGER PRIMARY KEY, asset_id INTEGER, path TEXT, sha256 TEXT, source_sha256 TEXT);`)
+  const insert = mem.prepare("INSERT INTO media_assets VALUES (?, ?, 'image', 'inbox', ?, ?, '2026-11-21T00:00:00Z', NULL, NULL, NULL)")
+  for (let id = 1; id <= 53; id++) insert.run(id, `p${id}.jpg`, `/synthetic/p${id}.jpg`, 'person')
+  insert.run(100, 's.jpg', '/synthetic/s.jpg', 'scene')
+  insert.run(101, 'n.jpg', '/synthetic/n.jpg', null)
+  mem.prepare("INSERT INTO media_assets VALUES (200, 'live.jpg', 'image', 'inbox', '/synthetic/live.jpg', 'scene', NULL, NULL, NULL, NULL)").run()
+  mocks.prepare.mockImplementation(((sql: string) => mem.prepare(sql)) as unknown as () => { get: () => { n: number }; all: () => unknown[] })
+  try {
+    const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'archived' }) }))
+    const nav = () => within(screen.getByRole('navigation', { name: '삭제함 구분' }))
+    expect(nav().getByRole('link', { name: '전체 55' })).toBeDefined()
+    expect(nav().getByRole('link', { name: '인물 53' }).getAttribute('href')).toBe('/media?view=archived&from=person')
+    expect(nav().getByRole('link', { name: '인물 없음 1' })).toBeDefined()
+    expect(nav().getByRole('link', { name: '미분류 1' })).toBeDefined()
+
+    view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'archived', from: 'scene' }) }))
+    expect(screen.getByText('s.jpg')).toBeDefined()
+    expect(screen.queryByText('n.jpg')).toBeNull()
+    expect(screen.queryByText('p53.jpg')).toBeNull()
+
+    view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'archived', from: 'person' }) }))
+    expect(screen.queryByText('s.jpg')).toBeNull()
+    expect(screen.getByText('p53.jpg')).toBeDefined()
+    expect(screen.getByRole('link', { name: '다음 50개' }).getAttribute('href')).toBe('/media?view=archived&from=person&before=4')
+
+    view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'archived', from: 'person', before: '4' }) }))
+    expect(['p3.jpg', 'p2.jpg', 'p1.jpg'].map((name) => screen.queryByText(name) !== null)).toEqual([true, true, true])
+    expect(screen.getByRole('link', { name: '처음으로' }).getAttribute('href')).toBe('/media?view=archived&from=person')
+  } finally {
+    mem.close()
+  }
+})
