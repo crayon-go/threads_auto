@@ -56,7 +56,7 @@ export async function checkCoupangLoginAction(headed: boolean): Promise<CoupangA
 
 const createSchema = z.object({
   keyword: z.string().trim().max(30).optional(),
-  angle: z.enum(['auto', 'crew', 'daily']).default('auto'),
+  angle: z.enum(['auto', 'crew', 'daily', 'fashion']).default('auto'),
 })
 
 /** 쿠팡글 하나를 지금 만든다 (예약 없이 승인 큐로). 쿠팡 창을 열어 1~3분 걸려서 뒤에서 돈다. */

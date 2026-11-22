@@ -88,6 +88,7 @@ export function CoupangCreateForm({ ready, running }: { ready: boolean; running:
             <option value="auto">자동</option>
             <option value="crew">승무원 경험</option>
             <option value="daily">일상</option>
+            <option value="fashion">패션</option>
           </Select>
         </Field>
         <SubmitButton variant="primary" icon={Sparkles} disabled={!ready || running}>쿠팡글 만들기</SubmitButton>

@@ -14,7 +14,7 @@ import { coupangPerformance, type CoupangPerformance } from '@/lib/coupang/repor
 
 export const dynamic = 'force-dynamic'
 
-const ANGLE_LABEL = { crew: '승무원 경험', daily: '일상' } as const
+const ANGLE_LABEL = { crew: '승무원 경험', daily: '일상', fashion: '패션' } as const
 
 function when(item: CoupangListItem): string {
   if (item.publishedAt) return `${formatSeoul(item.publishedAt)} 게시`

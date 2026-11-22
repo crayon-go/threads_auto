@@ -30,6 +30,8 @@ export const COUPANG_DISCLOSURE = '이 포스팅은 쿠팡 파트너스 활동�
 
 /** 승무원 경험과 엮는 글의 비율 — "가끔" (사용자) */
 export const CREW_RATIO = 0.3
+/** 여성 패션 의류 글의 비율 (2026-11-22 사용자: 비중을 높인다). 나머지를 승무원·일상이 CREW_RATIO 로 나눈다 */
+export const FASHION_RATIO = 0.4
 
 export const linkPostText = (url: string) => `${COUPANG_DISCLOSURE}\n\n${url}`
 
@@ -48,7 +50,7 @@ async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; po
   const weather = await seoulWeather()
   const client = await openClient()
   try {
-    return await pickCoupangProduct(client, { ...opts, weather, crewRatio: CREW_RATIO })
+    return await pickCoupangProduct(client, { ...opts, weather, crewRatio: CREW_RATIO, fashionRatio: FASHION_RATIO })
   } finally {
     await client.close().catch(() => {})
   }

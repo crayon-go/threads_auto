@@ -21,7 +21,8 @@ const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
-const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, coupangTextProblems, eligible, emojiCount, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
+const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
+const sharp = (await import('sharp')).default
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
 const { setCoupangCredentials, getCoupangCredentials, getCoupangCredentialStatus } = await import('@/lib/coupang/credentials')
@@ -305,6 +306,81 @@ describe('picking a product', () => {
     await pickCoupangProduct(client, { keyword: '목베개', angle: 'crew' })
     expect(client.searched).toEqual(['목베개'])
     expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post'])
+  })
+
+  describe('women fashion (2026-11-22)', () => {
+    const jpeg = () => sharp({ create: { width: 600, height: 800, channels: 3, background: '#d8c8b8' } }).jpeg().toBuffer()
+    const cdn = (id: number) => `https://thumbnail6.coupangcdn.com/thumbnails/remote/212x212ex/image/vendor_inventory/${id}.jpg`
+
+    it('gives fashion its own share before splitting the rest between crew and daily', () => {
+      const seq = (...values: number[]) => { let i = 0; return () => values[i++] }
+      expect(pickAngle({ fashion: 0.4, crew: 0.3 }, seq(0.39))).toBe('fashion')
+      expect(pickAngle({ fashion: 0.4, crew: 0.3 }, seq(0.4, 0.29))).toBe('crew')
+      expect(pickAngle({ fashion: 0.4, crew: 0.3 }, seq(0.9, 0.3))).toBe('daily')
+      expect(pickAngle({ crew: 0.3 }, seq(0, 0.5))).toBe('daily')
+      expect(posts.FASHION_RATIO).toBe(0.4)
+    })
+
+    it('accepts fashion items with fewer reviews but never underwear or swimwear', () => {
+      const knit = product(1, { title: '여성 골지 슬림 니트 원피스', ratingCount: 40 })
+      expect(eligible(knit, new Set())).toBe(false)
+      expect(eligible(knit, new Set(), false, true)).toBe(true)
+      for (const title of ['여성 레이스 란제리 세트', '여성 심리스 브라렛', '여성 원피스 수영복']) {
+        expect(eligible(product(2, { title, ratingCount: 5_000 }), new Set(), false, true)).toBe(false)
+      }
+    })
+
+    it('fetches the larger coupang thumbnail, falls back to the original, and skips other hosts', async () => {
+      const body = await jpeg()
+      const asked: string[] = []
+      const fetcher = (async (url: string) => {
+        asked.push(url)
+        if (url.includes('/492x492ex/') && url.includes('/2.jpg')) return new Response('nope', { status: 404 })
+        return new Response(new Uint8Array(body))
+      }) as unknown as typeof fetch
+      const cands = [1, 2, 3].map((id) => ({ keyword: 'k', product: product(id, { image: id === 3 ? 'https://evil.example/3.jpg' : cdn(id) }) }))
+      const { images, index } = await candidatePhotos(cands, fetcher)
+      expect(index).toEqual([0, 1])
+      expect(images).toHaveLength(2)
+      expect(images[0].mediaType).toBe('image/jpeg')
+      const meta = await sharp(Buffer.from(images[0].base64, 'base64')).metadata()
+      expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(492)
+      expect(asked).toEqual([cdn(1).replace('212x212', '492x492'), cdn(2).replace('212x212', '492x492'), cdn(2)])
+    })
+
+    it('searches women clothing, looks only at the fashion best list, and shows the AI each candidate photo', async () => {
+      const body = await jpeg()
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(body))))
+      try {
+        aiAnswers(0)
+        const lists: string[] = []
+        const client = {
+          ...fakeClient([product(1, { title: '여성 골지 니트 원피스', ratingCount: 60, image: cdn(1) })]),
+          async discover(list: string) { lists.push(list); return [product(21, { title: '여성 크롭 가디건', ratingCount: 900, image: cdn(21) })] },
+        }
+        const pick = await pickCoupangProduct(client, { angle: 'fashion' })
+        expect(pick.angle).toBe('fashion')
+        expect(lists).toEqual(['fashion'])
+        const keywordPrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
+        expect(keywordPrompt).toContain('20~30대 여성 패션 의류')
+        expect(keywordPrompt).not.toContain('실용 생활용품')
+        const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
+        expect(write[0]).toContain('## 패션 상품 고르는 법')
+        expect(write[0]).toContain('순서대로 #0, #1 의 사진이다')
+        expect(write[0]).toContain('"입어봤는데"')
+        expect(write[3].images).toHaveLength(2)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('does not send photos for other directions', async () => {
+      aiAnswers(0)
+      await pickCoupangProduct(fakeClient([product(1, { image: cdn(1) })]), { keyword: '우산', angle: 'daily' })
+      const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
+      expect(write[3].images).toBeUndefined()
+      expect(write[0]).not.toContain('패션 상품 고르는 법')
+    })
   })
 
   it('fails clearly when nothing passes the filters', async () => {
