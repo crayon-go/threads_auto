@@ -86,6 +86,15 @@ function whysOf(flagsJson: string | null, reason: string | null): WhyKey[] {
   return out.size ? [...out] : ['other']
 }
 
+/**
+ * 인물 사진의 게시 확인 상태 (2026-11-24 사용자: 확인된 것과 안 된 것을 나눠 보기). 인물 사진은 확인돼야 게시에 쓰인다.
+ * 변형본이 없으면 아직 확인할 수 없어 따로 둔다.
+ */
+const CONFIRMS = { done: '게시 확인됨', todo: '확인 전', novar: '변형 전' } as const
+type ConfirmKey = keyof typeof CONFIRMS
+const confirmOf = (v: { personConfirmed?: boolean; activeVariantId: number | null }): ConfirmKey =>
+  v.personConfirmed ? 'done' : v.activeVariantId !== null ? 'todo' : 'novar'
+
 /** 변형본 유무 필터. 어느 화면에서든 겹쳐 쓸 수 있다 (인물 없음 + 변형 없음 등). */
 const VARS = {
   done: '변형 완료',
@@ -98,7 +107,7 @@ type VarKey = keyof typeof VARS
 export default async function MediaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string; text?: string; from?: string }>
+  searchParams: Promise<{ view?: string; cat?: string; var?: string; cats?: string; before?: string; page?: string; region?: string; people?: string; why?: string; text?: string; from?: string; confirm?: string }>
 }) {
   const params = await searchParams
   const archivedCount = (getDb().prepare('SELECT COUNT(*) AS n FROM media_assets WHERE deleted_at IS NOT NULL').get() as { n: number }).n
@@ -224,6 +233,7 @@ export default async function MediaPage({
   // 명찰·사원증 말고 글자가 보이는지 — 인물 사진에만 (2026-11-18 사용자)
   const textMark = withPeople && params.text && (isTextMarkKey(params.text) || params.text === 'none') ? params.text : null
   const textName = (t: string): string => t === 'none' ? '글자 안 매김' : TEXT_MARKS[t as keyof typeof TEXT_MARKS] ?? t
+  const confirm: ConfirmKey | null = withPeople && params.confirm && Object.hasOwn(CONFIRMS, params.confirm) ? params.confirm as ConfirmKey : null
   const peopleName = (p: string): string => p === 'none' ? '인원 안 매김' : PEOPLE_COUNTS[p as keyof typeof PEOPLE_COUNTS] ?? p
   const withWhy = view === 'blocked'
   const why: WhyKey | null = withWhy && params.why && Object.hasOwn(WHYS, params.why) ? params.why as WhyKey : null
@@ -361,6 +371,11 @@ export default async function MediaPage({
   const beforeText = shown.length
   if (withPeople) for (const v of shown) textCounts.set(v.hasText ?? 'none', (textCounts.get(v.hasText ?? 'none') ?? 0) + 1)
   if (textMark) shown = shown.filter((v) => (v.hasText ?? 'none') === textMark)
+  // 게시 확인 — 인원·글자까지 고른 안에서 센다
+  const confirmCounts = new Map<ConfirmKey, number>()
+  const beforeConfirm = shown.length
+  if (withPeople) for (const v of shown) confirmCounts.set(confirmOf(v), (confirmCounts.get(confirmOf(v)) ?? 0) + 1)
+  if (confirm) shown = shown.filter((v) => confirmOf(v) === confirm)
   // 인물·인물 없음 구분 — 사유보다 먼저 거른다. 사유 숫자는 고른 구분 안에서 센다
   const fromCounts = new Map<FromKey, number>()
   const beforeFrom = shown.length
@@ -404,7 +419,7 @@ export default async function MediaPage({
   const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
-  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null; text?: string | null; from?: FromKey | null }) => {
+  const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null; text?: string | null; from?: FromKey | null; confirm?: ConfirmKey | null }) => {
     const q = new URLSearchParams()
     if (view !== 'all') q.set('view', view)
     const nextCat = patch.cat === undefined ? cat : patch.cat
@@ -419,6 +434,8 @@ export default async function MediaPage({
     if (withWhy && nextFrom) q.set('from', nextFrom)
     const nextText = patch.text === undefined ? textMark : patch.text
     if (withPeople && nextText) q.set('text', nextText)
+    const nextConfirm = patch.confirm === undefined ? confirm : patch.confirm
+    if (withPeople && nextConfirm) q.set('confirm', nextConfirm)
     const nextVar = patch.var === undefined ? varFilter : patch.var
     if (nextVar) q.set('var', nextVar)
     if (hasCats && (patch.cats ?? onlyFilledCats)) q.set('cats', 'has')
@@ -678,6 +695,19 @@ export default async function MediaPage({
                   </div>
                 </nav>
               ) : null}
+              {/* 게시 확인 — 인물 사진은 확인돼야 글에 쓰인다 (2026-11-24 사용자) */}
+              {withPeople ? (
+                <nav aria-label="게시 확인" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
+                  <span className="w-14 shrink-0 pt-1.5 text-xs font-semibold text-foreground">확인</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <FilterPill href={href({ confirm: null })} label="전체" count={beforeConfirm} active={!confirm} />
+                    {(Object.entries(CONFIRMS) as [ConfirmKey, string][]).map(([key, label]) => (
+                      <FilterPill key={key} href={href({ confirm: key })} label={label} count={confirmCounts.get(key) ?? 0} active={confirm === key}
+                        tone={key === 'done' ? 'success' : key === 'todo' ? 'warn' : 'default'} />
+                    ))}
+                  </div>
+                </nav>
+              ) : null}
               {/* 변형본 유무. 이미지가 있는 화면이면 어디서든 보인다 — "아직 변형 안 된 사진만" 을 찾는 경로 */}
               {varFilter || varCounts.done + varCounts.none + varCounts.failed > 0 ? (
                 <nav aria-label="변형 상태" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-2.5 py-2">
@@ -739,10 +769,10 @@ export default async function MediaPage({
           {(cat || region || people || textMark) && shown.length > 0 ? (
             <div className="mb-2 flex justify-end">
               <CategoryDelete
-                key={`${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${varFilter ?? ''}`}
+                key={`${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${confirm ?? ''}-${varFilter ?? ''}`}
                 ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
                 reserved={shown.filter((v) => v.status === 'reserved').length}
-                label={[cat ? catName(cat) : null, region ? regionName(region) : null, people ? peopleName(people) : null, textMark ? textName(textMark) : null].filter(Boolean).join(' · ')}
+                label={[cat ? catName(cat) : null, region ? regionName(region) : null, people ? peopleName(people) : null, textMark ? textName(textMark) : null, confirm ? CONFIRMS[confirm] : null].filter(Boolean).join(' · ')}
               />
             </div>
           ) : null}
@@ -773,14 +803,14 @@ export default async function MediaPage({
                     ? "인물 사진은 media/inbox_person 에 넣고 'inbox 다시 스캔' 을 누르세요."
                     : "위에서 파일을 업로드하거나, Finder 로 media/inbox 폴더에 넣고 'inbox 다시 스캔' 을 누르세요."
               }
-              action={varFilter || cat
+              action={varFilter || cat || confirm
                 ? <LinkButton href={view === 'all' ? '/media' : `/media?view=${view}`}>필터 해제</LinkButton>
                 : undefined}
             />
           ) : (
             <>
               <ConfirmSelection
-                key={`${view}-${cat ?? ''}-${varFilter ?? ''}-${page}`}
+                key={`${view}-${cat ?? ''}-${varFilter ?? ''}-${confirm ?? ''}-${page}`}
                 confirmable={pageItems.filter((v) => v.kind === 'image' && v.subject === 'person' && v.variationUrl &&
                   !v.personConfirmed && (v.status === 'inbox' || v.status === 'reserved')).map((v) => v.id)}
               >

@@ -632,3 +632,28 @@ it('shows a short quarantine history on released photos and drops the padding fr
   // 글자만 뭉개진 것은 여전히 'AI 티 — 글자' 로 나뉜다
   expect(within(screen.getByRole('navigation', { name: '격리 사유' })).getByRole('link', { name: 'AI 티 — 글자 1' })).toBeDefined()
 })
+
+it('lets the person view split photos by publication confirmation (2026-11-24)', async () => {
+  mocks.assets.mockReturnValue([
+    { ...row, id: 1, subject: 'person', category: null, active_variant_id: 11, confirmed_variant_id: 11 },
+    { ...row, id: 2, subject: 'person', category: null, filename: 'b.jpg', active_variant_id: 12, confirmed_variant_id: null },
+    { ...row, id: 3, subject: 'person', category: null, filename: 'c.jpg', active_variant_id: 13, confirmed_variant_id: 99 },
+    { ...row, id: 4, subject: 'person', category: null, filename: 'd.jpg', active_variant_id: null },
+  ])
+  const variants = [11, 12, 13].map((id) => ({ id, asset_id: id - 10, path: `/synthetic/v${id}.jpg`, sha256: 'a'.repeat(64) }))
+  mocks.prepare.mockImplementation(() => ({ get: () => ({ n: 0 }), all: () => variants }))
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'person' }) }))
+  const nav = () => within(screen.getByRole('navigation', { name: '게시 확인' }))
+  expect(nav().getByRole('link', { name: '전체 4' })).toBeDefined()
+  expect(nav().getByRole('link', { name: '게시 확인됨 1' }).getAttribute('href')).toBe('/media?view=person&confirm=done')
+  // 변형본이 바뀌어 예전 확인이 풀린 사진(#3)은 확인 전이다
+  expect(nav().getByRole('link', { name: '확인 전 2' })).toBeDefined()
+  expect(nav().getByRole('link', { name: '변형 전 1' })).toBeDefined()
+  const ids = () => [...view.container.querySelectorAll('[data-asset-id]')].map((e) => e.getAttribute('data-asset-id'))
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', confirm: 'todo' }) }))
+  expect(ids()).toEqual(['2', '3'])
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'person', confirm: 'done' }) }))
+  expect(ids()).toEqual(['1'])
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', confirm: 'done' }) }))
+  expect(screen.queryByRole('navigation', { name: '게시 확인' })).toBeNull()
+})
