@@ -12,8 +12,9 @@ const cards = (ids: number[]) =>
 /**
  * 선택한 카테고리에 보이는 사진을 한 번에 삭제함으로 옮긴다. 게시 예정 사진은 부른 쪽이 빼고 넘긴다.
  * permanent 면(격리 탭) 삭제함을 거치지 않고 원본까지 바로 지운다.
+ * @param action 버튼 문구 — 기본은 '{label} 전체 삭제'. 현재 페이지만 지우는 버튼은 '현재 페이지 삭제' 를 준다
  */
-export function CategoryDelete({ ids, label, reserved, permanent = false }: { ids: number[]; label: string; reserved: number; permanent?: boolean }) {
+export function CategoryDelete({ ids, label, reserved, permanent = false, action }: { ids: number[]; label: string; reserved: number; permanent?: boolean; action?: string }) {
   const { notify } = useActionNotice()
   const [pending, start] = useTransition()
   const [open, setOpen] = useState(false)
@@ -38,7 +39,7 @@ export function CategoryDelete({ ids, label, reserved, permanent = false }: { id
     return (
       <Button size="sm" variant="secondary" icon={Trash2} loading={pending} onClick={() => setOpen(true)}
         className="text-destructive" title={`${label} 사진을 모두 ${permanent ? '원본까지 완전히 지웁니다. 되돌릴 수 없습니다' : '삭제함으로 옮깁니다'}.${note}`}>
-        {label} 전체 삭제 ({ids.length}개)
+        {action ?? `${label} 전체 삭제`} ({ids.length}개)
       </Button>
     )
   }

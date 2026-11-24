@@ -495,10 +495,33 @@ it('deletes only the quarantined photos on the page being viewed', async () => {
   const onPage = [...view.container.querySelectorAll('[data-asset-id]')].map((el) => Number(el.getAttribute('data-asset-id')))
   expect(onPage).toHaveLength(5)
   expect(screen.getByRole('button', { name: '격리 전체 삭제 (65개)' })).toBeDefined()
-  fireEvent.click(screen.getByRole('button', { name: '이 페이지 전체 삭제 (5개)' }))
-  expect(screen.getByText('이 페이지 5개를 원본까지 완전히 지울까요? 되돌릴 수 없습니다.')).toBeDefined()
+  fireEvent.click(screen.getByRole('button', { name: '현재 페이지 삭제 (5개)' }))
+  expect(screen.getByText('현재 페이지(2쪽) 5개를 원본까지 완전히 지울까요? 되돌릴 수 없습니다.')).toBeDefined()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '5개 완전 삭제' })) })
   expect(mocks.purge).toHaveBeenCalledExactlyOnceWith(onPage)
+})
+
+it('deletes only the current page of a category, next to deleting the whole category (2026-11-24)', async () => {
+  mocks.assets.mockReturnValue(Array.from({ length: 161 }, (_, i) => ({ ...row, id: 1000 - i, filename: `s${i}.jpg`,
+    status: i === 0 ? 'reserved' as const : 'inbox' as const })))
+  mocks.bulkDelete.mockReset().mockResolvedValue({ ok: true, message: 'done', kept: [] })
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'sky' }) }))
+  const onPage = [...view.container.querySelectorAll('[data-asset-id]')].map((el) => Number(el.getAttribute('data-asset-id')))
+  expect(onPage).toHaveLength(60)
+  const all = screen.getByRole('button', { name: '하늘·노을 전체 삭제 (160개)' })
+  const pageButton = screen.getByRole('button', { name: '현재 페이지 삭제 (59개)' })
+  // 현재 페이지 삭제가 전체 삭제 왼쪽에 있다
+  expect(pageButton.compareDocumentPosition(all) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(pageButton)
+  expect(screen.getByText('현재 페이지(1쪽) 59개를 삭제함으로 옮길까요? 게시 예정 1개는 남깁니다.')).toBeDefined()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '59개 삭제' })) })
+  expect(mocks.bulkDelete).toHaveBeenCalledExactlyOnceWith(onPage.filter((id) => id !== 1000))
+
+  // 한 페이지뿐이면 전체 삭제와 같으니 현재 페이지 버튼은 없다
+  mocks.assets.mockReturnValue([{ ...row, id: 1 }, { ...row, id: 2, filename: 'b.jpg' }])
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'sky' }) }))
+  expect(screen.queryByRole('button', { name: /현재 페이지 삭제/ })).toBeNull()
+  expect(screen.getByRole('button', { name: '하늘·노을 전체 삭제 (2개)' })).toBeDefined()
 })
 
 it('groups scene categories in two levels and filters by where the photo was taken', async () => {

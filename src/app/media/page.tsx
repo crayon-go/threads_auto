@@ -751,7 +751,8 @@ export default async function MediaPage({
                   key={`blocked-page-${page}-${varFilter ?? ''}`}
                   ids={pageRows.filter((v) => v.status !== 'reserved').map((v) => v.id)}
                   reserved={pageRows.filter((v) => v.status === 'reserved').length}
-                  label="이 페이지"
+                  label={`현재 페이지(${page}쪽)`}
+                  action="현재 페이지 삭제"
                 />
               ) : null}
               <CategoryDelete
@@ -767,7 +768,17 @@ export default async function MediaPage({
           {/* 지우는 범위 = 지금 화면에 보이는 사진 (카테고리·지역·변형 필터를 모두 건 것). 이름에도 지역을 넣는다 —
               '해외여행 전체 삭제' 로 보였는데 실제로는 해외여행 중 일본만 지워 헷갈렸다 (2026-11-15 사용자) */}
           {(cat || region || people || textMark) && shown.length > 0 ? (
-            <div className="mb-2 flex justify-end">
+            <div className="mb-2 flex flex-wrap justify-end gap-1.5">
+              {/* 지금 보고 있는 페이지의 사진만 지운다 (2026-11-24 사용자) — 전체 삭제는 이 카테고리의 모든 페이지 */}
+              {pageCount > 1 ? (
+                <CategoryDelete
+                  key={`page-${page}-${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${confirm ?? ''}-${varFilter ?? ''}`}
+                  ids={pageRows.filter((v) => v.status !== 'reserved').map((v) => v.id)}
+                  reserved={pageRows.filter((v) => v.status === 'reserved').length}
+                  label={`현재 페이지(${page}쪽)`}
+                  action="현재 페이지 삭제"
+                />
+              ) : null}
               <CategoryDelete
                 key={`${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${confirm ?? ''}-${varFilter ?? ''}`}
                 ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
