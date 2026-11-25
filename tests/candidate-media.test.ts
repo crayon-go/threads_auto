@@ -61,3 +61,14 @@ it('fills a carousel with the same category first, then photos from the same pla
   expect(result.contexts[0].regions).toEqual(['일본', '국내', '일본'])
   vi.mocked(Math.random).mockRestore()
 })
+
+it('uses priority photos first in a candidate batch, earliest marked first (2026-11-25)', async () => {
+  mock.assets.mockReturnValue([
+    { id: 1, kind: 'image', active_variant_id: 1, category: 'cafe' },
+    { id: 2, kind: 'image', active_variant_id: 2, category: 'sky', priority_at: '2026-01-15T11:30:00Z' },
+    { id: 3, kind: 'image', active_variant_id: 3, category: 'food' },
+    { id: 4, kind: 'image', active_variant_id: 4, category: 'flower', priority_at: '2026-01-15T11:00:00Z' },
+  ])
+  const result = await prepareCandidateMedia(2, 1, () => {})
+  expect(result.materials.map((m) => m.snapshots[0].assetId)).toEqual([4, 2])
+})

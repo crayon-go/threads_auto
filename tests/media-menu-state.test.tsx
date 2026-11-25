@@ -20,13 +20,14 @@ const mocks = vi.hoisted(() => ({
   refine: vi.fn(async () => ({ ok: true, message: '추가 변형을 시작했습니다.' })),
   select: vi.fn(async () => ({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })),
   aside: vi.fn(async () => ({ ok: true, message: '보관했습니다. 글에는 쓰이지 않습니다.' })),
+  priority: vi.fn(async () => ({ ok: true, message: '우선 사진으로 표시했습니다.' })),
   bulkDelete: vi.fn(), notify: vi.fn(), remove: vi.fn(), purge: vi.fn(),
   preview: vi.fn(() => '/synthetic/preview'),
   prepare: vi.fn(() => ({ get: () => ({ n: 0 }), all: (): unknown[] => [] })),
 }))
 vi.mock('../src/app/media/actions', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/app/media/actions')>(),
-  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside, deleteAssetsAction: mocks.bulkDelete, deleteAsset: mocks.remove, purgeBlockedAction: mocks.purge,
+  refineVariation: mocks.refine, selectVariant: mocks.select, setAsideAction: mocks.aside, setPriorityAction: mocks.priority, deleteAssetsAction: mocks.bulkDelete, deleteAsset: mocks.remove, purgeBlockedAction: mocks.purge,
 }))
 vi.mock('@/components/action-notice', () => ({ ACTION_NETWORK_ERROR: 'network', useActionNotice: () => ({ notify: mocks.notify }) }))
 vi.mock('@/lib/db', () => ({ getDb: () => ({ prepare: mocks.prepare }) }))
@@ -679,4 +680,23 @@ it('lets the person view split photos by publication confirmation (2026-11-24)',
   expect(ids()).toEqual(['1'])
   view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', confirm: 'done' }) }))
   expect(screen.queryByRole('navigation', { name: '게시 확인' })).toBeNull()
+})
+
+it('marks a photo as priority from its card and shows the mark (2026-11-25)', async () => {
+  mocks.priority.mockClear()
+  const view = render(<AssetCard asset={{ ...asset }} variationDisabledReason={null} />)
+  expect(screen.queryByText('우선', { selector: 'span *, span' })).toBeNull()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '우선' })) })
+  expect(mocks.priority).toHaveBeenCalledExactlyOnceWith(1, true)
+
+  view.rerender(<AssetCard asset={{ ...asset, priority: true }} variationDisabledReason={null} />)
+  expect(screen.getByRole('button', { name: '우선 해제' }).getAttribute('aria-pressed')).toBe('true')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '우선 해제' })) })
+  expect(mocks.priority).toHaveBeenLastCalledWith(1, false)
+
+  // 격리된 사진·게시에 쓴 사진에는 버튼이 없다
+  view.rerender(<AssetCard asset={{ ...asset, screen: 'blocked' }} variationDisabledReason={null} />)
+  expect(screen.queryByRole('button', { name: /^우선/ })).toBeNull()
+  view.rerender(<AssetCard asset={{ ...asset, status: 'used' }} variationDisabledReason={null} />)
+  expect(screen.queryByRole('button', { name: /^우선/ })).toBeNull()
 })

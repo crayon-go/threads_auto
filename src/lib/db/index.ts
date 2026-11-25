@@ -464,6 +464,10 @@ const migrations: Migration[] = [
     db.prepare(`UPDATE media_assets SET released_reason='AI 티: ' || ai_look_reason
       WHERE released_reason IS NULL AND screen_reason LIKE '사람이 직접 통과%' AND ai_look_reason IS NOT NULL`).run()
   },
+  // 60) 우선 사진 — 사진 글을 쓸 때 사람이 고른 사진부터 쓴다 (2026-11-25 사용자). 누른 시각 순으로 쓴다
+  (db) => {
+    addColumnIfMissing(db, 'media_assets', 'priority_at', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

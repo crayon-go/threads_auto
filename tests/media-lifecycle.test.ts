@@ -207,6 +207,47 @@ afterEach(() => {
   expect(mock.forbidden).toEqual([])
 })
 
+describe('priority photos (2026-11-25)', () => {
+  it('reserves priority photos first, the earliest marked first, and keeps the old order when none is marked', async () => {
+    const [a, b, c, d] = ['a.png', 'b.png', 'c.png', 'd.png'].map((name) => addAsset(name))
+    for (const id of [a, b, c, d]) addVariant(id)
+    // 표시가 없으면 예전처럼 번호 순
+    const first = await manager.reserveAssets(addPost(), 1, 'image')
+    expect(first.map((x) => x.id)).toEqual([a])
+    db.prepare("UPDATE media_assets SET status='inbox', used_by_post_id=NULL WHERE id=?").run(a)
+
+    expect(manager.setPriority(d, true)).toMatchObject({ ok: true })
+    db.prepare("UPDATE media_assets SET priority_at='2026-01-15T11:00:00Z' WHERE id=?").run(d)
+    expect(manager.setPriority(c, true)).toMatchObject({ ok: true })
+    db.prepare("UPDATE media_assets SET priority_at='2026-01-15T11:30:00Z' WHERE id=?").run(c)
+    expect((await manager.reserveAssets(addPost(), 1, 'image')).map((x) => x.id)).toEqual([d])
+    expect((await manager.reserveAssets(addPost(), 1, 'image')).map((x) => x.id)).toEqual([c])
+    // 우선 사진을 다 쓰면 다시 예전 순서
+    expect((await manager.reserveAssets(addPost(), 1, 'image')).map((x) => x.id)).toEqual([a])
+  })
+
+  it('puts a priority photo without a variant ahead of ordinary ready photos', () => {
+    const ready = { id: 1, priority_at: null }
+    const wanted = { id: 2, priority_at: '2026-01-15T11:00:00Z' }
+    expect(manager.priorityFirst([ready, wanted]).map((x) => x.id)).toEqual([2, 1])
+    expect(manager.priorityFirst([ready, { id: 3, priority_at: null }]).map((x) => x.id)).toEqual([1, 3])
+  })
+
+  it('toggles the mark, refuses used or deleted photos, and leaves a log', async () => {
+    const id = addAsset()
+    expect(manager.setPriority(id, true)).toMatchObject({ ok: true })
+    expect(asset(id).priority_at).toBeTruthy()
+    expect(manager.setPriority(id, true)).toMatchObject({ ok: true, message: '이미 우선 사진입니다.' })
+    expect(manager.setPriority(id, false)).toMatchObject({ ok: true })
+    expect(asset(id).priority_at).toBeNull()
+    db.prepare("UPDATE media_assets SET status='used' WHERE id=?").run(id)
+    expect(manager.setPriority(id, true)).toMatchObject({ ok: false })
+    const gone = addAsset('gone.png')
+    await manager.trashAsset(gone)
+    expect(manager.setPriority(gone, true)).toMatchObject({ ok: false })
+  })
+})
+
 describe('logical archive', () => {
   it('excludes archived inbox rows from usable, pending, categorization and reservation queries', async () => {
     const pending = addAsset('pending.png')

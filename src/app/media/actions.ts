@@ -447,6 +447,15 @@ export async function setAsideAction(assetId: number): Promise<ActionResult> {
   return r
 }
 
+/** 우선 사진 표시·해제 (2026-11-25 사용자) — 사진 글을 쓸 때 이 사진들부터 쓴다 */
+export async function setPriorityAction(assetId: number, on: boolean): Promise<ActionResult> {
+  if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '미디어 번호가 올바르지 않습니다.' }
+  const { setPriority } = await import('@/lib/services/media-manager')
+  const r = setPriority(assetId, on === true)
+  revalidatePath('/media')
+  return r
+}
+
 export async function unsetAsideAction(assetId: number): Promise<ActionResult> {
   if (!Number.isSafeInteger(assetId) || assetId <= 0) return { ok: false, message: '미디어 번호가 올바르지 않습니다.' }
   const { unsetAside } = await import('@/lib/services/media-manager')

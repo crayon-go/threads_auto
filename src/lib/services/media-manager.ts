@@ -15,6 +15,7 @@ import { USABLE_SCREEN_SQL, type ScreenState } from '@/lib/services/media-screen
 import { personConfirmedSql } from './person-confirm'
 import { variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
 import { SQL_NOW } from '@/lib/time'
+import { priorityFirst } from '@/lib/services/media-priority'
 
 export { variationPath, ensureVariation, MAX_VARIATION_ATTEMPTS, type VariationOutcome } from '@/lib/services/media-variants'
 
@@ -54,6 +55,8 @@ export type MediaAssetRow = {
   ai_look_retried_at?: string | null
   /** 격리 이력 — 사람이 격리를 풀어 줄 때의 짧은 사유 */
   released_reason?: string | null
+  /** 우선 사진으로 표시한 시각 — 사진 글을 쓸 때 이 사진들부터, 먼저 누른 것부터 쓴다 */
+  priority_at?: string | null
   /** 사람이 게시를 확인한 변형본 (인물 사진). active_variant_id 와 같을 때만 유효 */
   confirmed_variant_id: number | null
   variation_token: string | null
@@ -346,6 +349,20 @@ export function setAside(assetId: number, variationQueued: boolean): { ok: boole
   }).immediate()
 }
 
+export { priorityFirst }
+
+/** 우선 사진 표시·해제. 게시에 쓴 사진·지운 사진은 바꾸지 않는다 */
+export function setPriority(assetId: number, on: boolean): { ok: boolean; message: string } {
+  const db = getDb()
+  const asset = db.prepare('SELECT * FROM media_assets WHERE id=? AND deleted_at IS NULL').get(assetId) as MediaAssetRow | undefined
+  if (!asset) return { ok: false, message: '사진을 찾을 수 없습니다.' }
+  if (asset.status === 'used') return { ok: false, message: '이미 게시에 쓴 사진입니다.' }
+  if (on === Boolean(asset.priority_at)) return { ok: true, message: on ? '이미 우선 사진입니다.' : '우선 사진이 아닙니다.' }
+  db.prepare(`UPDATE media_assets SET priority_at=${on ? SQL_NOW : 'NULL'} WHERE id=? AND deleted_at IS NULL`).run(assetId)
+  logInfo('media', `${on ? '우선 사진' : '우선 해제'}: #${assetId} ${asset.filename}`)
+  return { ok: true, message: on ? '우선 사진으로 표시했습니다. 사진 글을 쓸 때 이 사진부터 씁니다.' : '우선 표시를 풀었습니다.' }
+}
+
 export function unsetAside(assetId: number): { ok: boolean; message: string } {
   const db = getDb()
   const asset = db.prepare('SELECT * FROM media_assets WHERE id=? AND deleted_at IS NULL').get(assetId) as MediaAssetRow | undefined
@@ -589,7 +606,7 @@ export async function reserveAssets(postId: number, count: number, kind: MediaKi
   const db = getDb()
   const candidates = listUsableAssets(kind)
   const ready = await Promise.all(candidates.map((a) => kind === 'image' ? variationPath(a.path) : Promise.resolve(null)))
-  const ordered = [...candidates.filter((_, i) => ready[i]), ...candidates.filter((_, i) => !ready[i])]
+  const ordered = priorityFirst([...candidates.filter((_, i) => ready[i]), ...candidates.filter((_, i) => !ready[i])])
   return db.transaction(() => {
     if (generationGuard && !generationGuard()) return []
     const stmt = db.prepare(`UPDATE media_assets SET status='reserved', used_by_post_id=? WHERE id=?

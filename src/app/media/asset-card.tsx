@@ -16,6 +16,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Star,
   Trash2,
   Undo2,
   UserRound,
@@ -43,6 +44,7 @@ import {
   refineVariation,
   selectVariant,
   setAsideAction,
+  setPriorityAction,
   type ActionResult,
 } from './actions'
 import { useVariationJob } from './variation-tracker'
@@ -75,6 +77,8 @@ export type AssetView = {
   screenReason: string | null
   /** 격리 이력 — 사람이 격리를 풀어 준 사진이면 그때의 짧은 사유 (2026-11-23 사용자) */
   releasedReason?: string | null
+  /** 우선 사진 — 사진 글을 쓸 때 이 사진부터 쓴다 (2026-11-25 사용자) */
+  priority?: boolean
   /** 걸린 항목 한글 라벨 */
   screenFlags: string[]
   /** 본인 아닌 이름이 읽혀 격리됐고, 아직 글에 안 쓴 사진 — 가릴 곳을 골라 모자이크할 수 있다 */
@@ -380,6 +384,7 @@ export function AssetCard({
             <Badge tone="warn">미분류</Badge>
           )}
           {asset.kind === 'video' ? <Badge tone="info">비디오</Badge> : null}
+          {asset.priority ? <Badge tone="warn" icon={Star}>우선</Badge> : null}
           {needsConfirm ? (
             asset.personConfirmed
               ? <Badge tone="success" icon={BadgeCheck}>게시 확인됨</Badge>
@@ -590,6 +595,23 @@ export function AssetCard({
               onClick={() => run(() => classifySubject(asset.id, 'scene'))}
             >
               인물 없음으로
+            </Button>
+          ) : null}
+
+          {/* 우선 사진 (2026-11-25 사용자) — 사진 글을 쓸 때 우선 사진부터, 먼저 누른 것부터 쓴다 */}
+          {(asset.status === 'inbox' || asset.status === 'reserved') && asset.screen !== 'blocked' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={Star}
+              loading={pending}
+              aria-pressed={Boolean(asset.priority)}
+              title={asset.priority
+                ? '우선 표시를 풉니다. 다른 사진과 같은 순서로 돌아갑니다'
+                : `사진 글을 쓸 때 이 사진부터 씁니다. 여러 장이면 먼저 누른 것부터 씁니다${asset.subject === 'person' && !asset.personConfirmed ? '. 인물 사진은 게시 확인을 해야 쓰입니다' : ''}`}
+              onClick={() => run(() => setPriorityAction(asset.id, !asset.priority))}
+            >
+              {asset.priority ? '우선 해제' : '우선'}
             </Button>
           ) : null}
 

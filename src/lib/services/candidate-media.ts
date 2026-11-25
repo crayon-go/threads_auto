@@ -1,4 +1,5 @@
 import { listUsableAssets } from '@/lib/services/media-manager'
+import { priorityFirst } from '@/lib/services/media-priority'
 import { captureAssetSnapshot, verifyMediaSnapshot, type MediaSnapshot } from './media-integrity'
 import { resolveMediaPlan, visionInputsFor, type MediaPlan } from './content-generator'
 import type { ImageInput } from '@/lib/clients/claude'
@@ -14,8 +15,9 @@ export async function prepareCandidateMedia(count: number, requested: MediaPlan,
   const contexts: TopicMediaContext[] = []
   const images: ImageInput[] = []
   if (requested === 'none') return { materials: Array.from({ length: count }, () => ({ media: 'none' as const, snapshots: [] })), contexts, images }
-  const pool = listUsableAssets().filter(asset => asset.kind === 'video' || (asset.active_variant_id !== null && (!subject || asset.subject === subject)))
-    .map(asset => ({ asset, order: Math.random() })).sort((a, b) => a.order - b.order).map(item => item.asset)
+  // 우선 사진부터 (2026-11-25 사용자), 나머지는 무작위
+  const pool = priorityFirst(listUsableAssets().filter(asset => asset.kind === 'video' || (asset.active_variant_id !== null && (!subject || asset.subject === subject)))
+    .map(asset => ({ asset, order: Math.random() })).sort((a, b) => a.order - b.order).map(item => item.asset))
   const selected = new Set<number>()
   for (let index = 0; index < count; index++) {
     assertActive()
