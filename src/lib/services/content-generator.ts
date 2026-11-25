@@ -1766,6 +1766,8 @@ export type ReplyDraftInput = {
   persona?: Persona
   /** 내 원글 본문 — 무슨 글에 달린 답글인지 알아야 맥락이 맞는다 */
   rootText: string
+  /** 원글 종류 (posts.kind). 쿠팡글이면 원글의 상품명·링크를 검토 사유로 보지 않는다 */
+  rootKind?: string | null
   /** 상대가 쓴 답글 */
   replyText: string
   /** 비공개 계정이면 null */
@@ -1874,6 +1876,15 @@ export async function generateReplyText(
     '- 반환 전에 소리 내어 말하듯 읽고, 일상 대화에서 잘 쓰지 않는 비유·번역투·억지 농담은 쉬운 말로 고친다. 어색함을 감추려고 ㅋㅋ·ㅎㅎ·이모지를 붙이지 않는다. 자연스럽게 고치기 어려우면 needs_review=true로 표시한다.',
     '- 사실·맥락·말투 확인이 필요하면 needs_review=true와 reason에 검토 사유를 쓴다. 문제가 없으면 false와 빈 reason을 쓴다.',
   )
+  // 2026-11-25: 쿠팡글에 달린 댓글의 답글이 "원글이 브랜드를 먼저 말하고 링크로 유도해 인물 설정과 안 맞는다" 로
+  // 매번 검토에 걸렸다 (#844 #899 #923). 쿠팡글은 그 규칙의 예외로 정한 글이다 (coupang/picker.ts)
+  if (input.rootKind === 'coupang') {
+    parts.push(
+      '- 원글은 대가성 문구를 이어쓰기로 밝힌 쿠팡파트너스 상품 소개글이다. 원글이 상품명·브랜드를 말하고 링크를 댓글에 단 것은 정해진 형식이라, ' +
+        '그것만으로는 needs_review 를 표시하지 않는다. 인물 설정의 "제품·브랜드를 먼저 말하지 않는다" 는 이 대화에 적용하지 않는다.',
+      '- 상대가 상품을 물으면 원글에 나온 상품명으로 답해도 된다. 다만 답글에서 새로 사라고 권하거나, 가격·할인·링크를 다시 꺼내지 않는다. 써 봤다고 지어내지 않는다.',
+    )
+  }
   if (input.media?.image) {
     parts.push(`- 댓글에 ${input.media.label}이 함께 있다 (첨부한 이미지). 글과 함께 사진에 보이는 것을 보고 답한다. 보이지 않는 것을 지어내지 않는다.`)
   } else if (input.media) {

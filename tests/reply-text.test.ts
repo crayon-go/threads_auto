@@ -243,3 +243,16 @@ it('keeps the ID out of the prompt and out of the reply', async () => {
   expect(prompt).not.toContain('synthetic_peer')
   expect(prompt).toContain('상대 아이디나 이름을 부르지 않는다')
 })
+
+it('does not send replies on a coupang post to review just because the post names the product and links it (2026-11-25)', async () => {
+  await generateReplyText({ ...input, rootText: '텀블러 두는 파 vs 머그 두는 파 ☕ 모던바이브 텀블러가 괜찮아 보임 링크는 댓글 👇', rootKind: 'coupang' })
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(prompt).toContain('쿠팡파트너스 상품 소개글이다')
+  expect(prompt).toContain('그것만으로는 needs_review 를 표시하지 않는다')
+  // 답글에서 다시 팔지는 않는다
+  expect(prompt).toContain('가격·할인·링크를 다시 꺼내지 않는다')
+
+  fake.ai.mockClear()
+  await generateReplyText({ ...input, rootKind: null })
+  expect(fake.ai.mock.calls[0][0]).not.toContain('쿠팡파트너스')
+})

@@ -102,3 +102,13 @@ it('only fetches comment photos from the Threads CDN over https', () => {
     expect(allowedCommentImageUrl(bad), String(bad)).toBeNull()
   }
 })
+
+it('tells the reply writer when the root post is a coupang post (2026-11-25)', async () => {
+  const rootId = root()
+  db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(rootId)
+  mocks.conversation.mockResolvedValue([reply('plain', { text: '장갑 터치 잘 돼요?' })])
+  await fetchNewReplies()
+  db.prepare('UPDATE incoming_replies SET spam_score=0').run()
+  expect(await draftReplyFor(idOf('plain'), { forceStatus: 'pending' })).toMatchObject({ ok: true })
+  expect(mocks.generate.mock.calls[0][0]).toMatchObject({ rootKind: 'coupang' })
+})

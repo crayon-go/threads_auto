@@ -932,6 +932,7 @@ export async function draftReplyFor(
     : undefined
   const gen = await generateReplyText({
     rootText: root.text,
+    rootKind: root.kind,
     replyText: reply.text ?? '',
     authorUsername: reply.author_username,
     history,
