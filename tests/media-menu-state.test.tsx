@@ -700,3 +700,19 @@ it('marks a photo as priority from its card and shows the mark (2026-11-25)', as
   view.rerender(<AssetCard asset={{ ...asset, status: 'used' }} variationDisabledReason={null} />)
   expect(screen.queryByRole('button', { name: /^우선/ })).toBeNull()
 })
+
+it('offers page delete without a filter and names every filter in the delete-all button (2026-11-25)', async () => {
+  mocks.assets.mockReturnValue(Array.from({ length: 70 }, (_, i) => ({ ...row, id: 500 - i, filename: `n${i}.jpg`, category: i % 2 ? 'cafe' : 'sky' })))
+  const view = render(await MediaPage({ searchParams: Promise.resolve({ view: 'scene' }) }))
+  // 아무 필터도 없으면 현재 페이지 삭제만 — 인물 없음 전체를 한 번에 지우는 버튼은 없다
+  expect(screen.getByRole('button', { name: '현재 페이지 삭제 (60개)' })).toBeDefined()
+  expect(screen.queryByRole('button', { name: /전체 삭제/ })).toBeNull()
+
+  // 변형 필터만 골라도 전체 삭제가 나오고, 이름에 그 필터가 들어간다
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', var: 'none' }) }))
+  expect(screen.getByRole('button', { name: '변형 없음 전체 삭제 (70개)' })).toBeDefined()
+  view.rerender(await MediaPage({ searchParams: Promise.resolve({ view: 'scene', cat: 'cafe', var: 'none' }) }))
+  expect(screen.getByRole('button', { name: '카페 · 변형 없음 전체 삭제 (35개)' })).toBeDefined()
+  // 한 페이지뿐이면 현재 페이지 버튼은 없다
+  expect(screen.queryByRole('button', { name: /현재 페이지 삭제/ })).toBeNull()
+})

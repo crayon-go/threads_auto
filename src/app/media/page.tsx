@@ -418,6 +418,10 @@ export default async function MediaPage({
     }
   }
   const pageItems = pageRows.map((v) => toView(assetById.get(v.id)!, true))
+  // 한꺼번에 지우기 버튼의 범위 이름 — 고른 필터를 모두 넣는다. 필터가 없으면 빈 문자열(전체 삭제 버튼을 숨긴다)
+  const deleteLabel = [cat ? catName(cat) : null, region ? regionName(region) : null, people ? peopleName(people) : null,
+    textMark ? textName(textMark) : null, confirm ? CONFIRMS[confirm] : null, varFilter ? VARS[varFilter] : null].filter(Boolean).join(' · ')
+  const deleteKey = `${view}-${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${confirm ?? ''}-${varFilter ?? ''}`
 
   // 필터 링크는 다른 필터를 유지한 채 하나만 바꾼다
   const href = (patch: { var?: VarKey | null; cat?: string | null; cats?: boolean; page?: number; region?: string | null; people?: string | null; why?: WhyKey | null; text?: string | null; from?: FromKey | null; confirm?: ConfirmKey | null }) => {
@@ -768,24 +772,28 @@ export default async function MediaPage({
 
           {/* 지우는 범위 = 지금 화면에 보이는 사진 (카테고리·지역·변형 필터를 모두 건 것). 이름에도 지역을 넣는다 —
               '해외여행 전체 삭제' 로 보였는데 실제로는 해외여행 중 일본만 지워 헷갈렸다 (2026-11-15 사용자) */}
-          {(cat || region || people || textMark) && shown.length > 0 ? (
+          {/* 현재 페이지 삭제는 필터와 상관없이 페이지가 둘 이상이면 (2026-11-25 사용자: 인물 없음 메뉴에 왜 없냐).
+              전체 삭제는 필터를 하나라도 골랐을 때만 — 아무것도 안 고른 메뉴 전체(수천 장)를 한 번에 지우지 않게.
+              이름에는 고른 필터를 모두 넣는다 — 지우는 범위와 이름이 같아야 한다 (2026-11-15) */}
+          {view !== 'blocked' && view !== 'all' && shown.length > 0 && (pageCount > 1 || deleteLabel) ? (
             <div className="mb-2 flex flex-wrap justify-end gap-1.5">
-              {/* 지금 보고 있는 페이지의 사진만 지운다 (2026-11-24 사용자) — 전체 삭제는 이 카테고리의 모든 페이지 */}
               {pageCount > 1 ? (
                 <CategoryDelete
-                  key={`page-${page}-${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${confirm ?? ''}-${varFilter ?? ''}`}
+                  key={`page-${page}-${deleteKey}`}
                   ids={pageRows.filter((v) => v.status !== 'reserved').map((v) => v.id)}
                   reserved={pageRows.filter((v) => v.status === 'reserved').length}
                   label={`현재 페이지(${page}쪽)`}
                   action="현재 페이지 삭제"
                 />
               ) : null}
-              <CategoryDelete
-                key={`${cat ?? ''}-${region ?? ''}-${people ?? ''}-${textMark ?? ''}-${confirm ?? ''}-${varFilter ?? ''}`}
-                ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
-                reserved={shown.filter((v) => v.status === 'reserved').length}
-                label={[cat ? catName(cat) : null, region ? regionName(region) : null, people ? peopleName(people) : null, textMark ? textName(textMark) : null, confirm ? CONFIRMS[confirm] : null].filter(Boolean).join(' · ')}
-              />
+              {deleteLabel ? (
+                <CategoryDelete
+                  key={deleteKey}
+                  ids={shown.filter((v) => v.status !== 'reserved').map((v) => v.id)}
+                  reserved={shown.filter((v) => v.status === 'reserved').length}
+                  label={deleteLabel}
+                />
+              ) : null}
             </div>
           ) : null}
 
