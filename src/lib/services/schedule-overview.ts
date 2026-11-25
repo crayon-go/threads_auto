@@ -20,6 +20,8 @@ export type TimelinePost = {
   series: boolean
   /** 기내 TMI 시리즈 */
   cabin: boolean
+  /** 붙은 첨부 — 글을 쓰기 전(빈 예약 자리)이면 아직 모른다 (null) */
+  media: 'text' | 'image' | 'video' | null
   status: PostRow['status']
   text: string
   title: string | null
@@ -88,7 +90,7 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
   const start = toIso(seoulToUtc(dayKey, 0, 0))
   const end = toIso(seoulToUtc(dayKey, 24, 0))
 
-  const posts = (db.prepare(`SELECT p.id, p.kind, p.status, p.text, p.scheduled_at, p.published_at, p.generation_token, p.permalink,
+  const posts = (db.prepare(`SELECT p.id, p.kind, p.status, p.text, p.media_type, p.scheduled_at, p.published_at, p.generation_token, p.permalink,
       p.publish_requested_at, COALESCE(p.publish_error, p.error) AS error, c.title
     FROM posts p LEFT JOIN coupang_posts c ON c.post_id=p.id
     WHERE p.type='post' AND p.status<>'rejected'
@@ -101,6 +103,7 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
       coupang: r.kind === 'coupang',
       series: r.kind === 'shari',
       cabin: r.kind === 'cabin',
+      media: !r.text ? null : r.media_type === 'TEXT' ? 'text' : r.media_type === 'VIDEO' ? 'video' : 'image',
       status: r.status as PostRow['status'],
       text: r.text as string,
       title: r.title as string | null,

@@ -1,10 +1,11 @@
 import Link from 'next/link'
-import { ArrowUpRight, CalendarCheck2, CircleDot, Clock, MessageCircle, Plane, ShoppingBag, Sparkles } from 'lucide-react'
+import { ArrowUpRight, CalendarCheck2, CircleDot, Clock, Film, ImageIcon, MessageCircle, Plane, ShoppingBag, Sparkles } from 'lucide-react'
 import { Card } from '@/components/ui'
 import { postStage, type ScheduleOverview } from '@/lib/services/schedule-overview'
 import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, timeAgo } from '@/lib/time'
 import { AutomationToggles } from '../settings/operation-panel'
 import { LiveHero, type HeroProps, type HeroTone } from './live-hero'
+import { normalLabel, PHOTO_COLOR, postKindName } from './post-kind'
 
 /** 아래 목록의 상태 색 — 밝은 카드 위라 진한 토큰을 쓴다 (위 하늘 패널은 live-hero 의 밝은 색) */
 const TONE_COLOR: Record<HeroTone, string> = {
@@ -64,7 +65,7 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
       : !automation.posts
         ? { tone: 'reply', text: '댓글만 자동으로 챙기는 중', sub: '게시글 자동화는 꺼져 있습니다' }
       : next
-        ? { tone: 'done', text: `다음은 ${hhmm(next.at)} ${next.coupang ? '쿠팡글' : next.series ? '스하리 프로젝트' : next.cabin ? '기내 TMI' : '일반글'}`, sub: postStage(next, now).label }
+        ? { tone: 'done', text: `다음은 ${hhmm(next.at)} ${postKindName(next)}`, sub: postStage(next, now).label }
         : { tone: 'done', text: '오늘 올릴 글은 다 처리했습니다', sub: null }
 
   const nowMinute = minuteOf(now.toISOString())
@@ -95,7 +96,7 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
       : null,
     posts: o.posts.map((p) => {
       const stage = stageOf(p)
-      return { id: p.id, minute: minuteOf(p.at), time: hhmm(p.at), coupang: p.coupang, series: p.series, cabin: p.cabin, tone: stage.tone, label: stage.label, href: postHref(p) }
+      return { id: p.id, minute: minuteOf(p.at), time: hhmm(p.at), coupang: p.coupang, series: p.series, cabin: p.cabin, media: p.media, tone: stage.tone, label: stage.label, href: postHref(p) }
     }),
     replies: o.replies.map((r) => ({ id: r.id, minute: minuteOf(r.at), time: hhmm(r.at), reply: r.reply })),
     from,
@@ -122,7 +123,10 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
                           <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(p.at)}</span>
                           <span className="min-w-0 flex-1">
                             <span className="flex flex-wrap items-center gap-1.5 text-xs">
-                              {p.coupang ? <Kind color="#e8590c" icon={ShoppingBag}>쿠팡</Kind> : p.series ? <Kind color="#db2777" icon={Sparkles}>스하리</Kind> : p.cabin ? <Kind color="#0e7490" icon={Plane}>기내 TMI</Kind> : <Kind color="var(--c-muted-foreground)">일반</Kind>}
+                              {p.coupang ? <Kind color="#e8590c" icon={ShoppingBag}>쿠팡</Kind> : p.series ? <Kind color="#db2777" icon={Sparkles}>스하리</Kind> : p.cabin ? <Kind color="#0e7490" icon={Plane}>기내 TMI</Kind>
+                                : p.media === 'image' || p.media === 'video'
+                                  ? <Kind color={PHOTO_COLOR} icon={p.media === 'video' ? Film : ImageIcon}>{normalLabel(p.media)}</Kind>
+                                  : <Kind color="var(--c-muted-foreground)">{normalLabel(p.media)}</Kind>}
                               <span className="font-semibold" style={{ color }}>{stage.label}</span>
                             </span>
                             <span className="line-clamp-1 text-xs text-muted-foreground">

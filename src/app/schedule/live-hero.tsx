@@ -12,11 +12,12 @@ import { motion, MotionConfig } from 'motion/react'
 import { Cell, Pie, PieChart } from 'recharts'
 import {
   AlertTriangle, CalendarClock, CheckCheck, Hourglass, MessageCircle, MessageCircleReply, PenLine, Radar, Send,
-  Plane, ShoppingBag, Sparkles, type LucideIcon,
+  Film, ImageIcon, Plane, ShoppingBag, Sparkles, type LucideIcon,
 } from 'lucide-react'
+import { PHOTO_COLOR, postKindName, type PostMedia } from './post-kind'
 
 export type HeroTone = 'done' | 'active' | 'ready' | 'wait' | 'todo' | 'bad'
-export type HeroPost = { id: number; minute: number; time: string; coupang: boolean; series: boolean; cabin?: boolean; tone: HeroTone; label: string; href: string }
+export type HeroPost = { id: number; minute: number; time: string; coupang: boolean; series: boolean; cabin?: boolean; media?: PostMedia; tone: HeroTone; label: string; href: string }
 export type HeroReply = { id: number; minute: number; time: string; reply: string }
 export type HeroProps = {
   /** 지난 날을 보고 있다 — 지금 선·대기 수·다음 댓글 확인을 숨긴다 */
@@ -176,6 +177,9 @@ export function LiveHero(p: HeroProps) {
           <li className="inline-flex items-center gap-1.5">
             <span className="flex h-6 w-6 items-center justify-center rounded-full text-white" style={{ background: COUPANG }}><ShoppingBag size={13} aria-hidden /></span>쿠팡글
           </li>
+          <li className="inline-flex items-center gap-1.5">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full text-white" style={{ background: PHOTO_COLOR }}><ImageIcon size={13} aria-hidden /></span>사진 글
+          </li>
           <li className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full" style={{ background: REPLY }} />단 답글</li>
           <li className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rotate-45 border-2" style={{ borderColor: REPLY }} />다음 댓글 확인</li>
         </ul>
@@ -221,7 +225,7 @@ function Marker({ post, left, index }: { post: HeroPost; left: number; index: nu
     <motion.div className="absolute top-[10px] flex -translate-x-1/2 flex-col items-center gap-1" style={{ left: `${left}%` }}
       initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }}
       transition={{ delay: 0.1 + index * 0.06, type: 'spring', stiffness: 380, damping: 24 }}>
-      <Link href={post.href} title={`${post.time} ${post.coupang ? '쿠팡글' : post.series ? '스하리 프로젝트' : post.cabin ? '기내 TMI' : '일반글'} #${post.id} · ${post.label}`}
+      <Link href={post.href} title={`${post.time} ${postKindName(post)} #${post.id} · ${post.label}`}
         className={`relative flex h-10 w-10 items-center justify-center rounded-full shadow-[var(--shadow-md)] transition hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${todo ? 'border-2 border-dashed bg-card' : 'text-white ring-4 ring-white'}`}
         style={todo ? { borderColor: tone.color, color: tone.color } : { background: tone.color }}>
         {post.tone === 'active' ? (
@@ -233,6 +237,12 @@ function Marker({ post, left, index }: { post: HeroPost; left: number; index: nu
           <span className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-white ring-2 ring-white"
             style={{ background: post.coupang ? COUPANG : post.series ? '#db2777' : '#0e7490' }}>
             {post.coupang ? <ShoppingBag size={11} aria-hidden /> : post.series ? <Sparkles size={11} aria-hidden /> : <Plane size={11} aria-hidden />}
+          </span>
+        ) : post.media === 'image' || post.media === 'video' ? (
+          // 사진·영상이 붙은 일반글 (2026-11-24 사용자: 사진이 올라가는지 보이게)
+          <span className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-white ring-2 ring-white"
+            style={{ background: PHOTO_COLOR }}>
+            {post.media === 'video' ? <Film size={11} aria-hidden /> : <ImageIcon size={11} aria-hidden />}
           </span>
         ) : null}
         <span className="sr-only">{post.label}</span>

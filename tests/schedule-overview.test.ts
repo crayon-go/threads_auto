@@ -30,6 +30,19 @@ describe('schedule overview', () => {
     expect(o.posts.map((p) => postStage(p).label)).toEqual(['게시됨', '승인 대기 — 승인해야 올라갑니다', '30분 전에 상품을 고르고 글을 씁니다'])
   })
 
+  it('tells text and photo normal posts apart, and leaves an unwritten slot undecided (2026-11-24)', async () => {
+    const text = insert({ type: 'post', status: 'published', text: '글만', media_type: 'TEXT', published_at: '2026-01-15T00:00:00Z' })
+    const photo = insert({ type: 'post', status: 'published', text: '사진 글', media_type: 'IMAGE', published_at: '2026-01-15T01:00:00Z' })
+    const video = insert({ type: 'post', status: 'approved', text: '영상 글', media_type: 'VIDEO', scheduled_at: '2026-01-15T12:30:00Z' })
+    const slot = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', scheduled_at: '2026-01-15T13:30:00Z' })
+    const o = scheduleOverview()
+    expect(o.posts.map((p) => [p.id, p.media])).toEqual([[text, 'text'], [photo, 'image'], [video, 'video'], [slot, null]])
+    const { postKindName } = await import('../src/app/schedule/post-kind')
+    expect(o.posts.map(postKindName)).toEqual(['일반(글)', '일반(사진)', '일반(영상)', '일반(미정)'])
+    expect(postKindName({ coupang: true, series: false, media: 'text' })).toBe('쿠팡글')
+    expect(postKindName({ coupang: false, series: false, cabin: true, media: 'text' })).toBe('기내 TMI')
+  })
+
   it('reads the target from the planner log for a plan made before the target was saved', () => {
     setSettings({ last_planned_date: '2026-01-15', last_planned_target: -1 })
     db.prepare("INSERT INTO activity_log(level,category,message) VALUES ('info','scheduler','오늘(2026-01-15) 게시 계획 4개: 기존 0개, 새 예약 4개')").run()
