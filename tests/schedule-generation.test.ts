@@ -8,11 +8,11 @@ import { approvePost } from '../src/lib/services/composer'
 import { setSetting } from '../src/lib/settings'
 import { api, db } from './setup'
 
-const fake = vi.hoisted(() => ({ ai: vi.fn(), reserve: vi.fn(), warn: vi.fn() }))
+const fake = vi.hoisted(() => ({ ai: vi.fn(), reserve: vi.fn(), warn: vi.fn(), usable: vi.fn((): unknown[] => []) }))
 vi.mock('@/lib/services/content-generator', () => import('../src/lib/services/content-generator'))
 vi.mock('@/lib/clients/claude', () => ({ ClaudeNotConfiguredError: class extends Error {},
   isClaudeConfigured: () => true, generateStructured: fake.ai, withRetry: (fn: () => unknown) => fn() }))
-vi.mock('@/lib/services/media-manager', () => ({ listUsableAssets: () => [], reserveAssets: fake.reserve }))
+vi.mock('@/lib/services/media-manager', () => ({ listUsableAssets: fake.usable, reserveAssets: fake.reserve }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: fake.warn, logError: vi.fn() }))
 
 const generated = { text: 'Synthetic generated text', point: 'Synthetic point', topic_tag: null,
@@ -23,6 +23,7 @@ function slot(scheduled: string | null) {
 beforeEach(() => {
   fake.ai.mockReset().mockResolvedValue(generated)
   fake.reserve.mockReset()
+  fake.usable.mockReset().mockReturnValue([])
   setSetting('last_planned_date', '2026-01-15')
   setSetting('media_post_ratio', 0)
 })
@@ -185,4 +186,29 @@ it('preserves a valid future compact-offset reservation through approval and tim
   expect(getPost(id)?.scheduled_at).toBe(scheduledAt)
   expect(dueForPublish('2026-01-15T12:00:00Z')).toEqual([])
   expect(todaysSchedule('2026-01-15T15:00:00Z', '2026-01-16T15:00:00Z').map((post) => post.id)).toEqual([id])
+})
+
+it('asks a shari slot for a uniform photo and leaves other slots on the normal photo ratio (2026-11-27)', async () => {
+  fake.usable.mockReturnValue([{ id: 1, kind: 'image', subject: 'person', category: 'crew_cabin' }])
+  fake.reserve.mockResolvedValue([])
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+  try {
+    const shari = slot('2026-01-15T12:10:00Z')
+    db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(shari)
+    await generateDueSlots()
+    // 유니폼 사진만 고르라는 조건을 넘긴다 (사진 비율 0 이어도 스하리는 따로 뽑는다)
+    expect(fake.reserve).toHaveBeenCalledOnce()
+    const only = fake.reserve.mock.calls[0][4] as (a: { subject: string; category: string }) => boolean
+    expect(only({ subject: 'person', category: 'crew_cabin' })).toBe(true)
+    expect(only({ subject: 'scene', category: 'food_korean' })).toBe(false)
+
+    // 사진을 못 받은 스하리 자리는 다음 회차에 다시 시도된다 — 여기서는 치워 두고 일반 자리만 본다
+    db.prepare("UPDATE posts SET status='rejected' WHERE id=?").run(shari)
+    fake.reserve.mockClear()
+    slot('2026-01-15T12:20:00Z')
+    await generateDueSlots()
+    expect(fake.reserve).not.toHaveBeenCalled()
+  } finally {
+    random.mockRestore()
+  }
 })

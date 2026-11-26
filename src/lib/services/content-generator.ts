@@ -44,7 +44,7 @@ import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { hasSharariVariant, isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
-import { SERIES_KIND, shariSeries } from '@/lib/services/shari-series'
+import { isUniformPhoto, SERIES_KIND, SHARI_UNIFORM_SHARE, shariSeries } from '@/lib/services/shari-series'
 import { CABIN_KIND, cabinSeries } from '@/lib/services/cabin-series'
 import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '@/lib/services/content-quality'
 import { recentPostTopics } from './recent-post-topics'
@@ -1120,6 +1120,15 @@ export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 
   return 1
 }
 
+/**
+ * 스하리 글의 사진 — SHARI_UNIFORM_SHARE 확률로 승무원 유니폼 사진 한 장 (2026-11-27 사용자).
+ * 쓸 수 있는 유니폼 사진(게시 확인된 인물 사진)이 없으면 글만. 일반글의 사진 비율과는 따로 뽑는다.
+ */
+export function resolveUniformPlan(random = Math.random): 'none' | 1 {
+  if (random() >= SHARI_UNIFORM_SHARE) return 'none'
+  return listUsableAssets('image').some(isUniformPhoto) ? 1 : 'none'
+}
+
 /* ── 게시물 단위 생성 ───────────────────────────────────── */
 
 export type GenerateOutcome =
@@ -1203,8 +1212,11 @@ async function generateNewPostImpl(
     angle?: PostAngle
     /** 안 주면 결과 사진 유무를 보고 자동으로 고른다. */
     voice?: VoiceKey
-    /** 기본 'none' (텍스트 전용). 스케줄러는 'auto' 를 쓴다. */
-    media?: MediaPlan
+    /**
+     * 기본 'none' (텍스트 전용). 스케줄러는 'auto' 를 쓴다.
+     * 'uniform' 은 스하리 글 — SHARI_UNIFORM_SHARE 확률로 승무원 유니폼 사진 한 장, 아니면 글만 (2026-11-27)
+     */
+    media?: MediaPlan | 'uniform'
     extraInstruction?: string
     scheduledAt?: string | null
     forceStatus?: 'pending' | 'approved' | 'draft'
@@ -1227,7 +1239,8 @@ async function generateNewPostImpl(
   } = {},
   startDeadline: (postId: number) => void,
 ): Promise<GenerateOutcome> {
-  const plan = resolveMediaPlan(opts.media ?? 'none')
+  const uniformOnly = opts.media === 'uniform'
+  const plan = opts.media === 'uniform' ? resolveUniformPlan() : resolveMediaPlan(opts.media ?? 'none')
   if (opts.plannedMedia && (opts.plannedMedia.length > 3 ||
       opts.plannedMedia.length !== (plan === 'none' ? 0 : plan === 'video' ? 1 : plan) ||
       opts.plannedMedia.some(snapshot => snapshot.kind !== (plan === 'video' ? 'video' : 'image')))) {
@@ -1284,7 +1297,7 @@ async function generateNewPostImpl(
     // 2) 미디어 예약
     if (opts.plannedMedia) assets = reserveSelectedAssets(postId, opts.plannedMedia, generationGuard)
     else if (wantVideo) assets = await reserveAssets(postId, 1, 'video', generationGuard)
-    else if (wantImages > 0) assets = await reserveAssets(postId, wantImages, 'image', generationGuard)
+    else if (wantImages > 0) assets = await reserveAssets(postId, wantImages, 'image', generationGuard, uniformOnly ? isUniformPhoto : undefined)
     if (!generationIsCurrent(postId, token, revision)) return stale
 
     if (assets.length !== (wantVideo ? 1 : wantImages)) {
@@ -1304,7 +1317,7 @@ async function generateNewPostImpl(
 
     // 3) 본문 생성 — 스하리 프로젝트·기내 TMI 자리면 시리즈 지시와 태그를 붙인다
     const slotKind = getPost(postId)?.kind
-    const series = slotKind === SERIES_KIND ? shariSeries() : slotKind === CABIN_KIND ? cabinSeries(postId) : null
+    const series = slotKind === SERIES_KIND ? shariSeries({ photo: snapshots.length > 0 }) : slotKind === CABIN_KIND ? cabinSeries(postId) : null
     const gen = await withAiContext({ postId }, async () => generateDraftText({
       ...(slotKind === CABIN_KIND ? { crewTurn: true } : {}),
       angle: opts.angle,
@@ -1553,7 +1566,7 @@ async function regeneratePostImpl(
     }
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId))
     const selectedStyle = opts.preserveTopic && post.style_id ? getDb().prepare('SELECT name,description FROM writing_styles WHERE id=?').get(post.style_id) as StyleOption | undefined : undefined
-    const series = post.kind === SERIES_KIND ? shariSeries() : post.kind === CABIN_KIND ? cabinSeries(postId) : null
+    const series = post.kind === SERIES_KIND ? shariSeries({ photo: snapshots.length > 0 }) : post.kind === CABIN_KIND ? cabinSeries(postId) : null
     const gen = await withAiContext({ postId, batchId: post.candidate_batch }, () => generateDraftText({
       ...(post.kind === CABIN_KIND ? { crewTurn: true } : {}),
       angle: opts.angle ?? (post.angle as PostAngle | null) ?? undefined,

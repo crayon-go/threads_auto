@@ -3,7 +3,8 @@ import { db } from './setup'
 
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 
-const { nextMilestone, shariDue, shariSeries, shariTag } = await import('@/lib/services/shari-series')
+const { isUniformPhoto, nextMilestone, shariDue, shariSeries, shariTag, UNIFORM_CATEGORIES } = await import('@/lib/services/shari-series')
+const { PERSON_GROUPS } = await import('../src/lib/media/categories')
 const { planToday } = await import('@/lib/scheduler/planner')
 const { setSettings } = await import('@/lib/settings')
 
@@ -49,5 +50,21 @@ describe('스하리 프로젝트 series', () => {
     expect(series).toHaveLength(1)
     const m = minuteOf(series[0].scheduled_at)
     expect((m >= 11 * 60 + 30 && m < 12 * 60 + 40) || (m >= 19 * 60 + 30 && m < 21 * 60 + 30) || (m >= 8 * 60 + 10 && m < 9 * 60 + 10)).toBe(true)
+  })
+})
+
+describe('uniform photos on shari posts (2026-11-27)', () => {
+  it('counts the work and uniform selfie person categories as uniform photos, matching the person menu groups', () => {
+    expect([...UNIFORM_CATEGORIES].sort()).toEqual(PERSON_GROUPS.filter((g) => g.key === 'work' || g.key === 'uniform').flatMap((g) => g.children).sort())
+    expect(isUniformPhoto({ subject: 'person', category: 'crew_cabin' })).toBe(true)
+    expect(isUniformPhoto({ subject: 'person', category: 'uniform_portrait' })).toBe(true)
+    expect(isUniformPhoto({ subject: 'person', category: 'casual_selfie' })).toBe(false)
+    expect(isUniformPhoto({ subject: 'person', category: 'layover_hotel' })).toBe(false)
+    expect(isUniformPhoto({ subject: 'scene', category: 'crew_cabin' })).toBe(false)
+  })
+
+  it('keeps the post about shari and mentions the photo in a line only when one goes with it', () => {
+    expect(shariSeries({ photo: true }).instruction).toContain('사진 설명을 길게 하지 않고, 한 줄 정도로만 엮는다')
+    expect(shariSeries().instruction).not.toContain('## 사진')
   })
 })

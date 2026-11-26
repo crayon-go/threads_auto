@@ -601,10 +601,12 @@ export async function purgeBlockedAssets(ids: number[]): Promise<{ purged: numbe
   return out
 }
 
-export async function reserveAssets(postId: number, count: number, kind: MediaKind, generationGuard?: () => boolean): Promise<MediaAssetRow[]> {
+export async function reserveAssets(postId: number, count: number, kind: MediaKind, generationGuard?: () => boolean,
+  only?: (asset: MediaAssetRow) => boolean): Promise<MediaAssetRow[]> {
   recoverStuckVariations()
   const db = getDb()
-  const candidates = listUsableAssets(kind)
+  // only: 이 조건에 맞는 사진만 (스하리 글의 유니폼 사진)
+  const candidates = listUsableAssets(kind).filter((a) => !only || only(a))
   const ready = await Promise.all(candidates.map((a) => kind === 'image' ? variationPath(a.path) : Promise.resolve(null)))
   const ordered = priorityFirst([...candidates.filter((_, i) => ready[i]), ...candidates.filter((_, i) => !ready[i])])
   return db.transaction(() => {

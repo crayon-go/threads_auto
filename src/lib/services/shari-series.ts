@@ -16,6 +16,22 @@ import { getDb } from '@/lib/db'
 
 export const SERIES_KIND = 'shari'
 
+/**
+ * 스하리 글에 승무원 유니폼 사진을 붙이는 비율 (2026-11-27 사용자: "유니폼 사진은 스하리 모으는 글에 올리면 많이 유입될 것 같아.
+ * 일반글(사진)과 스하리 글에 반반 섞으면"). 유니폼이 아닌 사진은 스하리 글에 붙이지 않는다.
+ */
+export const SHARI_UNIFORM_SHARE = 0.5
+
+/**
+ * 승무원 유니폼 사진 — 인물 카테고리의 '근무 중' 과 '유니폼 셀카' (media/categories.ts 의 PERSON_GROUPS work·uniform).
+ * 여기 직접 적는 건 content-generator 가 media 모듈을 끌어오지 않게 하려는 것 — 두 목록이 같은지는 테스트가 본다.
+ */
+export const UNIFORM_CATEGORIES = ['crew_cabin', 'crew_lavatory', 'crew_airport', 'crew_group', 'uniform_mirror', 'uniform_portrait'] as const
+
+export function isUniformPhoto(asset: { subject: string | null; category: string | null }): boolean {
+  return asset.subject === 'person' && (UNIFORM_CATEGORIES as readonly string[]).includes(asset.category ?? '')
+}
+
 export type ShariSeries = { followers: number | null; target: number; tag: string; instruction: string }
 
 /** 다음 1000명 고개 — 529 → 1000, 1000 → 2000, 2350 → 3000 */
@@ -37,7 +53,7 @@ function recentShariTexts(limit = 4): string[] {
     ORDER BY id DESC LIMIT ?`).all(limit) as { text: string }[]).map((r) => r.text)
 }
 
-export function shariSeries(): ShariSeries {
+export function shariSeries(opts: { photo?: boolean } = {}): ShariSeries {
   const followers = latestFollowers()
   const target = nextMilestone(followers)
   // 6시간마다 모은 숫자라 지금과 조금 다를 수 있다 — 10명 단위로 내려서 말하게 한다 ("520명 넘었어")
@@ -63,6 +79,12 @@ export function shariSeries(): ShariSeries {
     '- 팔로워 수를 부풀리지 않는다. 다른 계정을 깎아내리지 않는다.',
     '- 이 인물의 말투(담백, 홍보 말투 금지)는 이 글에서만 조금 더 들떠도 된다. 그래도 "여러분~!" 같은 방송 말투는 쓰지 않는다.',
     '- 주제 태그는 코드가 단다. 본문에 해시태그를 넣지 않는다.',
+    ...(opts.photo ? [
+      '',
+      '## 사진',
+      '- 승무원 시절 유니폼 사진 한 장이 같이 올라간다. 글의 중심은 여전히 스하리다 — 사진 설명을 길게 하지 않고, 한 줄 정도로만 엮는다 ' +
+        '(예: "승무원 시절 사진 하나 투척", "이 사진 기억하는 스치니 있을까"). 사진에 보이지 않는 장소·날짜·사건은 지어내지 않는다.',
+    ] : []),
     ...(recent.length ? ['', '## 최근에 올린 스하리 글 (같은 틀·첫 줄·끝맺음을 반복하지 않는다)', ...recent.map((t, i) => `${i + 1}. ${t.replace(/\n+/g, ' / ').slice(0, 160)}`)] : []),
   ].filter((l) => l !== undefined).join('\n')
   return { followers, target, tag: shariTag(target), instruction }

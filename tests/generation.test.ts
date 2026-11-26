@@ -14,7 +14,8 @@ import { api, db } from './setup'
 const fake = vi.hoisted(() => ({
   configured: vi.fn(() => true),
   ai: vi.fn<(...args: unknown[]) => Promise<{ point: string; text: string; topic_tag: string; alt_texts: string[]; needs_review?: boolean; review_reason?: string }>>(),
-  reserve: vi.fn<(id: number, count: number, kind: string) => Promise<MediaAssetRow[]>>(),
+  reserve: vi.fn<(id: number, count: number, kind: string, guard?: () => boolean, only?: (a: MediaAssetRow) => boolean) => Promise<MediaAssetRow[]>>(),
+  usable: vi.fn<() => MediaAssetRow[]>(() => []),
 }))
 
 vi.mock('@/lib/clients/claude', () => ({
@@ -25,7 +26,7 @@ vi.mock('@/lib/clients/claude', () => ({
 }))
 vi.mock('@/lib/services/media-manager', () => ({
   reserveAssets: fake.reserve,
-  listUsableAssets: () => [],
+  listUsableAssets: fake.usable,
   markUsed: vi.fn(),
   releaseAssets: () => { throw new Error('Unexpected post-wide media release') },
 }))
@@ -224,10 +225,11 @@ function image(id: number, position = 0) {
 beforeEach(() => {
   fake.configured.mockReturnValue(true)
   fake.ai.mockReset().mockResolvedValue(generated)
-  fake.reserve.mockReset().mockImplementation(async (id, count, kind) => {
+  fake.usable.mockReset().mockReturnValue([])
+  fake.reserve.mockReset().mockImplementation(async (id, count, kind, _guard, only) => {
     expect(getPost(id)?.generation_token).toEqual(expect.any(String))
-    const rows = db.prepare("SELECT * FROM media_assets WHERE status='inbox' AND kind=? LIMIT ?")
-      .all(kind, count) as MediaAssetRow[]
+    const rows = (db.prepare("SELECT * FROM media_assets WHERE status='inbox' AND kind=?")
+      .all(kind) as MediaAssetRow[]).filter((a) => !only || only(a)).slice(0, count)
     for (const row of rows) {
       db.prepare("UPDATE media_assets SET status='reserved', used_by_post_id=? WHERE id=?").run(id, row.id)
     }
@@ -622,6 +624,47 @@ describe('variety (2026-11-17 점검)', () => {
     for (let i = 0; i < 200; i++) expect(['people', 'watching', 'opinion', 'outing']).not.toContain(pickTopicArea(['people', 'watching', 'opinion', 'outing']))
     expect(pickTopicArea(['people'], () => 0)).toBe('watching')
   })
+})
+
+it('puts a crew uniform photo on about half of the shari posts, and only a uniform photo (2026-11-27)', async () => {
+  const food = asset('food.jpg').assetId
+  db.prepare("UPDATE media_assets SET subject='scene', category='food_korean' WHERE id=?").run(food)
+  const casual = asset('casual.jpg').assetId
+  db.prepare("UPDATE media_assets SET subject='person', category='casual_selfie' WHERE id=?").run(casual)
+  const uniform = asset('uniform.jpg').assetId
+  db.prepare("UPDATE media_assets SET subject='person', category='uniform_mirror' WHERE id=?").run(uniform)
+  fake.usable.mockImplementation(() => db.prepare("SELECT * FROM media_assets WHERE status='inbox'").all() as MediaAssetRow[])
+  const slot = () => {
+    const id = draft('', 'draft')
+    db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(id)
+    return id
+  }
+  const random = vi.spyOn(Math, 'random')
+  try {
+    // 반은 글만 — 사진을 고르지도 않는다
+    random.mockReturnValue(0.5)
+    const text = slot()
+    expect(await generateNewPost({ slotPostId: text, media: 'uniform' })).toMatchObject({ ok: true })
+    expect(fake.reserve).not.toHaveBeenCalled()
+    expect(getPost(text)?.media_type).toBe('TEXT')
+    expect(fake.ai.mock.calls.at(-1)![0]).not.toContain('## 사진')
+
+    // 나머지 반은 유니폼 사진 — 음식·사복 사진은 고르지 않는다
+    random.mockReturnValue(0.49)
+    const photo = slot()
+    expect(await generateNewPost({ slotPostId: photo, media: 'uniform' })).toMatchObject({ ok: true })
+    expect(getPostMedia(photo).map((m) => m.asset_id)).toEqual([uniform])
+    expect(fake.ai.mock.calls.at(-1)![0]).toContain('승무원 시절 유니폼 사진 한 장이 같이 올라간다')
+
+    // 쓸 수 있는 유니폼 사진이 없으면 글만
+    db.prepare("UPDATE media_assets SET status='used' WHERE id=?").run(uniform)
+    fake.reserve.mockClear()
+    const none = slot()
+    expect(await generateNewPost({ slotPostId: none, media: 'uniform' })).toMatchObject({ ok: true })
+    expect(fake.reserve).not.toHaveBeenCalled()
+  } finally {
+    random.mockRestore()
+  }
 })
 
 it('writes a cabin TMI slot from the picked topic as a text-only crew post with the series tag (2026-11-19)', async () => {
