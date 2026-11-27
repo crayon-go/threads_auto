@@ -43,6 +43,17 @@ export function stressesNotMine(text: string): boolean {
   return STRESSES_NOT_MINE.some((pattern) => pattern.test(flat))
 }
 
+/**
+ * 답글은 반말로 (2026-11-27 사용자 — "어라라? 존댓말?", "어라 우리 동갑인데에"). 존댓말 끝맺음이 남았는지 본다.
+ * "~요"(해요·이에요·세요) 와 "~니다" 가 낱말 끝에 오면 존댓말이다. 필요·중요·주요·수요 처럼 '요' 로 끝나는 낱말은 뺀다.
+ */
+const HONORIFIC_END = /(?:(?<![필중주수])요|니다)(?=$|[\s.,!?~…ㅋㅎㅠㅜ)]|\p{Extended_Pictographic})/mu
+export const HONORIFIC_REASON = '존댓말로 썼습니다. 답글은 반말로 씁니다 ("~요", "~습니다" 로 끝내지 않기).'
+
+export function usesHonorific(text: string): boolean {
+  return HONORIFIC_END.test(text.normalize('NFC'))
+}
+
 export function reviewDraft(text: string, recent: string[], facts: string, opts: {
   needsReview?: boolean; reviewReason?: string; trimmed?: boolean
 }): string[] {
