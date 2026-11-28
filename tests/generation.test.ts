@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fitText, generateDraftText, generateNewPost, regeneratePost } from '../src/lib/services/content-generator'
+import { fitText, generateDraftText, generateNewPost, perPostChance, regeneratePost } from '../src/lib/services/content-generator'
 import { approvePost, createDraft, updateDraft } from '@/lib/services/composer'
 import { publishPost } from '@/lib/services/publisher'
 import { getPost, getPostMedia } from '@/lib/services/queue'
 import { contentFingerprint } from '@/lib/services/post-safety'
 import { captureAssetSnapshot, verifyMediaSnapshot } from '@/lib/services/media-integrity'
-import { setSetting } from '@/lib/settings'
+import { setSetting, setSettings } from '@/lib/settings'
 import { savePostFeedback } from '../src/lib/services/post-feedback'
 import { topicReady } from '../src/lib/services/topic-readiness'
 import type { MediaAssetRow } from '@/lib/services/media-manager'
@@ -151,7 +151,7 @@ describe('crew topics and learning from what worked', () => {
   beforeEach(() => fake.ai.mockResolvedValue(generated))
 
   it('writes a crew-life post on its turn and shows the best-performing posts as reference', async () => {
-    setSetting('crew_post_ratio', 1)
+    setSettings({ crew_every_days: 1, crew_count: 5 })
     const won = createDraft({ text: '점프싯이라고 이착륙 때 승무원 앉는 자리야' }, { forceStatus: 'pending' })
     if (!won.ok) throw new Error(won.error)
     db.prepare("UPDATE posts SET status='published', published_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days') WHERE id=?").run(won.id)
@@ -176,9 +176,9 @@ describe('crew topics and learning from what worked', () => {
   })
 
   it('leaves crew topics out when switched off, when a topic was given, or after two crew posts in a row', async () => {
-    setSetting('crew_post_ratio', 0)
+    setSetting('crew_every_days', 0)
     expect((await generateDraftText({})).theme).toBeNull()
-    setSetting('crew_post_ratio', 1)
+    setSettings({ crew_every_days: 1, crew_count: 5 })
     expect((await generateDraftText({ extraInstruction: '스하리 1000명 프로젝트' })).theme).toBeNull()
     for (const text of ['승무원 때 시차 적응', '비행 끝나고 먹던 것']) {
       const r = createDraft({ text }, { forceStatus: 'pending' })
@@ -593,7 +593,7 @@ it('lets everyday stories be made up, keeps them vague, and steers away from dis
 
 describe('variety (2026-11-17 점검)', () => {
   it('rolls length, rests recent topic areas and keeps flight comparisons out of ordinary posts', async () => {
-    setSetting('crew_post_ratio', 0)
+    setSetting('crew_every_days', 0)
     setSetting('recent_topic_areas', JSON.stringify(['people', 'watching', 'opinion', 'outing']))
     const result = await generateNewPost({ media: 'none', angle: 'daily' })
     if (!result.ok) throw new Error(result.error)
@@ -680,4 +680,52 @@ it('writes a cabin TMI slot from the picked topic as a text-only crew post with 
   expect(prompt).toContain('## 이번 소재 방향: 승무원 시절')
   expect(prompt).not.toContain('## 이번 글에서 쓰지 않는')
   expect(getPost(id)).toMatchObject({ kind: 'cabin', topic_tag: '승무원', theme: 'crew', media_type: 'TEXT' })
+})
+
+describe("slots follow the flags set at planning time (2026-11-28 'N days, M posts')", () => {
+  const slotWith = (plan: string | null) => {
+    const id = draft('', 'draft')
+    db.prepare('UPDATE posts SET slot_plan=? WHERE id=?').run(plan, id)
+    return id
+  }
+
+  it('puts a photo on a photo slot and none on others, without rolling the dice again', async () => {
+    asset('flagged.jpg')
+    fake.usable.mockImplementation(() => db.prepare("SELECT * FROM media_assets WHERE status='inbox'").all() as MediaAssetRow[])
+    // 비율로는 사진이 나올 수 없는 설정이어도 사진 자리면 사진
+    setSettings({ media_every_days: 0 })
+    const photo = slotWith('["photo"]')
+    expect(await generateNewPost({ slotPostId: photo, media: 'auto' })).toMatchObject({ ok: true })
+    expect(getPostMedia(photo)).toHaveLength(1)
+    // 사진이 넉넉하고 비율이 높아도 표시 없는 자리는 글만
+    setSettings({ media_every_days: 1, media_count: 5 })
+    asset('spare.jpg')
+    fake.reserve.mockClear()
+    const text = slotWith('[]')
+    expect(await generateNewPost({ slotPostId: text, media: 'auto' })).toMatchObject({ ok: true })
+    expect(fake.reserve).not.toHaveBeenCalled()
+    expect(getPost(text)?.media_type).toBe('TEXT')
+  })
+
+  it('writes a question post or a crew post on its slot, and neither on a plain slot', async () => {
+    setSettings({ crew_every_days: 1, crew_count: 5, question_every_days: 1, question_count: 5 })
+    const question = slotWith('["question"]')
+    await generateNewPost({ slotPostId: question, media: 'auto' })
+    expect(getPost(question)).toMatchObject({ angle: 'question', theme: null })
+    const crew = slotWith('["crew"]')
+    await generateNewPost({ slotPostId: crew, media: 'auto' })
+    expect(getPost(crew)?.theme).toBe('crew')
+    const plain = slotWith('[]')
+    await generateNewPost({ slotPostId: plain, media: 'auto' })
+    expect(getPost(plain)?.theme).toBeNull()
+    expect(getPost(plain)?.angle).not.toBe('question')
+  })
+
+  it('turns N days, M posts into a per-post chance for posts without flags', () => {
+    const base = { posts_per_day_min: 4, posts_per_day_max: 6, coupang_every_days: 2, coupang_count: 3, shari_every_days: 2, cabin_every_days: 3 }
+    // 하루 글 5개 - 쿠팡 1.5 - 스하리 0.5 - 기내 0.33 = 일반 2.67개, 3일에 4개(하루 1.33개) → 0.5
+    expect(perPostChance(base, 3, 4)).toBeCloseTo(0.5, 2)
+    expect(perPostChance(base, 0, 4)).toBe(0)
+    expect(perPostChance({ ...base, posts_per_day_min: 1, posts_per_day_max: 1 }, 1, 5)).toBe(1)
+  })
 })

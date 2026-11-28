@@ -7,7 +7,7 @@ vi.mock('@/lib/services/media-manager', () => ({
 }))
 
 it('never chooses a carousel automatically, even with plenty of photos', () => {
-  setSettings({ media_post_ratio: 1 })
+  setSettings({ media_every_days: 1, media_count: 5 })
   const plans = new Set(Array.from({ length: 200 }, () => resolveMediaPlan('auto')))
   expect([...plans]).toEqual([1])
 })

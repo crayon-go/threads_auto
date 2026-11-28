@@ -20,7 +20,7 @@ export type TimelinePost = {
   series: boolean
   /** 기내 TMI 시리즈 */
   cabin: boolean
-  /** 붙은 첨부 — 글을 쓰기 전(빈 예약 자리)이면 아직 모른다 (null) */
+  /** 붙은 첨부. 글을 쓰기 전이면 계획이 정한 자리 표시(사진 자리면 image)를, 표시가 없는 예전 자리면 null */
   media: 'text' | 'image' | 'video' | null
   status: PostRow['status']
   text: string
@@ -90,7 +90,7 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
   const start = toIso(seoulToUtc(dayKey, 0, 0))
   const end = toIso(seoulToUtc(dayKey, 24, 0))
 
-  const posts = (db.prepare(`SELECT p.id, p.kind, p.status, p.text, p.media_type, p.scheduled_at, p.published_at, p.generation_token, p.permalink,
+  const posts = (db.prepare(`SELECT p.id, p.kind, p.status, p.text, p.media_type, p.slot_plan, p.scheduled_at, p.published_at, p.generation_token, p.permalink,
       p.publish_requested_at, COALESCE(p.publish_error, p.error) AS error, c.title
     FROM posts p LEFT JOIN coupang_posts c ON c.post_id=p.id
     WHERE p.type='post' AND p.status<>'rejected'
@@ -103,7 +103,8 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
       coupang: r.kind === 'coupang',
       series: r.kind === 'shari',
       cabin: r.kind === 'cabin',
-      media: !r.text ? null : r.media_type === 'TEXT' ? 'text' : r.media_type === 'VIDEO' ? 'video' : 'image',
+      media: r.text ? (r.media_type === 'TEXT' ? 'text' : r.media_type === 'VIDEO' ? 'video' : 'image')
+        : typeof r.slot_plan === 'string' ? (r.slot_plan.includes('"photo"') ? 'image' : 'text') : null,
       status: r.status as PostRow['status'],
       text: r.text as string,
       title: r.title as string | null,

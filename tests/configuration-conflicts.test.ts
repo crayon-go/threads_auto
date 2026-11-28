@@ -9,7 +9,7 @@ import { db } from './setup'
 
 const scheduleFields = [
   'posts_per_day_min', 'posts_per_day_max', 'active_hours_start', 'active_hours_end',
-  'min_gap_minutes', 'reply_check_interval_min', 'question_post_ratio', 'media_post_ratio', 'crew_post_ratio', 'coupang_every_days', 'coupang_count', 'shari_every_days', 'cabin_every_days',
+  'min_gap_minutes', 'reply_check_interval_min', 'media_every_days', 'media_count', 'question_every_days', 'question_count', 'crew_every_days', 'crew_count', 'coupang_every_days', 'coupang_count', 'shari_every_days', 'cabin_every_days',
   'auto_publish', 'image_variation_enabled', 'image_variation_prompt',
   'media_screen_enabled', 'media_screen_extra_rules',
   'reply_auto_draft', 'reply_auto_publish', 'reply_lookback_days',
@@ -162,7 +162,7 @@ for (const kind of ['schedule', 'persona'] as const) {
   })
 }
 
-it.each(['posts_per_day_min', 'min_gap_minutes', 'question_post_ratio'])('schedule rejects blank numeric field %s', async (key) => {
+it.each(['posts_per_day_min', 'min_gap_minutes', 'question_every_days'])('schedule rejects blank numeric field %s', async (key) => {
   const data = form('schedule')
   data.set(key, ' ')
   const before = rows()

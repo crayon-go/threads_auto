@@ -21,10 +21,13 @@ const scheduleSchema = z
     active_hours_end: integer(1, 24),
     min_gap_minutes: integer(0, 720),
     reply_check_interval_min: integer(10, 1440),
-    // 화면에서는 퍼센트(0~100)로 받고 저장은 0~1 비율로 한다
-    question_post_ratio: integer(0, 100),
-    media_post_ratio: integer(0, 100),
-    crew_post_ratio: integer(0, 100),
+    // 사진·영상 글, 질문글, 승무원 소재 — N일에 M개 (2026-11-28 비율에서 바꿈). 일수 0 = 끔
+    media_every_days: integer(0, 7),
+    media_count: integer(1, 5),
+    question_every_days: integer(0, 7),
+    question_count: integer(1, 5),
+    crew_every_days: integer(0, 7),
+    crew_count: integer(1, 5),
     // 쿠팡글 — N일에 M개. 일수 0 = 끔
     coupang_every_days: integer(0, 7),
     coupang_count: integer(1, 5),
@@ -90,13 +93,7 @@ export async function saveSchedule(
   const before = getSettings()
   const version = getDb().transaction(() => {
     if (scheduleEditVersion(getSettings({ strict: true })) !== formData.get('version')) return null
-    // 퍼센트로 받은 두 값만 0~1 비율로 바꿔 저장한다
-    setSettings({
-      ...data,
-      question_post_ratio: data.question_post_ratio / 100,
-      media_post_ratio: data.media_post_ratio / 100,
-      crew_post_ratio: data.crew_post_ratio / 100,
-    })
+    setSettings(data)
     return scheduleEditVersion(getSettings({ strict: true }))
   }).immediate()
   if (!version) {

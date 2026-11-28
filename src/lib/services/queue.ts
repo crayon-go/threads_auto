@@ -59,6 +59,8 @@ export type PostRow = {
   theme?: string | null
   /** 'coupang' 이면 쿠팡파트너스 상품글 (본글) */
   kind?: string | null
+  /** 일반글 예약 자리의 표시 JSON 배열 — photo·crew·question (planner.ts SLOT_FLAGS). 예전 자리는 NULL */
+  slot_plan?: string | null
   created_at: string
   updated_at: string
 }

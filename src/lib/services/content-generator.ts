@@ -38,7 +38,7 @@ import {
   verifyMediaSnapshot, verifyPostMedia, type MediaSnapshot,
 } from '@/lib/services/media-integrity'
 import { getPersona, personaPrompt, type Persona } from '@/lib/services/persona'
-import { getSettings, setSetting } from '@/lib/settings'
+import { getSettings, setSetting, type Settings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { hasSharariVariant, isSharari } from '@/lib/comment-tags'
@@ -106,6 +106,28 @@ export const ANGLES = {
 } as const
 
 export type PostAngle = keyof typeof ANGLES
+
+/**
+ * 'N일에 M개' 를 글 하나의 확률로 — 계획이 자리를 정해 두지 않은 글(직접 만든 글, 예전 예약 자리)에 쓴다.
+ * 하루에 M/N 개를, 하루 일반글 수(하루 글 수에서 쿠팡·스하리·기내 TMI 를 뺀 것)로 나눈다.
+ */
+export function perPostChance(settings: Pick<Settings, 'posts_per_day_min' | 'posts_per_day_max' | 'coupang_every_days' | 'coupang_count' | 'shari_every_days' | 'cabin_every_days'>,
+  everyDays: number, count: number): number {
+  if (!(everyDays >= 1) || !(count >= 1)) return 0
+  const per = (every: number, n = 1) => every >= 1 ? n / every : 0
+  const normal = (settings.posts_per_day_min + settings.posts_per_day_max) / 2
+    - per(settings.coupang_every_days, settings.coupang_count) - per(settings.shari_every_days) - per(settings.cabin_every_days)
+  return Math.min(1, Math.max(0, (count / everyDays) / Math.max(1, normal)))
+}
+
+/** 예약 자리의 표시 (planner.ts SLOT_FLAGS). 예전 자리·직접 만든 글은 null */
+export function slotFlagsOf(post: { slot_plan?: string | null } | undefined): string[] | null {
+  if (!post?.slot_plan) return null
+  try {
+    const parsed: unknown = JSON.parse(post.slot_plan)
+    return Array.isArray(parsed) ? parsed.filter((f): f is string => typeof f === 'string') : null
+  } catch { return null }
+}
 
 /**
  * 결을 무작위로 고른다. 질문글은 참여 유도 목적이라 설정된 비율만큼 우선 뽑고,
@@ -844,6 +866,8 @@ export async function generateDraftText(opts: {
   topicBrief?: TopicBrief
   /** 승무원 소재로 쓰기로 이미 정한 글 (기내 TMI 시리즈) — 확률로 정하지 않고 승무원 차례로 쓴다 */
   crewTurn?: boolean
+  /** 계획이 질문글 자리인지 정해 둔 글 (planner.ts SLOT_FLAGS). 안 주면 확률로 정한다 */
+  questionTurn?: boolean
 }): Promise<GenerateTextResult> {
   const assertCurrent = () => {
     if (opts.generationGuard && !opts.generationGuard()) throw new Error('Generation lease expired')
@@ -858,8 +882,10 @@ export async function generateDraftText(opts: {
   // 승무원 소재 차례 — 정한 소재·사진이 없는 글에서, 바로 앞 두 글이 모두 승무원 이야기가 아닐 때 비율만큼.
   // 결보다 먼저 정한다 — 승무원 글은 정보형이라 고민·질문 결과 섞지 않는다 (2026-11-17 점검)
   const crewTurn = opts.crewTurn ?? (!topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
-    Math.random() < Math.min(1, Math.max(0, settings.crew_post_ratio)))
-  const angle = opts.angle ?? (crewTurn ? 'free' : pickAngle(settings.question_post_ratio))
+    Math.random() < perPostChance(settings, settings.crew_every_days, settings.crew_count))
+  const questionChance = opts.questionTurn === undefined
+    ? perPostChance(settings, settings.question_every_days, settings.question_count) : opts.questionTurn ? 1 : 0
+  const angle = opts.angle ?? (crewTurn ? 'free' : pickAngle(questionChance))
   const voice = opts.voice ?? pickVoice(angle, assets.some((a) => a.kind === 'image'))
   // 길이는 사용자 요청·시리즈 지시가 없을 때만 굴린다 (스하리 글은 진행 상황을 말해야 한다)
   const length = opts.extraInstruction ? undefined : pickLength()
@@ -1105,8 +1131,10 @@ export type MediaPlan = 'auto' | 'none' | 'video' | 1 | 2 | 3
  * 그러면 "사진과 이어지는 글" 프롬프트가 헛돌게 된다. 재고를 보고 정하면 그 낭비가 없다.
  * 사진 글은 항상 1장이다 (2026-10-29 사용자 결정 — 캐러셀은 자동으로 고르지 않는다).
  */
-export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 {
+export function resolveMediaPlan(plan: MediaPlan, opts: { photo?: boolean } = {}): 'none' | 'video' | 1 | 2 | 3 {
   if (plan !== 'auto') return plan
+  // 계획이 사진 자리 여부를 정해 둔 예약 글 (planner.ts SLOT_FLAGS) — 확률을 다시 굴리지 않는다
+  if (opts.photo === false) return 'none'
 
   // 검사를 통과한 것만 센다 — 검사 대기·격리된 사진을 재고로 세면 이미지 글로 정한 뒤
   // 배정에서 빈손으로 돌아와 텍스트 전용으로 떨어진다
@@ -1115,7 +1143,7 @@ export function resolveMediaPlan(plan: MediaPlan): 'none' | 'video' | 1 | 2 | 3 
   const videos = usable.filter((a) => a.kind === 'video').length
   const settings = getSettings()
 
-  if (Math.random() >= settings.media_post_ratio) return 'none'
+  if (opts.photo === undefined && Math.random() >= perPostChance(settings, settings.media_every_days, settings.media_count)) return 'none'
   // 비디오는 귀한 자원이라 있을 때 낮은 확률로만 쓴다 (사진 글이 꾸준한 편이 낫다)
   if (videos > 0 && Math.random() < 0.25) return 'video'
   if (images === 0) return 'none'
@@ -1242,7 +1270,10 @@ async function generateNewPostImpl(
   startDeadline: (postId: number) => void,
 ): Promise<GenerateOutcome> {
   const uniformOnly = opts.media === 'uniform'
-  const plan = opts.media === 'uniform' ? resolveUniformPlan() : resolveMediaPlan(opts.media ?? 'none')
+  // 계획이 정해 둔 자리 표시 — 사진·승무원·질문 (2026-11-28 'N일에 M개'). 예전 자리·직접 만든 글은 null 이라 확률로 정한다
+  const slotFlags = opts.slotPostId !== undefined ? slotFlagsOf(getPost(opts.slotPostId)) : null
+  const plan = opts.media === 'uniform' ? resolveUniformPlan()
+    : resolveMediaPlan(opts.media ?? 'none', slotFlags && opts.media === 'auto' ? { photo: slotFlags.includes('photo') } : {})
   if (opts.plannedMedia && (opts.plannedMedia.length > 3 ||
       opts.plannedMedia.length !== (plan === 'none' ? 0 : plan === 'video' ? 1 : plan) ||
       opts.plannedMedia.some(snapshot => snapshot.kind !== (plan === 'video' ? 'video' : 'image')))) {
@@ -1321,7 +1352,8 @@ async function generateNewPostImpl(
     const slotKind = getPost(postId)?.kind
     const series = slotKind === SERIES_KIND ? shariSeries({ photo: snapshots.length > 0 }) : slotKind === CABIN_KIND ? cabinSeries(postId) : null
     const gen = await withAiContext({ postId }, async () => generateDraftText({
-      ...(slotKind === CABIN_KIND ? { crewTurn: true } : {}),
+      ...(slotKind === CABIN_KIND ? { crewTurn: true }
+        : slotFlags ? { crewTurn: slotFlags.includes('crew'), questionTurn: slotFlags.includes('question') } : {}),
       angle: opts.angle,
       voice: opts.voice,
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),

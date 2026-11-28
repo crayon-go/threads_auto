@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { generateDueSlots } from '@/lib/scheduler/jobs'
 import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
-import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
+import { nDayShare, planToday, PLAN_BUFFER_MINUTES, spreadPick } from '@/lib/scheduler/planner'
 import { createDraft } from '@/lib/services/composer'
 import { getSettings, setSetting, setSettings, type Settings } from '@/lib/settings'
 import { seoulDateKey, seoulToUtc, toIso } from '@/lib/time'
@@ -534,5 +534,59 @@ describe('spread normal slots (2026-11-22)', () => {
     const minutes = planned()
     expect(minutes).toHaveLength(1)
     expect(Math.abs(minutes[0] - hm(15, 30))).toBeGreaterThanOrEqual(60)
+  })
+})
+
+describe("photo, crew and question posts as 'N days, M posts' (2026-11-28)", () => {
+  const plans = () => (db.prepare("SELECT kind, slot_plan FROM posts WHERE type='post' AND text='' ORDER BY scheduled_at").all() as { kind: string | null; slot_plan: string | null }[])
+  const published = (fields: Record<string, unknown>, daysAgo: number) => {
+    const at = new Date(seoulToUtc(day, 12, 0).getTime() - daysAgo * 86_400_000).toISOString()
+    const keys = ['type', 'status', 'text', 'published_at', ...Object.keys(fields)]
+    db.prepare(`INSERT INTO posts(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run('post', 'published', 'Synthetic', at, ...Object.values(fields))
+  }
+
+  it('spreads a share evenly over the day so photo and text posts take turns', () => {
+    expect(spreadPick(2, 1)).toEqual([1])
+    expect(spreadPick(3, 2)).toEqual([0, 2])
+    expect(spreadPick(4, 2)).toEqual([1, 3])
+    expect(spreadPick(3, 0)).toEqual([])
+    expect(spreadPick(2, 5)).toEqual([0, 1])
+  })
+
+  it('works out the share the same way as coupang posts', () => {
+    // 2일에 3개 → 2·1·2·1, 7일에 3개 → 하루 많아야 1개
+    expect(nDayShare({ everyDays: 2, count: 3, pastByDay: [0, 0], today: 0, max: 5 })).toBe(2)
+    expect(nDayShare({ everyDays: 2, count: 3, pastByDay: [0, 2], today: 0, max: 5 })).toBe(1)
+    expect(nDayShare({ everyDays: 7, count: 3, pastByDay: [0, 1, 0, 0, 0, 0, 0], today: 0, max: 5 })).toBe(0)
+    expect(nDayShare({ everyDays: 1, count: 3, pastByDay: [0], today: 0, max: 2 })).toBe(2)
+    expect(nDayShare({ everyDays: 0, count: 3, pastByDay: [], today: 0, max: 2 })).toBe(0)
+  })
+
+  it('marks photo, crew and question slots at planning time without overlapping crew with photo or question', async () => {
+    setSettings({ media_every_days: 2, media_count: 3, crew_every_days: 1, crew_count: 1, question_every_days: 1, question_count: 1 })
+    await planToday()
+    const flags = plans().map((p) => JSON.parse(p.slot_plan ?? 'null') as string[])
+    // 3자리 중 사진 2개는 [0, 2], 승무원은 사진 아닌 자리, 질문은 승무원 아닌 자리
+    expect(flags.map((f) => f.includes('photo'))).toEqual([true, false, true])
+    expect(flags.map((f) => f.includes('crew'))).toEqual([false, true, false])
+    expect(flags.filter((f) => f.includes('question'))).toHaveLength(1)
+    expect(flags.every((f) => !(f.includes('crew') && f.includes('question')))).toBe(true)
+  })
+
+  it('counts the photo posts of the last days, so a day after two gets only one', async () => {
+    setSettings({ media_every_days: 2, media_count: 3, crew_every_days: 0, question_every_days: 0 })
+    published({ media_type: 'IMAGE' }, 1)
+    published({ media_type: 'IMAGE' }, 1)
+    published({ media_type: 'IMAGE', kind: 'shari' }, 1) // 스하리 사진은 세지 않는다
+    await planToday()
+    expect(plans().filter((p) => p.slot_plan?.includes('photo'))).toHaveLength(1)
+  })
+
+  it('leaves every flag off when switched off, and does not mark coupang, shari or cabin slots', async () => {
+    setSettings({ media_every_days: 0, crew_every_days: 0, question_every_days: 0, coupang_every_days: 1, coupang_count: 1 })
+    await planToday()
+    const rows = plans()
+    expect(rows.filter((r) => r.kind === 'coupang')).toEqual([{ kind: 'coupang', slot_plan: null }])
+    expect(rows.filter((r) => r.kind === null).every((r) => r.slot_plan === '[]')).toBe(true)
   })
 })

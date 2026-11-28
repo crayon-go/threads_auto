@@ -43,6 +43,13 @@ describe('schedule overview', () => {
     expect(postKindName({ coupang: false, series: false, cabin: true, media: 'text' })).toBe('기내 TMI')
   })
 
+  it('shows a planned photo slot as a photo post before it is written (2026-11-28)', () => {
+    const photo = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', slot_plan: '["photo","question"]', scheduled_at: '2026-01-15T12:30:00Z' })
+    const text = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', slot_plan: '["crew"]', scheduled_at: '2026-01-15T13:00:00Z' })
+    const legacy = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', scheduled_at: '2026-01-15T13:30:00Z' })
+    expect(scheduleOverview().posts.map((p) => [p.id, p.media])).toEqual([[photo, 'image'], [text, 'text'], [legacy, null]])
+  })
+
   it('reads the target from the planner log for a plan made before the target was saved', () => {
     setSettings({ last_planned_date: '2026-01-15', last_planned_target: -1 })
     db.prepare("INSERT INTO activity_log(level,category,message) VALUES ('info','scheduler','오늘(2026-01-15) 게시 계획 4개: 기존 0개, 새 예약 4개')").run()

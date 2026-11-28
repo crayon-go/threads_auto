@@ -48,7 +48,7 @@ function slot() {
 beforeEach(() => {
   fake.create.mockReset().mockResolvedValue(response)
   setSetting('last_planned_date', '2026-01-15')
-  setSetting('media_post_ratio', 0)
+  setSetting('media_every_days', 0)
 })
 
 describe('held Claude generation outcomes', () => {

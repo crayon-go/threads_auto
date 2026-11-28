@@ -468,6 +468,12 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'priority_at', 'TEXT')
   },
+  // 61) 일반글 자리의 표시 — 사진·승무원·질문 (2026-11-28 사용자: 비율 대신 'N일에 M개'). JSON 배열, 예전 자리는 NULL.
+  //     예전 비율 설정(media/question/crew_post_ratio)은 더 쓰지 않는다 — 'N일에 M개' 기본값이 대신한다
+  (db) => {
+    addColumnIfMissing(db, 'posts', 'slot_plan', 'TEXT')
+    db.prepare("DELETE FROM settings WHERE key IN ('media_post_ratio','question_post_ratio','crew_post_ratio')").run()
+  },
 ]
 
 function applySchema(db: Database.Database) {

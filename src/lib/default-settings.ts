@@ -11,12 +11,18 @@ export type Settings = {
   active_hours_end: number
   min_gap_minutes: number
   reply_check_interval_min: number
-  /** 생성되는 글 중 질문글의 비율 (0~1). 질문글이 답글을 가장 많이 끌어온다 */
-  question_post_ratio: number
-  /** 미디어를 붙일 확률 (0~1). inbox 에 사진이 없으면 자동으로 텍스트 전용이 된다 */
-  media_post_ratio: number
-  /** 일반글 중 승무원 시절 소재로 쓰는 비율 (0~1). 이 계정의 반응 좋은 글은 대부분 승무원 정체성 글이다 (2026-11-09 검토) */
-  crew_post_ratio: number
+  /**
+   * 일반글의 사진·영상 글, 질문글, 승무원 소재 글 — 각각 `*_every_days` 일에 `*_count` 개 (일수 0 이면 끈다).
+   * 2026-11-28 사용자: 비율(글마다 확률)로 정하니 사진 글이 며칠씩 안 나왔다 — 쿠팡글처럼 'N일에 M개' 로.
+   * 계획 때 일반글 자리에 고르게 나눠 표시하고(planner.ts SLOT_FLAGS), 글을 쓸 때 그 표시를 따른다.
+   * 사진 자리에 쓸 사진이 없으면 글만. 질문글이 답글을 가장 많이 끌어오고, 승무원 글이 반응이 가장 좋다 (2026-11-09 검토).
+   */
+  media_every_days: number
+  media_count: number
+  question_every_days: number
+  question_count: number
+  crew_every_days: number
+  crew_count: number
   /**
    * 쿠팡파트너스 상품글 — `coupang_every_days` 일에 `coupang_count` 개 (일수 0 이면 끈다). 하루 글 수 안에서 놓고,
    * 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts). 2026-11-17 사용자: 글 비율(N개 중 1개)은 바꾼 개수가 바로
@@ -183,9 +189,13 @@ export const DEFAULT_SETTINGS: Settings = {
   active_hours_end: 23, // 23:00
   min_gap_minutes: 90, // 게시 간 최소 간격 — 연달아 올려 스팸처럼 보이는 것을 막는다
   reply_check_interval_min: 60,
-  question_post_ratio: 0.4, // 계정 활성화 단계에서는 답글을 부르는 질문글 비중을 높게 잡는다
-  crew_post_ratio: 0.3,
-  media_post_ratio: 0.6, // 사진이 있는 글이 노출에 유리하다. inbox 가 비면 자동으로 텍스트만
+  // 하루 일반글이 3개 안팎일 때 예전 비율(사진 50%, 질문 25%, 승무원 25%)과 비슷하게 (2026-11-28 바꿀 때 값)
+  media_every_days: 3, // 3일에
+  media_count: 4, // 4개
+  question_every_days: 3,
+  question_count: 2,
+  crew_every_days: 3,
+  crew_count: 2,
   coupang_every_days: 1, // 1일에
   coupang_count: 1, // 1개
   shari_every_days: 2,

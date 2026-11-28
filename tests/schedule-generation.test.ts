@@ -25,7 +25,7 @@ beforeEach(() => {
   fake.reserve.mockReset()
   fake.usable.mockReset().mockReturnValue([])
   setSetting('last_planned_date', '2026-01-15')
-  setSetting('media_post_ratio', 0)
+  setSetting('media_every_days', 0)
 })
 
 it.each([

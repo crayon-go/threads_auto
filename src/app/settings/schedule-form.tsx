@@ -167,36 +167,12 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
           <div className="flex flex-col gap-3">
             <Section icon={PenLine} title="글 구성">
               <div className="grid grid-cols-2 gap-3">
-                <Field label="질문글 비율 (%)" htmlFor="question_post_ratio">
-                  <Input
-                    id="question_post_ratio"
-                    name="question_post_ratio"
-                    type="number"
-                    min={0}
-                    max={100}
-                    defaultValue={Math.round(settings.question_post_ratio * 100)}
-                  />
-                </Field>
-                <Field label="사진·영상 첨부 비율 (%)" htmlFor="media_post_ratio" hint="일반글마다 이 확률로 붙입니다. 쿠팡글은 글만">
-                  <Input
-                    id="media_post_ratio"
-                    name="media_post_ratio"
-                    type="number"
-                    min={0}
-                    max={100}
-                    defaultValue={Math.round(settings.media_post_ratio * 100)}
-                  />
-                </Field>
-                <Field label="승무원 소재 비율 (%)" htmlFor="crew_post_ratio" hint="일반글 중 승무원 시절 이야기로 쓰는 비율. 반응이 가장 좋은 소재입니다">
-                  <Input
-                    id="crew_post_ratio"
-                    name="crew_post_ratio"
-                    type="number"
-                    min={0}
-                    max={100}
-                    defaultValue={Math.round(settings.crew_post_ratio * 100)}
-                  />
-                </Field>
+                {/* 사진·질문·승무원은 쿠팡글처럼 'N일에 M개' (2026-11-28 사용자 — 글마다 확률이면 며칠씩 안 나왔다) */}
+                <NDays label="사진·영상 글" name="media" hint="일반글 중. 계획 때 자리를 정하고, 쓸 사진이 없으면 글만"
+                  every={settings.media_every_days} count={settings.media_count} />
+                <NDays label="질문글" name="question" every={settings.question_every_days} count={settings.question_count} />
+                <NDays label="승무원 소재 글" name="crew" hint="일반글 중 승무원 시절 이야기. 반응이 가장 좋은 소재입니다"
+                  every={settings.crew_every_days} count={settings.crew_count} />
                 <Field label="스하리 프로젝트 글" htmlFor="shari_every_days" hint="팔로워 1000명 단위 목표로 '스하리 1000명 프로젝트' 태그를 달아 점심 전후·저녁에 올립니다">
                   <Select id="shari_every_days" name="shari_every_days" defaultValue={String(settings.shari_every_days)}>
                     <option value="0">끔</option>
@@ -405,5 +381,22 @@ function HourBar({ start, end }: { start: number; end: number }) {
         <span>0시</span><span>6시</span><span>12시</span><span>18시</span><span>24시</span>
       </div>
     </div>
+  )
+}
+
+/** 'N일에 M개' 입력 — 일수 0 이면 끈다 (쿠팡글과 같은 모양) */
+function NDays({ label, name, hint, every, count }: { label: string; name: 'media' | 'question' | 'crew'; hint?: string; every: number; count: number }) {
+  return (
+    <Field label={label} htmlFor={`${name}_every_days`} hint={hint}>
+      <div className="flex gap-2">
+        <Select id={`${name}_every_days`} name={`${name}_every_days`} defaultValue={String(every)}>
+          <option value="0">끔</option>
+          {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n}일에</option>)}
+        </Select>
+        <Select id={`${name}_count`} name={`${name}_count`} aria-label={`${label} 개수`} defaultValue={String(count)}>
+          {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}개</option>)}
+        </Select>
+      </div>
+    </Field>
   )
 }

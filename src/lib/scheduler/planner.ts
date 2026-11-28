@@ -111,38 +111,66 @@ function pickSpreadMinutes(opts: {
 }
 
 /**
- * 오늘 새로 놓을 쿠팡글 수 — 'N일에 M개' (2026-11-17 사용자: 글 비율 대신 날짜 기준으로, 바꾼 개수가 바로 반영되게).
+ * 'N일에 M개' 에서 오늘 놓을 수 — 쿠팡글·사진 글·질문글·승무원 글이 같이 쓴다.
  *
- * 오늘로 끝나는 최근 j일(j = 1..N)마다 쿠팡글이 ceil(j·M/N) 개를 넘지 않는 한에서 최대한 놓는다.
+ * 오늘로 끝나는 최근 j일(j = 1..N)마다 그 종류가 ceil(j·M/N) 개를 넘지 않는 한에서 최대한 놓는다.
  * 그래서 M개가 N일에 고르게 퍼지고(7일에 3개 → 1·0·1·0·1·0·0, 2일에 3개 → 2·1·2·1),
- * 개수를 올리면 다음 계획부터 바로 늘고, 내려도 직전 쿠팡글과의 간격을 지킨 뒤에 나온다.
+ * 개수를 올리면 다음 계획부터 바로 늘고, 내려도 직전 글과의 간격을 지킨 뒤에 나온다.
  * 지난 부족분을 몰아서 메우지 않는다 — 하루에 놓는 수는 ceil(M/N) 를 넘지 않는다.
+ * @param pastByDay pastByDay[k] = k일 전(1..N-1) 그 종류의 글 수 (0 은 쓰지 않는다)
  */
-export function coupangShare(opts: { everyDays: number; count: number; dayStart: number; todayCoupang: number; max: number }): number {
-  const { everyDays: n, count: m, dayStart } = opts
+export function nDayShare(opts: { everyDays: number; count: number; pastByDay: number[]; today: number; max: number }): number {
+  const { everyDays: n, count: m } = opts
   if (!Number.isInteger(n) || !Number.isInteger(m) || n < 1 || m < 1 || opts.max <= 0) return 0
-  // byDay[k] = k일 전(1..N-1) 쿠팡글 수. 한국 날짜로 나눈다 (dayStart 가 한국 자정)
-  const byDay = new Array<number>(n).fill(0)
-  if (n > 1) {
-    const rows = getDb().prepare(`SELECT COALESCE(published_at, scheduled_at, created_at) AS at FROM posts
-      WHERE type='post' AND kind='coupang' AND status<>'rejected' AND text<>''
-        AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?)
-        AND julianday(COALESCE(published_at, scheduled_at, created_at)) < julianday(?)`)
-      .all(toIso(new Date(dayStart - (n - 1) * 86_400_000)), toIso(new Date(dayStart))) as { at: string }[]
-    for (const { at } of rows) {
-      const t = parseDbTime(at)?.getTime()
-      if (t === undefined) continue
-      const k = Math.floor((dayStart - t) / 86_400_000) + 1
-      if (k >= 1 && k < n) byDay[k]++
-    }
-  }
   let allowed = Infinity
   let past = 0
   for (let j = 1; j <= n; j++) {
-    if (j > 1) past += byDay[j - 1]
-    allowed = Math.min(allowed, Math.ceil((j * m) / n) - past - opts.todayCoupang)
+    if (j > 1) past += opts.pastByDay[j - 1] ?? 0
+    allowed = Math.min(allowed, Math.ceil((j * m) / n) - past - opts.today)
   }
   return Math.max(0, Math.min(allowed, opts.max))
+}
+
+/** 최근 N-1일(어제부터) 날마다 조건에 맞는 글 수 — 한국 날짜로 나눈다 (dayStart 가 한국 자정) */
+function pastByDay(where: string, n: number, dayStart: number): number[] {
+  const byDay = new Array<number>(Math.max(0, n)).fill(0)
+  if (n <= 1) return byDay
+  const rows = getDb().prepare(`SELECT COALESCE(published_at, scheduled_at, created_at) AS at FROM posts
+    WHERE type='post' AND status<>'rejected' AND text<>'' AND (${where})
+      AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?)
+      AND julianday(COALESCE(published_at, scheduled_at, created_at)) < julianday(?)`)
+    .all(toIso(new Date(dayStart - (n - 1) * 86_400_000)), toIso(new Date(dayStart))) as { at: string }[]
+  for (const { at } of rows) {
+    const t = parseDbTime(at)?.getTime()
+    if (t === undefined) continue
+    const k = Math.floor((dayStart - t) / 86_400_000) + 1
+    if (k >= 1 && k < n) byDay[k]++
+  }
+  return byDay
+}
+
+/** 오늘 새로 놓을 쿠팡글 수 — 'N일에 M개' (2026-11-17 사용자: 글 비율 대신 날짜 기준으로, 바꾼 개수가 바로 반영되게) */
+export function coupangShare(opts: { everyDays: number; count: number; dayStart: number; todayCoupang: number; max: number }): number {
+  return nDayShare({ everyDays: opts.everyDays, count: opts.count, today: opts.todayCoupang, max: opts.max,
+    pastByDay: pastByDay("kind='coupang'", opts.everyDays, opts.dayStart) })
+}
+
+/**
+ * 일반글 자리의 표시 (2026-11-28 사용자: 비율을 글마다 확률로 정하니 사진 글이 며칠 안 나왔다 — 'N일에 M개' 로).
+ * 사진·영상(photo), 승무원 소재(crew), 질문글(question). 계획 때 오늘 몫을 정해 자리에 고르게 나눠 둔다.
+ * 센 글은 이미 쓴 일반글에서 — 사진은 첨부가 붙은 글, 승무원은 theme, 질문은 angle.
+ */
+export const SLOT_FLAGS = {
+  photo: { where: "kind IS NULL AND media_type<>'TEXT'", every: 'media_every_days', count: 'media_count' },
+  crew: { where: "kind IS NULL AND theme='crew'", every: 'crew_every_days', count: 'crew_count' },
+  question: { where: "kind IS NULL AND angle='question'", every: 'question_every_days', count: 'question_count' },
+} as const
+export type SlotFlag = keyof typeof SLOT_FLAGS
+
+/** n 자리 중 k 자리를 고르게 — 2자리 1개면 [1], 3자리 2개면 [0, 2] (글·사진이 번갈아 나오게) */
+export function spreadPick(n: number, k: number): number[] {
+  const take = Math.max(0, Math.min(k, n))
+  return Array.from({ length: take }, (_, i) => Math.min(n - 1, Math.floor(((i + 0.5) * n) / take)))
 }
 
 /** Commit one KST day's draw, slots and marker together, including zero-slot days. */
@@ -258,6 +286,23 @@ export async function planToday(): Promise<void> {
     const cabinMinute = normalMinutes.length > 0 && cabinDue(settings.cabin_every_days, dayStart)
       ? eveningMinutes[0] ?? normalMinutes[Math.floor(Math.random() * normalMinutes.length)]
       : undefined
+    // 일반글 자리마다 사진·승무원·질문 표시 — 'N일에 M개' 몫을 고르게 나눈다. 승무원 글은 글만이라 사진 자리와 겹치지 않고,
+    // 질문글은 승무원 글과 겹치지 않는다 (승무원 글은 정보형, content-generator)
+    const plain = normalMinutes.filter((m) => m !== cabinMinute).sort((a, b) => a - b)
+    const todayCount = (flag: SlotFlag) => (db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE type='post' AND status<>'rejected' AND text<>''
+      AND (${SLOT_FLAGS[flag].where}) AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?)
+      AND julianday(COALESCE(published_at, scheduled_at, created_at)) < julianday(?)`).get(toIso(new Date(dayStart)), toIso(new Date(dayEnd))) as { n: number }).n
+    const share = (flag: SlotFlag, max: number) => nDayShare({
+      everyDays: settings[SLOT_FLAGS[flag].every], count: settings[SLOT_FLAGS[flag].count], max,
+      today: todayCount(flag), pastByDay: pastByDay(SLOT_FLAGS[flag].where, settings[SLOT_FLAGS[flag].every], dayStart),
+    })
+    const flags = new Map<number, SlotFlag[]>(plain.map((m) => [m, []]))
+    const mark = (flag: SlotFlag, among: number[]) => {
+      for (const i of spreadPick(among.length, share(flag, among.length))) flags.get(among[i])!.push(flag)
+    }
+    mark('photo', plain)
+    mark('crew', plain.filter((m) => !flags.get(m)!.includes('photo')))
+    mark('question', plain.filter((m) => !flags.get(m)!.includes('crew')))
     const coupangSet = new Set(coupangMinutes)
     const shariSet = new Set(shariMinutes)
     const minutes = [...coupangMinutes, ...shariMinutes, ...normalMinutes].sort((a, b) => a - b)
@@ -272,6 +317,7 @@ export async function planToday(): Promise<void> {
       if (coupangSet.has(minute)) db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(result.id)
       else if (shariSet.has(minute)) db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(result.id)
       else if (minute === cabinMinute) db.prepare("UPDATE posts SET kind='cabin' WHERE id=?").run(result.id)
+      else db.prepare('UPDATE posts SET slot_plan=? WHERE id=?').run(JSON.stringify(flags.get(minute) ?? []), result.id)
       times.push(scheduledAt)
     }
     const coupang = coupangMinutes.length
