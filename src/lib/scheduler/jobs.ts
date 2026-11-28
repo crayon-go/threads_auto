@@ -215,7 +215,7 @@ export async function generateDueSlots(): Promise<void> {
       target = again
     }
     // 기내 TMI 시리즈는 글만 올린다 — 이상한 댓글은 승무복 인물 사진 글에 몰렸다 (cabin-series.ts).
-    // 스하리 글은 절반쯤 승무원 유니폼 사진을 붙인다 (2026-11-27 사용자, shari-series.ts SHARI_UNIFORM_SHARE)
+    // 스하리 글은 2개 중 1개, 번갈아 승무원 유니폼 사진을 붙인다 (2026-11-27 사용자, shari-series.ts SHARI_UNIFORM_TURN)
     const media = target.kind === 'cabin' ? 'none' : target.kind === 'shari' ? 'uniform' : 'auto'
     const result = await generateNewPost({ media, slotPostId: target.id,
       schedulerSlot: { revision: target.content_revision, scheduledAt: target.scheduled_at } })

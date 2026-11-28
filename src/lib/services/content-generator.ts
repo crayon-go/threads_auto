@@ -44,7 +44,8 @@ import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { hasSharariVariant, isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
-import { isUniformPhoto, SERIES_KIND, SHARI_UNIFORM_SHARE, shariSeries } from '@/lib/services/shari-series'
+import { isUniformPhoto, SERIES_KIND, SHARI_UNIFORM_TURN, shariSeries } from '@/lib/services/shari-series'
+import { takeTurn } from '@/lib/services/turns'
 import { CABIN_KIND, cabinSeries } from '@/lib/services/cabin-series'
 import { claimsPetOwnership, dwellsOnPast, HONORIFIC_REASON, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine, usesHonorific } from '@/lib/services/content-quality'
 import { recentPostTopics } from './recent-post-topics'
@@ -1151,11 +1152,14 @@ export function resolveMediaPlan(plan: MediaPlan, opts: { photo?: boolean } = {}
 }
 
 /**
- * 스하리 글의 사진 — SHARI_UNIFORM_SHARE 확률로 승무원 유니폼 사진 한 장 (2026-11-27 사용자).
- * 쓸 수 있는 유니폼 사진(게시 확인된 인물 사진)이 없으면 글만. 일반글의 사진 비율과는 따로 뽑는다.
+ * 스하리 글의 사진 — 차례(SHARI_UNIFORM_TURN)가 되면 승무원 유니폼 사진 한 장 (2026-11-27 사용자, 11/28 확률에서 차례로).
+ * 쓸 수 있는 유니폼 사진(게시 확인된 인물 사진)이 없으면 글만. 일반글의 사진 몫과는 따로 센다.
  */
-export function resolveUniformPlan(random = Math.random): 'none' | 1 {
-  if (random() >= SHARI_UNIFORM_SHARE) return 'none'
+export function resolveUniformPlan(): 'none' | 1 {
+  // 최근 스하리 글에 사진이 붙었는지 (최근 것부터) — 붙은 다음 글은 글만, 글만이었던 다음 글은 사진
+  const recent = (getDb().prepare(`SELECT media_type FROM posts WHERE type='post' AND kind='shari' AND status<>'rejected' AND text<>''
+    ORDER BY COALESCE(published_at, scheduled_at, created_at) DESC LIMIT 10`).all() as { media_type: string }[]).map((r) => r.media_type !== 'TEXT')
+  if (!takeTurn(recent, SHARI_UNIFORM_TURN)) return 'none'
   return listUsableAssets('image').some(isUniformPhoto) ? 1 : 'none'
 }
 
@@ -1244,7 +1248,7 @@ async function generateNewPostImpl(
     voice?: VoiceKey
     /**
      * 기본 'none' (텍스트 전용). 스케줄러는 'auto' 를 쓴다.
-     * 'uniform' 은 스하리 글 — SHARI_UNIFORM_SHARE 확률로 승무원 유니폼 사진 한 장, 아니면 글만 (2026-11-27)
+     * 'uniform' 은 스하리 글 — 차례(SHARI_UNIFORM_TURN, 2개 중 1개)가 되면 승무원 유니폼 사진 한 장, 아니면 글만 (2026-11-27)
      */
     media?: MediaPlan | 'uniform'
     extraInstruction?: string

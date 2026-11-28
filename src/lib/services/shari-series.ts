@@ -17,10 +17,11 @@ import { getDb } from '@/lib/db'
 export const SERIES_KIND = 'shari'
 
 /**
- * 스하리 글에 승무원 유니폼 사진을 붙이는 비율 (2026-11-27 사용자: "유니폼 사진은 스하리 모으는 글에 올리면 많이 유입될 것 같아.
- * 일반글(사진)과 스하리 글에 반반 섞으면"). 유니폼이 아닌 사진은 스하리 글에 붙이지 않는다.
+ * 스하리 글에 승무원 유니폼 사진을 붙이는 차례 — 스하리 글 2개 중 1개, 번갈아 (2026-11-27 사용자: "유니폼 사진은 스하리 모으는
+ * 글에 올리면 많이 유입될 것 같아. 일반글(사진)과 스하리 글에 반반 섞으면" → 2026-11-28 확률 대신 차례로, turns.ts).
+ * 유니폼이 아닌 사진은 스하리 글에 붙이지 않는다.
  */
-export const SHARI_UNIFORM_SHARE = 0.5
+export const SHARI_UNIFORM_TURN = { take: 1, of: 2 } as const
 
 /**
  * 승무원 유니폼 사진 — 인물 카테고리의 '근무 중' 과 '유니폼 셀카' (media/categories.ts 의 PERSON_GROUPS work·uniform).

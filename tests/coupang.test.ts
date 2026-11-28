@@ -21,7 +21,7 @@ const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
-const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, PADDING_SHARE, wantsPadding, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
+const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, COUPANG_TURNS, wantsPadding, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
 const sharp = (await import('sharp')).default
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
@@ -312,13 +312,18 @@ describe('picking a product', () => {
     const jpeg = () => sharp({ create: { width: 600, height: 800, channels: 3, background: '#d8c8b8' } }).jpeg().toBuffer()
     const cdn = (id: number) => `https://thumbnail6.coupangcdn.com/thumbnails/remote/212x212ex/image/vendor_inventory/${id}.jpg`
 
-    it('gives fashion its own share before splitting the rest between crew and daily', () => {
-      const seq = (...values: number[]) => { let i = 0; return () => values[i++] }
-      expect(pickAngle({ fashion: 0.4, crew: 0.3 }, seq(0.39))).toBe('fashion')
-      expect(pickAngle({ fashion: 0.4, crew: 0.3 }, seq(0.4, 0.29))).toBe('crew')
-      expect(pickAngle({ fashion: 0.4, crew: 0.3 }, seq(0.9, 0.3))).toBe('daily')
-      expect(pickAngle({ crew: 0.3 }, seq(0, 0.5))).toBe('daily')
-      expect(posts.FASHION_RATIO).toBe(0.4)
+    it('takes turns instead of chance: fashion 2 of 5, then crew 3 of 10 among the rest (2026-11-28)', () => {
+      expect(COUPANG_TURNS).toEqual({ fashion: { take: 2, of: 5 }, crew: { take: 3, of: 10 }, padding: { take: 3, of: 10 } })
+      const angles: string[] = []
+      for (let i = 0; i < 50; i++) angles.unshift(pickAngle({ angles }))
+      const count = (a: string) => angles.filter((x) => x === a).length
+      expect(count('fashion')).toBe(20)
+      expect(count('crew')).toBe(9)
+      // 패션이 두 번 연달아 나오지 않는다
+      expect(angles.some((a, i) => a === 'fashion' && angles[i + 1] === 'fashion')).toBe(false)
+      // 최근 4개 중 이미 2개가 패션이면 이번엔 아니고, 1개뿐이면 이번이 패션 차례
+      expect(pickAngle({ angles: ['daily', 'fashion', 'daily', 'fashion'] })).not.toBe('fashion')
+      expect(pickAngle({ angles: ['daily', 'daily', 'fashion', 'daily'] })).toBe('fashion')
     })
 
     it('accepts fashion items with fewer reviews but never underwear or swimwear', () => {
@@ -376,15 +381,22 @@ describe('picking a product', () => {
 
     it('mixes in women padding for some winter fashion posts only (2026-11-22)', async () => {
       const at = (iso: string) => ({ postAt: new Date(iso), weather: null })
-      expect(PADDING_SHARE).toBe(0.3)
-      expect(wantsPadding(at('2026-11-22T03:00:00Z'), () => 0.29)).toBe(true)
-      expect(wantsPadding(at('2026-11-22T03:00:00Z'), () => 0.3)).toBe(false)
-      expect(wantsPadding(at('2027-02-10T03:00:00Z'), () => 0)).toBe(true)
-      expect(wantsPadding(at('2027-03-01T03:00:00Z'), () => 0)).toBe(false)
-      expect(wantsPadding(at('2026-07-01T03:00:00Z'), () => 0)).toBe(false)
+      const due = { angles: [], winterFashionPadding: [false, false, false, false] }
+      const justDid = { angles: [], winterFashionPadding: [true, false, false, false] }
+      expect(wantsPadding(at('2026-11-22T03:00:00Z'), due)).toBe(true)
+      expect(wantsPadding(at('2026-11-22T03:00:00Z'), justDid)).toBe(false)
+      expect(wantsPadding(at('2027-02-10T03:00:00Z'), due)).toBe(true)
+      expect(wantsPadding(at('2027-03-01T03:00:00Z'), due)).toBe(false)
+      expect(wantsPadding(at('2026-07-01T03:00:00Z'), due)).toBe(false)
 
-      const random = vi.spyOn(Math, 'random').mockReturnValue(0)
-      try {
+      // 겨울 패션 쿠팡글 넷이 모두 패딩이 아니었으면 이번엔 패딩 차례
+      for (let i = 0; i < 4; i++) {
+        const draft = createDraft({ text: `겨울 니트 ${i}` }, { forceStatus: 'pending' })
+        if (!draft.ok) throw new Error(draft.error)
+        db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, title, created_at) VALUES (?, '여성 니트', 'fashion', '여성 골지 니트', ?)")
+          .run(draft.id, `2026-12-0${i + 1}T03:00:00Z`)
+      }
+      {
         vi.setSystemTime(new Date('2026-12-05T03:00:00Z'))
         aiAnswers(0)
         await pickCoupangProduct(fakeClient([product(1, { title: '여성 슬림 숏패딩', ratingCount: 60 })]), { angle: 'fashion' })
@@ -394,8 +406,6 @@ describe('picking a product', () => {
         aiAnswers(0)
         await pickCoupangProduct(fakeClient([product(2)]), { angle: 'daily' })
         expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0]).not.toContain('여성 패딩')
-      } finally {
-        random.mockRestore()
       }
     })
 

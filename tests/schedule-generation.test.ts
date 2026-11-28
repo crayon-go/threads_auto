@@ -191,12 +191,14 @@ it('preserves a valid future compact-offset reservation through approval and tim
 it('asks a shari slot for a uniform photo and leaves other slots on the normal photo ratio (2026-11-27)', async () => {
   fake.usable.mockReturnValue([{ id: 1, kind: 'image', subject: 'person', category: 'crew_cabin' }])
   fake.reserve.mockResolvedValue([])
+  // 바로 앞 스하리 글이 글만이었으니 이번엔 사진 차례
+  db.prepare("INSERT INTO posts(type,status,text,kind,media_type,published_at) VALUES ('post','published','지난 스하리','shari','TEXT','2026-01-13T03:00:00Z')").run()
   const random = vi.spyOn(Math, 'random').mockReturnValue(0)
   try {
     const shari = slot('2026-01-15T12:10:00Z')
     db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(shari)
     await generateDueSlots()
-    // 유니폼 사진만 고르라는 조건을 넘긴다 (사진 비율 0 이어도 스하리는 따로 뽑는다)
+    // 유니폼 사진만 고르라는 조건을 넘긴다 (일반글 사진 몫이 꺼져 있어도 스하리는 따로 센다)
     expect(fake.reserve).toHaveBeenCalledOnce()
     const only = fake.reserve.mock.calls[0][4] as (a: { subject: string; category: string }) => boolean
     expect(only({ subject: 'person', category: 'crew_cabin' })).toBe(true)

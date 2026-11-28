@@ -26,6 +26,7 @@ import { getPersona, personaPrompt } from '@/lib/services/persona'
 import { seoulDateKey, seoulParts } from '@/lib/time'
 import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
 import { seasonalNotes, timeOfDayNote } from './season'
+import { takeTurn } from '@/lib/services/turns'
 
 export type CoupangAngle = 'crew' | 'daily' | 'fashion'
 
@@ -207,14 +208,38 @@ const ANGLE_GUIDE: Record<CoupangAngle, string> = {
 }
 
 /**
- * 겨울 패딩 (2026-11-22 사용자: "겨울이니까 여성 패딩도 좋아 보여, 적당히 살짝 섞으면"). 11~2월 패션 글의 이 비율만
- * 검색어 하나를 여성 패딩으로 넣는다 — 패션 글이 전부 패딩이 되지 않게. 패딩은 옷보다 비싸 가격 기준도 그때만 넓힌다.
+ * 쿠팡글의 방향과 겨울 패딩 — 확률 대신 'N개 중 M개' 차례로 (2026-11-28 사용자, turns.ts).
+ * - fashion: 쿠팡글 5개 중 2개는 여성 패션 (2026-11-22 사용자: 비중을 높인다)
+ * - crew: 패션이 아닌 쿠팡글 10개 중 3개는 승무원 경험과 엮는다 ("가끔"), 나머지는 일상
+ * - padding: 겨울(11~2월) 패션 쿠팡글 10개 중 3개는 검색어 하나를 여성 패딩으로 ("적당히 살짝 섞으면").
+ *   패딩은 옷보다 비싸 가격 기준도 그때만 넓힌다
  */
-export const PADDING_SHARE = 0.3
+export const COUPANG_TURNS = {
+  fashion: { take: 2, of: 5 },
+  crew: { take: 3, of: 10 },
+  padding: { take: 3, of: 10 },
+} as const
 
-export function wantsPadding(ctx: PickContext, random = Math.random): boolean {
-  const month = Number(seoulDateKey(ctx.postAt).slice(5, 7))
-  return (month >= 11 || month <= 2) && random() < PADDING_SHARE
+const isWinter = (iso: string | Date) => {
+  const month = Number(seoulDateKey(typeof iso === 'string' ? new Date(iso) : iso).slice(5, 7))
+  return month >= 11 || month <= 2
+}
+
+/** 최근 쿠팡글의 방향과 패딩 여부 (최근 것부터) — 차례를 정하는 기록 */
+export type CoupangTurnHistory = { angles: string[]; winterFashionPadding: boolean[] }
+
+function coupangTurnHistory(): CoupangTurnHistory {
+  const rows = getDb().prepare(`SELECT angle, keyword, title, created_at FROM coupang_posts ORDER BY created_at DESC, post_id DESC LIMIT 30`)
+    .all() as { angle: string | null; keyword: string | null; title: string | null; created_at: string }[]
+  return {
+    angles: rows.map((r) => r.angle ?? ''),
+    winterFashionPadding: rows.filter((r) => r.angle === 'fashion' && isWinter(r.created_at))
+      .map((r) => /패딩/.test(`${r.keyword ?? ''} ${r.title ?? ''}`)),
+  }
+}
+
+export function wantsPadding(ctx: PickContext, history: CoupangTurnHistory): boolean {
+  return isWinter(ctx.postAt) && takeTurn(history.winterFashionPadding, COUPANG_TURNS.padding)
 }
 
 const PADDING_RULE = '- 이번에는 검색어 하나를 여성 패딩으로 넣는다 (숏패딩·경량패딩·롱패딩 중 지금 날씨에 맞는 것). ' +
@@ -431,19 +456,20 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export function pickAngle(ratios: { fashion?: number; crew?: number }, random = Math.random): CoupangAngle {
-  // 패션을 먼저 정하고, 나머지에서 승무원·일상을 예전 비율로 나눈다
-  if (random() < (ratios.fashion ?? 0)) return 'fashion'
-  return random() < (ratios.crew ?? 0.3) ? 'crew' : 'daily'
+export function pickAngle(history: Pick<CoupangTurnHistory, 'angles'>): CoupangAngle {
+  // 패션 차례를 먼저 보고, 아니면 패션이 아닌 글 사이에서 승무원 차례를 본다
+  if (takeTurn(history.angles.map((a) => a === 'fashion'), COUPANG_TURNS.fashion)) return 'fashion'
+  return takeTurn(history.angles.filter((a) => a !== 'fashion').map((a) => a === 'crew'), COUPANG_TURNS.crew) ? 'crew' : 'daily'
 }
 
-export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; crewRatio?: number; fashionRatio?: number; postAt?: Date; weather?: string | null } = {}): Promise<CoupangPick> {
+export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; weather?: string | null } = {}): Promise<CoupangPick> {
   const ctx: PickContext = { postAt: opts.postAt ?? new Date(), weather: opts.weather ?? null }
-  const angle: CoupangAngle = opts.angle ?? pickAngle({ fashion: opts.fashionRatio, crew: opts.crewRatio })
+  const turns = coupangTurnHistory()
+  const angle: CoupangAngle = opts.angle ?? pickAngle(turns)
   const fashion = angle === 'fashion'
   const recent = recentPicks()
   // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다
-  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx, fashion && wantsPadding(ctx)).catch((error) => {
+  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx, fashion && wantsPadding(ctx, turns)).catch((error) => {
     if (!client.discover) throw error
     logWarn('coupang', '검색어를 정하지 못해 쿠팡 베스트 목록에서만 고릅니다', { error: error instanceof Error ? error.message : String(error) })
     return [] as string[]
