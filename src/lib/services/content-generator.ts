@@ -1925,7 +1925,15 @@ export async function generateReplyText(
     // 2026-11-20 사용자: "저도 peterkiml_44님 계정 구경하러 갈게요" — 답글에서 상대 아이디를 부르는 사람은 없다
     '- 상대 아이디나 이름을 부르지 않는다. 답글은 이미 그 사람에게 다는 것이라 "○○님", "○○ 계정" 처럼 짚지 않아도 된다. "저도 놀러 갈게요" 처럼 쓴다.',
     '- 반환 전에 소리 내어 말하듯 읽고, 일상 대화에서 잘 쓰지 않는 비유·번역투·억지 농담은 쉬운 말로 고친다. 어색함을 감추려고 ㅋㅋ·ㅎㅎ·이모지를 붙이지 않는다. 자연스럽게 고치기 어려우면 needs_review=true로 표시한다.',
-    '- 사실·맥락·말투 확인이 필요하면 needs_review=true와 reason에 검토 사유를 쓴다. 문제가 없으면 false와 빈 reason을 쓴다.',
+    // 2026-12-02 사용자: 지어내지 않고 잘 넘긴 답글까지 "확인 필요" 로 넘겨 하루 넘게 늦어졌다 (#968 #973 #1061 #1080 #1123).
+    // 무엇을 검토로 보낼지 좁힌다 — 반말·반려동물·반하리 약속·쿠팡 같은 것은 코드가 따로 본다
+    '- needs_review=true 는 이럴 때만 쓰고, reason 에 사유를 짧게 쓴다: ' +
+      '(1) 원글·인물 사실에 없는 숫자·장소·날짜·사건·사람을 단정해 말했다 ' +
+      '(2) 상대가 사는 곳·나이·직업·관계처럼 댓글에 없는 것을 짐작해 말했다 ' +
+      '(3) 틀릴 수 있는 정보(제품 사양, 규정, 역사적 사실, 수치)를 맞다고 확인해 줬다 ' +
+      '(4) 어색함을 자연스럽게 고치기 어렵다.',
+    '- 모르는 걸 모른다고 했거나, 지어내지 않고 가볍게 넘겼거나, 인사·감사·공감만 한 답글은 needs_review=false 이고 reason 은 빈 문자열이다. ' +
+      '지킨 규칙을 reason 에 설명하지 않는다.',
   )
   // 2026-11-25: 쿠팡글에 달린 댓글의 답글이 "원글이 브랜드를 먼저 말하고 링크로 유도해 인물 설정과 안 맞는다" 로
   // 매번 검토에 걸렸다 (#844 #899 #923). 쿠팡글은 그 규칙의 예외로 정한 글이다 (coupang/picker.ts)
@@ -1979,8 +1987,8 @@ export async function generateReplyText(
           properties: {
             action: { type: 'string', enum: ['reply', 'skip'], description: '답글 작성 또는 무응답.' },
             text: { type: 'string', description: '답글 본문. 120자 이내. 무응답이면 빈 문자열.' },
-            reason: { type: 'string', description: '무응답 또는 검토 사유. 문제가 없으면 빈 문자열.' },
-            needs_review: { type: 'boolean', description: '사람의 확인이 필요한 초안이면 true.' },
+            reason: { type: 'string', description: '무응답 사유, 또는 needs_review=true 일 때의 검토 사유. 그 밖에는 빈 문자열.' },
+            needs_review: { type: 'boolean', description: '지어냈거나 짐작했거나 틀릴 수 있는 사실을 확인해 준 초안이면 true. 그 밖에는 false.' },
             asked: { type: 'boolean', description: '답글을 상대에게 되묻는 질문으로 끝냈으면 true.' },
           },
           required: ['action', 'text', 'reason', 'needs_review'],
@@ -2005,7 +2013,8 @@ export async function generateReplyText(
     if (res.action === undefined || res.needs_review === undefined || res.reason === undefined) {
       reviewReasons.push('답글 결정 또는 검토 정보가 누락되었습니다.')
     }
-    if (res.needs_review || res.reason?.trim()) reviewReasons.push(res.reason?.trim().slice(0, 200) || '모델이 답글 검토를 요청했습니다.')
+    // reason 만 적혀 있고 needs_review 가 false 면 검토로 보내지 않는다 — 지킨 규칙을 설명한 것이었다 (2026-12-02)
+    if (res.needs_review) reviewReasons.push(res.reason?.trim().slice(0, 200) || '모델이 답글 검토를 요청했습니다.')
     if ([...res.text.trim()].length > 120 || [...fitted.text].length > 120 || fitted.trimmed) {
       reviewReasons.push('답글이 120자를 초과합니다. 내용을 확인하고 줄여 주세요.')
     }

@@ -267,3 +267,17 @@ it('sends a reply that still ends in 존댓말 to review instead of posting it (
   fake.result = { ...valid, text: '그치 ㅋㅋ 그거 진짜 필요 없더라' }
   expect((await generateReplyText(input) as { reviewReason?: string }).reviewReason).toBeUndefined()
 })
+
+it('sends a reply to review only when the model flags it, not for a note about a rule it kept (2026-12-02)', async () => {
+  // 지어내지 않고 넘긴 걸 설명만 했다 — 바로 올라간다
+  fake.result = { ...valid, text: '그건 나도 장담 못 하겠어ㅋㅋ 그래도 누울 수 있는 것만으로 감지덕지였어', reason: '인물 배경에 없는 내용이라 둘러서 답했어요.', needs_review: false }
+  expect(await generateReplyText(input)).not.toHaveProperty('reviewReason')
+  // 짐작해서 말했다고 스스로 표시했다 — 검토로
+  fake.result = { ...valid, text: '스페인은 지금 밤이겠다! 잘 자', reason: '국기만 보고 사는 곳을 짐작했다', needs_review: true }
+  expect(await generateReplyText(input)).toMatchObject({ reviewReason: '국기만 보고 사는 곳을 짐작했다' })
+  const [prompt, json] = fake.ai.mock.calls.at(-1) as [string, { properties: Record<string, { description: string }> }]
+  expect(prompt).toContain('상대가 사는 곳·나이·직업·관계처럼 댓글에 없는 것을 짐작해 말했다')
+  expect(prompt).toContain('모르는 걸 모른다고 했거나, 지어내지 않고 가볍게 넘겼거나')
+  expect(prompt).toContain('지킨 규칙을 reason 에 설명하지 않는다')
+  expect(json.properties.reason.description).toContain('needs_review=true 일 때의 검토 사유')
+})
