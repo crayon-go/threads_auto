@@ -15,7 +15,7 @@ function run(turn: Turn, n: number, history: boolean[] = []): boolean[] {
 
 describe("'M of N' turns instead of chance (2026-11-28)", () => {
   it('alternates exactly for 1 of 2', () => {
-    expect(run({ take: 1, of: 2 }, 6)).toEqual([false, true, false, true, false, true])
+    expect(run({ take: 1, of: 2 }, 6)).toEqual([true, false, true, false, true, false])
     // 최근에 했으면 이번엔 쉬고, 안 했으면 이번에 한다
     expect(takeTurn([true], { take: 1, of: 2 })).toBe(false)
     expect(takeTurn([false, false, false], { take: 1, of: 2 })).toBe(true)
@@ -29,9 +29,17 @@ describe("'M of N' turns instead of chance (2026-11-28)", () => {
     }
   })
 
-  it('does not catch up a long gap all at once', () => {
-    // 오래 안 했어도 2개 중 1개는 다음 하나만
+  it('does not catch up a long gap all at once (2026-12-02: 3 crew coupang posts came in a row)', () => {
     expect(run({ take: 1, of: 2 }, 3, [false, false, false, false])).toEqual([true, false, true])
+    // 오래 0 이었어도 10개 중 3개는 띄엄띄엄 — 연달아 셋이 나오지 않는다
+    expect(run({ take: 3, of: 10 }, 10, Array(12).fill(false))).toEqual([true, false, false, true, false, false, true, false, false, false])
+    expect(takeTurn([true, false, false, false, false], { take: 3, of: 10 })).toBe(false)
+  })
+
+  it('spreads 3 of 5 without two misses in a row', () => {
+    const seq = run({ take: 3, of: 5 }, 50)
+    expect(seq.filter(Boolean).length).toBe(30)
+    expect(seq.some((yes, i) => !yes && seq[i + 1] === false)).toBe(false)
   })
 
   it('handles always and never', () => {

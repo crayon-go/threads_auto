@@ -639,31 +639,26 @@ it('puts a crew uniform photo on every other shari post, and only a uniform phot
     db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(id)
     return id
   }
-  // 기록이 없으면 첫 글은 글만 — 사진을 고르지도 않는다
+  // 기록이 없으면 첫 글부터 유니폼 사진 — 음식·사복 사진은 고르지 않는다
   const first = slot()
   expect(await generateNewPost({ slotPostId: first, media: 'uniform' })).toMatchObject({ ok: true })
-  expect(fake.reserve).not.toHaveBeenCalled()
-  expect(getPost(first)?.media_type).toBe('TEXT')
-  expect(fake.ai.mock.calls.at(-1)![0]).not.toContain('## 사진')
-
-  // 앞 글이 글만이었으니 이번엔 유니폼 사진 — 음식·사복 사진은 고르지 않는다
-  const second = slot()
-  expect(await generateNewPost({ slotPostId: second, media: 'uniform' })).toMatchObject({ ok: true })
-  expect(getPostMedia(second).map((m) => m.asset_id)).toEqual([uniform])
+  expect(getPostMedia(first).map((m) => m.asset_id)).toEqual([uniform])
   expect(fake.ai.mock.calls.at(-1)![0]).toContain('승무원 시절 유니폼 사진 한 장이 같이 올라간다')
 
-  // 앞 글에 사진이 붙었으니 이번엔 글만
+  // 앞 글에 사진이 붙었으니 이번엔 글만 — 사진을 고르지도 않는다
   fake.reserve.mockClear()
+  const second = slot()
+  expect(await generateNewPost({ slotPostId: second, media: 'uniform' })).toMatchObject({ ok: true })
+  expect(fake.reserve).not.toHaveBeenCalled()
+  expect(getPost(second)?.media_type).toBe('TEXT')
+  expect(fake.ai.mock.calls.at(-1)![0]).not.toContain('## 사진')
+
+  // 다시 사진 차례여도 쓸 수 있는 유니폼 사진이 없으면 글만
+  db.prepare("UPDATE media_assets SET status='used' WHERE id=?").run(uniform)
   const third = slot()
   expect(await generateNewPost({ slotPostId: third, media: 'uniform' })).toMatchObject({ ok: true })
   expect(fake.reserve).not.toHaveBeenCalled()
-
-  // 사진 차례여도 쓸 수 있는 유니폼 사진이 없으면 글만
-  db.prepare("UPDATE media_assets SET status='used' WHERE id=?").run(uniform)
-  const fourth = slot()
-  expect(await generateNewPost({ slotPostId: fourth, media: 'uniform' })).toMatchObject({ ok: true })
-  expect(fake.reserve).not.toHaveBeenCalled()
-  expect(getPost(fourth)?.media_type).toBe('TEXT')
+  expect(getPost(third)?.media_type).toBe('TEXT')
 })
 
 it('writes a cabin TMI slot from the picked topic as a text-only crew post with the series tag (2026-11-19)', async () => {
