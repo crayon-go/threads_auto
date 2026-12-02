@@ -312,18 +312,18 @@ describe('picking a product', () => {
     const jpeg = () => sharp({ create: { width: 600, height: 800, channels: 3, background: '#d8c8b8' } }).jpeg().toBuffer()
     const cdn = (id: number) => `https://thumbnail6.coupangcdn.com/thumbnails/remote/212x212ex/image/vendor_inventory/${id}.jpg`
 
-    it('takes turns instead of chance: fashion 2 of 5, then crew 3 of 10 among the rest (2026-11-28)', () => {
-      expect(COUPANG_TURNS).toEqual({ fashion: { take: 2, of: 5 }, crew: { take: 3, of: 10 }, padding: { take: 3, of: 10 } })
+    it('takes turns instead of chance: fashion 3 of 5, then crew 3 of 10 among the rest (2026-11-28, 3/5 from 12-02)', () => {
+      expect(COUPANG_TURNS).toEqual({ fashion: { take: 3, of: 5 }, crew: { take: 3, of: 10 }, padding: { take: 3, of: 10 } })
       const angles: string[] = []
       for (let i = 0; i < 50; i++) angles.unshift(pickAngle({ angles }))
       const count = (a: string) => angles.filter((x) => x === a).length
-      expect(count('fashion')).toBe(20)
-      expect(count('crew')).toBe(9)
-      // 패션이 두 번 연달아 나오지 않는다
-      expect(angles.some((a, i) => a === 'fashion' && angles[i + 1] === 'fashion')).toBe(false)
-      // 최근 4개 중 이미 2개가 패션이면 이번엔 아니고, 1개뿐이면 이번이 패션 차례
-      expect(pickAngle({ angles: ['daily', 'fashion', 'daily', 'fashion'] })).not.toBe('fashion')
-      expect(pickAngle({ angles: ['daily', 'daily', 'fashion', 'daily'] })).toBe('fashion')
+      expect(count('fashion')).toBe(30)
+      expect(count('crew')).toBe(6)
+      // 패션 아닌 글이 두 번 연달아 나오지 않는다 (5개 중 3개)
+      expect(angles.some((a, i) => a !== 'fashion' && angles[i + 1] !== undefined && angles[i + 1] !== 'fashion')).toBe(false)
+      // 최근 4개 중 이미 3개가 패션이면 이번엔 아니고, 2개뿐이면 이번이 패션 차례
+      expect(pickAngle({ angles: ['fashion', 'daily', 'fashion', 'fashion'] })).not.toBe('fashion')
+      expect(pickAngle({ angles: ['daily', 'fashion', 'daily', 'fashion'] })).toBe('fashion')
     })
 
     it('accepts fashion items with fewer reviews but never underwear or swimwear', () => {
@@ -368,9 +368,12 @@ describe('picking a product', () => {
         expect(lists).toEqual(['fashion'])
         const keywordPrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
         expect(keywordPrompt).toContain('20~30대 여성 패션 의류')
+        expect(keywordPrompt).toContain('몸에 붙어 라인이 드러나는 핏을 먼저')
+        expect(keywordPrompt).toContain('"오버핏", "루즈핏" 은 검색어에 넣지 않는다')
         expect(keywordPrompt).not.toContain('실용 생활용품')
         const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
         expect(write[0]).toContain('## 패션 상품 고르는 법')
+        expect(write[0]).toContain('오버핏·박스핏으로 몸 라인이 가려지는 옷은 뒤로 미룬다')
         expect(write[0]).toContain('순서대로 #0, #1 의 사진이다')
         expect(write[0]).toContain('"입어봤는데"')
         expect(write[3].images).toHaveLength(2)
