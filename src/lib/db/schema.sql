@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS coupang_posts (
   rating_count   INTEGER,
   url            TEXT,                  -- 쿠팡파트너스 단축 링크 https://link.coupang.com/a/…
   reason         TEXT,                  -- 왜 이 상품인지 (AI)
+  sub_id         TEXT,                  -- 링크 꼬리표 (thN) — 실적에서 이 글의 클릭·주문을 가른다 (2026-12-03 Open API)
   link_post_id   INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 대가성 문구 + 링크 이어쓰기
   created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -104,6 +105,18 @@ CREATE TABLE IF NOT EXISTS coupang_daily_report (
   gmv        INTEGER NOT NULL DEFAULT 0, -- 매출 (원)
   commission INTEGER NOT NULL DEFAULT 0, -- 수익 (원)
   fetched_at TEXT NOT NULL
+);
+
+-- 쿠팡파트너스 꼬리표(subId)별 실적 — 날짜·꼬리표마다. 꼬리표가 붙은 것만 Threads 쿠팡글의 링크다 (2026-12-03)
+CREATE TABLE IF NOT EXISTS coupang_subid_report (
+  day        TEXT NOT NULL,
+  sub_id     TEXT NOT NULL,
+  clicks     INTEGER NOT NULL DEFAULT 0,
+  orders     INTEGER NOT NULL DEFAULT 0,
+  gmv        INTEGER NOT NULL DEFAULT 0,
+  commission INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (day, sub_id)
 );
 
 -- 쿠팡파트너스 상품별 실적 (최근 30일, 받을 때마다 통째로 바꾼다). 주문이 난 상품만 나온다

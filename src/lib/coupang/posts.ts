@@ -20,7 +20,7 @@ import { createDraft } from '@/lib/services/composer'
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { nowIso, SQL_NOW } from '@/lib/time'
 import { getSettings } from '@/lib/settings'
-import { getCoupangCredentialStatus } from './credentials'
+import { coupangApiConfigured } from './open-api'
 import { openCoupangClient, type CoupangClient } from './partners'
 import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
 import { seoulWeather } from './weather'
@@ -36,12 +36,24 @@ export function setCoupangClientFactory(fn: (() => Promise<CoupangClient>) | nul
   openClient = fn ?? openCoupangClient
 }
 
+/** 쿠팡파트너스 Open API 키가 있는지 (2026-12-03~, 그 전에는 로그인 정보) */
 export function coupangReady(): boolean {
-  return getCoupangCredentialStatus().saved
+  return coupangApiConfigured()
 }
 
-async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date }): Promise<CoupangPick> {
-  // 날씨는 쿠팡 창을 열기 전에 받는다 — 못 받으면 날씨 없이 고른다
+const NO_KEY = '쿠팡파트너스 API 키가 없습니다. .env.local 에 COUPANG_ACCESS_KEY, COUPANG_SECRET_KEY 를 넣고 서버를 다시 켜세요.'
+
+/**
+ * 링크 꼬리표(subId) — 실적에서 어느 글의 링크인지 가른다 (2026-12-03). 쿠팡 계정을 네이버 블로그와 같이 써서
+ * 날짜별 합계에는 블로그·프로필 링크 실적도 섞이는데, 꼬리표가 붙은 것만 Threads 쿠팡글의 실적이다.
+ * 글 번호가 아직 없으면(직접 만들기) 시각으로 만든다 — 어느 글인지는 coupang_posts.sub_id 로 잇는다.
+ */
+export function subIdFor(postId?: number): string {
+  return postId ? `th${postId}` : `thm${Date.now().toString(36)}`
+}
+
+async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId: string }): Promise<CoupangPick> {
+  // 날씨는 쿠팡에 묻기 전에 받는다 — 못 받으면 날씨 없이 고른다
   const weather = await seoulWeather()
   const client = await openClient()
   try {
@@ -54,17 +66,17 @@ async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; po
 function saveProduct(postId: number, pick: CoupangPick): void {
   const p = pick.product
   getDb().prepare(`INSERT INTO coupang_posts (post_id, keyword, angle, hook, product_id, item_id, vendor_item_id, title, image,
-      sales_price, rating_average, rating_count, url, reason, link_post_id, created_at)
+      sales_price, rating_average, rating_count, url, reason, sub_id, link_post_id, created_at)
     VALUES (@post_id, @keyword, @angle, @hook, @product_id, @item_id, @vendor_item_id, @title, @image,
-      @sales_price, @rating_average, @rating_count, @url, @reason, NULL, ${SQL_NOW})
+      @sales_price, @rating_average, @rating_count, @url, @reason, @sub_id, NULL, ${SQL_NOW})
     ON CONFLICT(post_id) DO UPDATE SET keyword=excluded.keyword, angle=excluded.angle, hook=excluded.hook, product_id=excluded.product_id,
       item_id=excluded.item_id, vendor_item_id=excluded.vendor_item_id, title=excluded.title, image=excluded.image,
       sales_price=excluded.sales_price, rating_average=excluded.rating_average, rating_count=excluded.rating_count,
-      url=excluded.url, reason=excluded.reason, created_at=excluded.created_at`)
+      url=excluded.url, reason=excluded.reason, sub_id=excluded.sub_id, created_at=excluded.created_at`)
     .run({
-      post_id: postId, keyword: pick.keyword, angle: pick.angle, hook: pick.hook ?? null, product_id: p.productId, item_id: p.itemId,
-      vendor_item_id: p.vendorItemId, title: p.title, image: p.image ?? null, sales_price: p.salesPrice ?? null,
-      rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason,
+      post_id: postId, keyword: pick.keyword, angle: pick.angle, hook: pick.hook ?? null, product_id: p.productId, item_id: p.itemId ?? null,
+      vendor_item_id: p.vendorItemId ?? null, title: p.title, image: p.image ?? null, sales_price: p.salesPrice ?? null,
+      rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason, sub_id: pick.subId ?? null,
     })
 }
 
@@ -97,13 +109,13 @@ function demoteSlot(postId: number, reason: string): void {
  * 예약된 쿠팡글 슬롯을 채운다 (스케줄러).
  * 쿠팡글이 앱의 목적이라 한 번 실패로 일반글로 돌리지 않는다 — lastChance 가 아니면 쿠팡 자리를 지키고
  * retry 를 돌려 다음 주기(5분 뒤)에 다시 고른다 (2026-11-12 #543: 검색어 형식 오류 한 번에 일반글이 됐다).
- * 로그인 정보가 없으면 기다려도 소용없어 바로 돌린다.
+ * API 키가 없으면 기다려도 소용없어 바로 돌린다.
  * @returns ok 면 쿠팡글을 썼다 (자동 게시 모드면 승인됨, 아니면 승인 큐). retry 면 다음 주기에 다시.
  *   둘 다 아니면 슬롯을 일반글로 돌렸으니 호출한 쪽이 일반글로 채운다.
  */
 export async function fillCoupangSlot(slot: PostRow, opts: { lastChance?: boolean } = {}): Promise<{ ok: true } | { ok: false; error: string; retry?: boolean }> {
   if (!coupangReady()) {
-    const error = '쿠팡 로그인 정보가 없습니다. 쿠팡 파트너스 메뉴에서 아이디와 비밀번호를 저장하세요.'
+    const error = NO_KEY
     demoteSlot(slot.id, error)
     return { ok: false, error }
   }
@@ -111,7 +123,7 @@ export async function fillCoupangSlot(slot: PostRow, opts: { lastChance?: boolea
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
     const postAt = slot.scheduled_at ? new Date(slot.scheduled_at) : undefined
-    const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({ postAt }))
+    const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({ postAt, subId: subIdFor(slot.id) }))
     // 일반글과 같이 — 자동 게시 모드면 예약 시각에 올라가고, 아니면 승인 큐로 간다
     const status = getSettings().auto_publish ? 'approved' : 'pending'
     if (!commit(slot.id, claim.token, claim.revision, pick, status)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
@@ -135,9 +147,9 @@ export async function fillCoupangSlot(slot: PostRow, opts: { lastChance?: boolea
 
 /** 쿠팡 메뉴의 수동 생성 — 예약 없이 승인 큐에 넣는다. 승인 큐나 쿠팡 메뉴에서 '바로 게시' 로 올린다. */
 export async function createCoupangPost(opts: { keyword?: string; angle?: CoupangAngle } = {}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
-  if (!coupangReady()) return { ok: false, error: '쿠팡 로그인 정보가 없습니다. 위에서 아이디와 비밀번호를 저장하세요.' }
+  if (!coupangReady()) return { ok: false, error: NO_KEY }
   try {
-    const pick = await withAiContext({}, () => pickWithClient(opts))
+    const pick = await withAiContext({}, () => pickWithClient({ ...opts, subId: subIdFor() }))
     const id = getDb().transaction(() => {
       const draft = createDraft({ type: 'post', text: pick.text, media_type: 'TEXT', generated_by: 'ai' }, { forceStatus: 'pending' })
       if (!draft.ok) throw new Error(draft.error)
@@ -160,11 +172,11 @@ export async function repickCoupangPost(postId: number, opts: { keyword?: string
   const post = getPost(postId)
   if (!post || post.kind !== 'coupang') return { ok: false, error: '쿠팡글을 찾을 수 없습니다.' }
   if (!['pending', 'draft', 'approved', 'failed'].includes(post.status)) return { ok: false, error: '이미 올렸거나 올리는 중인 글은 바꿀 수 없습니다.' }
-  if (!coupangReady()) return { ok: false, error: '쿠팡 로그인 정보가 없습니다.' }
+  if (!coupangReady()) return { ok: false, error: NO_KEY }
   const claim = beginGeneration(postId, post.content_revision)
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
-    const pick = await withAiContext({ postId }, () => pickWithClient(opts))
+    const pick = await withAiContext({ postId }, () => pickWithClient({ ...opts, subId: subIdFor(postId) }))
     // 사람이 상품을 바꾼 글은 다시 보고 승인한다
     if (!commit(postId, claim.token, claim.revision, pick, 'pending')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다. 다시 확인하세요.' }
     setLastError(null)
@@ -183,11 +195,11 @@ export async function repickCoupangPost(postId: number, opts: { keyword?: string
  * 사람이 고른 게 아니라 자동으로 고친 것이라 다시 승인을 묻지 않는다.
  */
 export async function refreshCoupangPost(post: PostRow): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!coupangReady()) return { ok: false, error: '쿠팡 로그인 정보가 없습니다.' }
+  if (!coupangReady()) return { ok: false, error: NO_KEY }
   const claim = beginGeneration(post.id, post.content_revision)
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
-    const pick = await withAiContext({ postId: post.id }, () => pickWithClient({ postAt: new Date() }))
+    const pick = await withAiContext({ postId: post.id }, () => pickWithClient({ postAt: new Date(), subId: subIdFor(post.id) }))
     if (!commit(post.id, claim.token, claim.revision, pick, 'approved')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다.' }
     logInfo('coupang', `쿠팡글 #${post.id} 을 지금에 맞게 다시 골랐습니다: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
     setLastError(null)
@@ -309,7 +321,7 @@ export function coupangInfoFor(postIds: number[]): Map<number, CoupangCardInfo> 
   return new Map(rows.map((r) => [r.post_id, { title: r.title, url: r.url, reason: r.reason, price: r.sales_price, reviews: r.rating_count, rating: r.rating_average }]))
 }
 
-/* ── 뒤에서 도는 수동 작업 (쿠팡 창을 열고 1~3분 걸린다) ──────── */
+/* ── 뒤에서 도는 수동 작업 (상품을 고르고 글을 쓰느라 1분 안팎) ──────── */
 
 type Work = { running: string | null; startedAt: string | null; lastError: string | null; lastMessage: string | null; lastDoneAt: string | null }
 const WORK_KEY = '__threadsCoupangWork__'
@@ -342,7 +354,7 @@ export function runCoupangWork(label: string, job: () => Promise<{ ok: boolean; 
 
 /* ── 서버를 껐다 켜도 이어서 (2026-11-10) ───────────────────────── */
 
-/** 이어서 할 수 있는 쿠팡 수동 작업. 로그인 확인은 사람이 창을 보고 하는 일이라 넣지 않는다 */
+/** 이어서 할 수 있는 쿠팡 수동 작업 */
 export type CoupangTask =
   | { type: 'create'; keyword?: string; angle?: CoupangAngle }
   | { type: 'repick'; postId: number; keyword?: string }

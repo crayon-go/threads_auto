@@ -2,10 +2,10 @@
 
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { logInfo } from '@/lib/activity-log'
-import { clearCoupangCredentials, setCoupangCredentials } from '@/lib/coupang/credentials'
-import { runCoupangTask, runCoupangWork } from '@/lib/coupang/posts'
-import { checkCoupangLogin, clearCoupangLoginBackoff, coupangBusy } from '@/lib/coupang/session'
+import { coupangWork, runCoupangTask } from '@/lib/coupang/posts'
+
+/** 뒤에서 도는 쿠팡 작업이 있는지 — 한 번에 하나씩 한다 */
+const coupangBusy = () => Boolean(coupangWork().running)
 
 export type CoupangActionResult = { ok: boolean; message: string }
 
@@ -20,46 +20,12 @@ function refresh() {
   revalidatePath('/queue')
 }
 
-const credentialsSchema = z.object({
-  id: z.string().trim().min(1, '아이디를 입력하세요.').max(200),
-  password: z.string().min(1, '비밀번호를 입력하세요.').max(200),
-})
-
-/** 비밀번호는 암호화해서 data/coupang 에만 둔다. 화면에는 저장 여부와 아이디만 돌려준다. */
-export async function saveCoupangCredentialsAction(_prev: CoupangActionResult | null, formData: FormData): Promise<CoupangActionResult> {
-  const parsed = credentialsSchema.safeParse({ id: formData.get('id'), password: formData.get('password') })
-  if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? '입력을 확인하세요.' }
-  setCoupangCredentials(parsed.data)
-  clearCoupangLoginBackoff()
-  logInfo('coupang', '쿠팡파트너스 로그인 정보를 저장했습니다', { id: parsed.data.id })
-  refresh()
-  return { ok: true, message: '저장했습니다. 로그인 확인을 눌러 보세요.' }
-}
-
-export async function clearCoupangCredentialsAction(): Promise<CoupangActionResult> {
-  clearCoupangCredentials()
-  refresh()
-  return { ok: true, message: '로그인 정보를 지웠습니다.' }
-}
-
-/** 로그인 확인. headed 면 이 Mac 에 창을 띄워 캡차·추가 인증을 직접 마칠 수 있게 3분 기다린다. */
-export async function checkCoupangLoginAction(headed: boolean): Promise<CoupangActionResult> {
-  if (coupangBusy()) return BUSY
-  const started = runCoupangWork(headed ? '직접 로그인' : '로그인 확인', async () => {
-    const r = await checkCoupangLogin({ headed })
-    return r.ok ? { ok: true, message: r.message } : { ok: false, error: r.message }
-  })
-  if (!started) return BUSY
-  refresh()
-  return { ok: true, message: headed ? '이 Mac 에 쿠팡 창을 띄웠습니다. 로그인을 마치면 창이 닫힙니다 (최대 3분).' : '로그인을 확인하는 중입니다.' }
-}
-
 const createSchema = z.object({
   keyword: z.string().trim().max(30).optional(),
   angle: z.enum(['auto', 'crew', 'daily', 'fashion']).default('auto'),
 })
 
-/** 쿠팡글 하나를 지금 만든다 (예약 없이 승인 큐로). 쿠팡 창을 열어 1~3분 걸려서 뒤에서 돈다. */
+/** 쿠팡글 하나를 지금 만든다 (예약 없이 승인 큐로). 상품을 고르고 글을 쓰느라 1분 안팎 걸려서 뒤에서 돈다. */
 export async function createCoupangPostAction(_prev: CoupangActionResult | null, formData: FormData): Promise<CoupangActionResult> {
   const parsed = createSchema.safeParse({ keyword: formData.get('keyword') || undefined, angle: formData.get('angle') || 'auto' })
   if (!parsed.success) return { ok: false, message: '검색어는 30자까지 입력할 수 있습니다.' }
@@ -68,7 +34,7 @@ export async function createCoupangPostAction(_prev: CoupangActionResult | null,
   const started = runCoupangTask({ type: 'create', keyword: keyword || undefined, angle: angle === 'auto' ? undefined : angle })
   if (!started) return BUSY
   refresh()
-  return { ok: true, message: '상품을 고르고 있습니다. 1~3분 걸립니다.' }
+  return { ok: true, message: '상품을 고르고 있습니다. 1분 안팎 걸립니다.' }
 }
 
 /** 쿠팡 실적(최근 30일)을 지금 받아 온다 */
@@ -77,7 +43,7 @@ export async function refreshCoupangReportAction(): Promise<CoupangActionResult>
   const started = runCoupangTask({ type: 'report' })
   if (!started) return BUSY
   refresh()
-  return { ok: true, message: '쿠팡 실적을 받아 오는 중입니다. 1분 안팎 걸립니다.' }
+  return { ok: true, message: '쿠팡 실적을 받아 오는 중입니다.' }
 }
 
 /** 올리기 전의 쿠팡글을 다른 상품으로 다시 고른다. */
@@ -88,5 +54,5 @@ export async function repickCoupangPostAction(postId: number, keyword: string): 
   const started = runCoupangTask({ type: 'repick', postId, keyword: keyword.trim() || undefined })
   if (!started) return BUSY
   refresh()
-  return { ok: true, message: '다른 상품을 고르고 있습니다. 1~3분 걸립니다.' }
+  return { ok: true, message: '다른 상품을 고르고 있습니다. 1분 안팎 걸립니다.' }
 }

@@ -2,18 +2,15 @@
 
 import { useActionState, useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { KeyRound, LogIn, MonitorUp, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react'
+import { RefreshCw, Send, Sparkles } from 'lucide-react'
 import { Alert } from '@/components/ui'
 import { Button, SubmitButton } from '@/components/button'
 import { Field, Input, Select } from '@/components/form'
 import { publishNowAction } from '../posts/actions'
 import {
-  checkCoupangLoginAction,
-  clearCoupangCredentialsAction,
   createCoupangPostAction,
   refreshCoupangReportAction,
   repickCoupangPostAction,
-  saveCoupangCredentialsAction,
   type CoupangActionResult,
 } from './actions'
 
@@ -31,48 +28,6 @@ export function RefreshWhileRunning({ running }: { running: boolean }) {
     return () => clearInterval(timer)
   }, [running, router])
   return null
-}
-
-export function CoupangLoginForm({ savedId, running }: { savedId: string | null; running: boolean }) {
-  const [state, save] = useActionState(saveCoupangCredentialsAction, null)
-  const [result, setResult] = useState<CoupangActionResult | null>(null)
-  const [pending, start] = useTransition()
-  const run = (fn: () => Promise<CoupangActionResult>) => start(async () => setResult(await fn()))
-
-  return (
-    <div className="flex flex-col gap-3">
-      <form action={save} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-        <Field label="아이디 (이메일)" htmlFor="coupang-id">
-          <Input id="coupang-id" name="id" type="email" autoComplete="off" defaultValue={savedId ?? ''} required />
-        </Field>
-        <Field label="비밀번호" htmlFor="coupang-password">
-          <Input id="coupang-password" name="password" type="password" autoComplete="new-password"
-            placeholder={savedId ? '저장됨 — 바꿀 때만 입력' : ''} required />
-        </Field>
-        <SubmitButton variant="secondary" icon={KeyRound}>저장</SubmitButton>
-      </form>
-      <Notice result={state} />
-      {savedId ? (
-        <div className="flex flex-wrap gap-1.5">
-          <Button size="sm" icon={LogIn} loading={pending} disabled={running}
-            title="화면 밖에 쿠팡 창을 열어 로그인되는지 확인합니다"
-            onClick={() => run(() => checkCoupangLoginAction(false))}>
-            로그인 확인
-          </Button>
-          <Button size="sm" icon={MonitorUp} disabled={pending || running}
-            title="캡차나 추가 인증이 뜰 때 — 이 Mac 에 쿠팡 창을 띄워 직접 마칩니다 (최대 3분)"
-            onClick={() => run(() => checkCoupangLoginAction(true))}>
-            직접 로그인
-          </Button>
-          <Button size="sm" variant="ghost" icon={Trash2} disabled={pending || running}
-            onClick={() => { if (window.confirm('쿠팡 로그인 정보를 지울까요?')) run(clearCoupangCredentialsAction) }}>
-            지우기
-          </Button>
-        </div>
-      ) : null}
-      <Notice result={result} />
-    </div>
-  )
 }
 
 export function CoupangCreateForm({ ready, running }: { ready: boolean; running: boolean }) {

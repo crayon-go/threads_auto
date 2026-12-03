@@ -1,6 +1,3 @@
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from './setup'
 
@@ -25,23 +22,22 @@ const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, COUPANG_TURNS, wantsPadding, candidate
 const sharp = (await import('sharp')).default
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
-const { setCoupangCredentials, getCoupangCredentials, getCoupangCredentialStatus } = await import('@/lib/coupang/credentials')
 const { createDraft } = await import('@/lib/services/composer')
 const { getPost } = await import('@/lib/services/queue')
 import type { CoupangClient, CoupangProduct } from '@/lib/coupang/partners'
 
-let stateDir: string
-const sharedStateDir = process.env.COUPANG_STATE_DIR
+// Open API 키 (2026-12-03~) — 테스트는 가짜 창구를 꽂으니 진짜 요청은 나가지 않는다
+const savedKeys = { access: process.env.COUPANG_ACCESS_KEY, secret: process.env.COUPANG_SECRET_KEY }
 beforeEach(() => {
-  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coupang-test-'))
-  process.env.COUPANG_STATE_DIR = stateDir
+  process.env.COUPANG_ACCESS_KEY = 'synthetic-access'
+  process.env.COUPANG_SECRET_KEY = 'synthetic-secret'
   mocks.structured.mockReset()
   mocks.requestPublish.mockClear()
 })
 afterEach(() => {
   posts.setCoupangClientFactory(null)
-  process.env.COUPANG_STATE_DIR = sharedStateDir
-  fs.rmSync(stateDir, { recursive: true, force: true })
+  process.env.COUPANG_ACCESS_KEY = savedKeys.access
+  process.env.COUPANG_SECRET_KEY = savedKeys.secret
 })
 
 const product = (id: number, over: Partial<CoupangProduct> = {}): CoupangProduct => ({
@@ -49,12 +45,13 @@ const product = (id: number, over: Partial<CoupangProduct> = {}): CoupangProduct
   salesPrice: 19_900, ratingAverage: 4.8, ratingCount: 2_000, valid: true, badges: ['ROCKET_MERCHANT'], ...over,
 })
 
-function fakeClient(found: CoupangProduct[]): CoupangClient & { searched: string[]; issued: number[] } {
+function fakeClient(found: CoupangProduct[]): CoupangClient & { searched: string[]; issued: number[]; subIds: (string | undefined)[] } {
   const client = {
     searched: [] as string[],
     issued: [] as number[],
+    subIds: [] as (string | undefined)[],
     async search(keyword: string) { client.searched.push(keyword); return found },
-    async issue(p: CoupangProduct) { client.issued.push(p.productId); return `https://link.coupang.com/a/x${p.productId}` },
+    async issue(p: CoupangProduct, opts?: { subId?: string }) { client.issued.push(p.productId); client.subIds.push(opts?.subId); return `https://link.coupang.com/a/x${p.productId}` },
     async close() {},
   }
   return client
@@ -277,11 +274,11 @@ describe('picking a product', () => {
       },
     }
     await pickCoupangProduct(client, { angle: 'daily' })
-    expect(lists).toEqual(['goldbox', 'fashion', 'rocket-fresh'])
+    expect(lists).toEqual(['goldbox', 'fashion', 'living'])
     const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
     // 리뷰 수가 없는 골드박스 상품은 통과, 판매 중이 아닌 것·리뷰 10개뿐인 베스트는 뺀다
     expect(prompt).toContain('[골드박스 특가 1위] 상품 11')
-    expect(prompt).toContain('[패션 베스트 1위] 상품 21')
+    expect(prompt).toContain('[여성패션 베스트 1위] 상품 21')
     expect(prompt).not.toContain('상품 12')
     expect(prompt).not.toContain('상품 22')
     expect(prompt).toContain('[검색: 자동 장우산] 상품 1')
@@ -435,15 +432,31 @@ describe('coupang posts', () => {
     return getPost(r.id)!
   }
 
-  it('keeps the password encrypted on disk and only shows the id', () => {
-    setCoupangCredentials({ id: 'me@example.com', password: 'secret-pass' })
-    expect(fs.readFileSync(path.join(stateDir, 'credential.enc'), 'utf8')).not.toContain('secret-pass')
-    expect(getCoupangCredentialStatus()).toEqual({ saved: true, id: 'me@example.com' })
-    expect(getCoupangCredentials()).toEqual({ id: 'me@example.com', password: 'secret-pass' })
+  it('tags the link with the post number so clicks can be counted per post (2026-12-03)', async () => {
+    aiAnswers(0)
+    const client = fakeClient([product(1)])
+    posts.setCoupangClientFactory(async () => client)
+    const slot = slotAt(20)
+    expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
+    expect(client.subIds).toEqual([`th${slot.id}`])
+    expect(db.prepare('SELECT sub_id FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ sub_id: `th${slot.id}` })
+  })
+
+  it('keeps picking from the other keywords and best lists when one search fails (rate limit)', async () => {
+    aiAnswers(0)
+    const client = { ...fakeClient([]), async search(keyword: string) { if (keyword === '자동 장우산') throw new Error('429'); return [product(5)] } }
+    const pick = await pickCoupangProduct(client, { angle: 'daily' })
+    expect(pick.product.productId).toBe(5)
+  })
+
+  it('falls back to a normal post right away when there are no API keys', async () => {
+    delete process.env.COUPANG_ACCESS_KEY
+    const slot = slotAt(20)
+    expect(await posts.fillCoupangSlot(slot)).toMatchObject({ ok: false, error: expect.stringContaining('API 키가 없습니다') })
+    expect(getPost(slot.id)?.kind).toBeNull()
   })
 
   it('fills a coupang slot and follows the same approval mode as normal posts', async () => {
-    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     aiAnswers(0)
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
     const slot = slotAt(20)
@@ -467,7 +480,6 @@ describe('coupang posts', () => {
 
   it('rewrites an approved post that missed its day instead of asking for approval again (auto mode)', async () => {
     const { refreshStaleAutoPosts } = await import('@/lib/services/stale-refresh')
-    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     setSettings({ auto_publish: true, active_hours_start: 8, active_hours_end: 23, posts_per_day_max: 5, min_gap_minutes: 60 })
     // 11/10 23:37 KST 에 승인했지만 게시 가능 시간이 끝나 못 올라간 쿠팡글 (#494 와 같은 경우)
     vi.setSystemTime(new Date('2026-11-10T14:37:00Z'))
@@ -499,7 +511,6 @@ describe('coupang posts', () => {
   })
 
   it('keeps the coupang slot and tries again while there is time, and only falls back at the last chance (#543)', async () => {
-    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     posts.setCoupangClientFactory(async () => { throw new Error('쿠팡 응답 없음') })
     const slot = slotAt(25)
     expect(await posts.fillCoupangSlot(slot, { lastChance: false })).toEqual({ ok: false, error: '쿠팡 응답 없음', retry: true })
@@ -513,7 +524,6 @@ describe('coupang posts', () => {
     expect(await posts.fillCoupangSlot(noLogin)).toMatchObject({ ok: false })
     expect(getPost(noLogin.id)).toMatchObject({ kind: null, text: '', status: 'draft' })
 
-    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     posts.setCoupangClientFactory(async () => { throw new Error('쿠팡 봇 차단') })
     const blocked = slotAt(30)
     expect(await posts.fillCoupangSlot(blocked)).toEqual({ ok: false, error: '쿠팡 봇 차단' })
@@ -521,7 +531,6 @@ describe('coupang posts', () => {
   })
 
   it('posts the disclosure and link as a self-thread once the post is up, only once', async () => {
-    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     aiAnswers(0)
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
     const made = await posts.createCoupangPost()
@@ -543,7 +552,6 @@ describe('coupang posts', () => {
   })
 
   it('runs an interrupted manual coupang task again when the server starts', async () => {
-    setCoupangCredentials({ id: 'me@example.com', password: 'pw' })
     aiAnswers(0)
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
     const { saveResume, loadResume } = await import('@/lib/services/resume-state')
@@ -565,15 +573,32 @@ describe('coupang posts', () => {
 })
 
 describe('coupang performance report', () => {
-  it('reads the daily report the partners screen shows and keeps only real days', () => {
-    expect(report.parseDaily({ rCode: '0', data: { units: [
-      { key: '2026-11-06', clickCount: 2, orderCount: 1, gmv: 19900, commission: 597 },
-      { key: 'total', clickCount: 99 },
-    ] } })).toEqual([{ day: '2026-11-06', clicks: 2, orders: 1, gmv: 19900, commission: 597 }])
-    expect(() => report.parseDaily({ data: {} })).toThrow('응답 모양')
-    expect(report.parseProductRow({ productId: 7, productName: '우산', orderCount: 2, gmv: 39800, commission: 1194 }))
-      .toEqual({ productId: 7, title: '우산', clicks: null, orders: 2, gmv: 39800, commission: 1194 })
-    expect(report.parseProductRow({ title: '번호 없음' })).toBeNull()
+  it('sums the API commission rows by day, keeps the tagged links apart, and groups orders by product (2026-12-03)', () => {
+    const { daily, bySubId } = report.splitCommission([
+      { date: '20261106', subId: '', click: 2, order: 1, gmv: 19900, commission: 597 },
+      { date: '20261106', subId: 'th12', click: 3, order: 0, gmv: 0, commission: 0 },
+      { date: 'total', click: 99 },
+    ])
+    expect(daily).toEqual([{ day: '2026-11-06', clicks: 5, orders: 1, gmv: 19900, commission: 597 }])
+    expect(bySubId).toEqual([{ day: '2026-11-06', subId: 'th12', clicks: 3, orders: 0, gmv: 0, commission: 0 }])
+    expect(report.productsFromOrders([
+      { date: '20261106', productId: 7, productName: '우산', gmv: 19900, commission: 597 },
+      { date: '20261107', productId: 7, productName: '우산', gmv: 19900, commission: 597 },
+      { date: '20261107', productName: '번호 없음' },
+    ])).toEqual([{ productId: 7, title: '우산', clicks: null, orders: 2, gmv: 39800, commission: 1194 }])
+  })
+
+  it('shows clicks per post through the link tag (2026-12-03)', () => {
+    db.prepare("INSERT INTO coupang_daily_report(day,clicks,orders,gmv,commission,fetched_at) VALUES ('2026-11-06',9,1,19900,597,'x')").run()
+    const post = createDraft({ type: 'post', text: '니트 원피스 글' }, { forceStatus: 'pending' })
+    if (!post.ok) throw new Error(post.error)
+    db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(post.id)
+    db.prepare("INSERT INTO coupang_posts(post_id, product_id, title, sub_id) VALUES (?, 7, '원피스', ?)").run(post.id, `th${post.id}`)
+    db.prepare("INSERT INTO coupang_subid_report(day,sub_id,clicks,orders,gmv,commission,fetched_at) VALUES ('2026-11-06',?,4,1,19900,597,'x'),('2026-11-06','blog',3,0,0,0,'x')").run(`th${post.id}`)
+    const p = report.coupangPerformance()
+    expect(p.byPost[post.id]).toEqual({ clicks: 4, orders: 1, commission: 597 })
+    expect(p.ours).toEqual({ clicks: 4, orders: 1, commission: 597 })
+    expect(p.totals.clicks).toBe(9)
   })
 
   it('lines up clicks with the days our coupang posts went up and matches ordered products to posts', () => {

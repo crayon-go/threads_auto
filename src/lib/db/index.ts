@@ -474,6 +474,14 @@ const migrations: Migration[] = [
     addColumnIfMissing(db, 'posts', 'slot_plan', 'TEXT')
     db.prepare("DELETE FROM settings WHERE key IN ('media_post_ratio','question_post_ratio','crew_post_ratio')").run()
   },
+  // 62) 쿠팡파트너스 Open API (2026-12-03) — 링크마다 꼬리표(subId)를 붙여 글별 실적을 받는다.
+  //     날짜별 합계에는 네이버 블로그·프로필 링크 실적도 섞여서, 꼬리표별로 따로 둔다
+  (db) => {
+    addColumnIfMissing(db, 'coupang_posts', 'sub_id', 'TEXT')
+    db.exec(`CREATE TABLE IF NOT EXISTS coupang_subid_report (day TEXT NOT NULL, sub_id TEXT NOT NULL, clicks INTEGER NOT NULL DEFAULT 0,
+      orders INTEGER NOT NULL DEFAULT 0, gmv INTEGER NOT NULL DEFAULT 0, commission INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL,
+      PRIMARY KEY (day, sub_id))`)
+  },
 ]
 
 function applySchema(db: Database.Database) {

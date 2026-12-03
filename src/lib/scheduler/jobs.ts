@@ -523,7 +523,7 @@ async function draftAutomatically(): Promise<void> {
  * 그 구간의 성장 폭을 영구히 알 수 없다. 그래서 실패해도 잡을 멈추지 않고 다음 주기에
  * 다시 시도하며, 여기서 별도 로그를 남기지 않는다 (collectMetrics 가 이미 남긴다).
  */
-/** 쿠팡파트너스 실적 — 하루 한 번. 쿠팡 창을 연다 */
+/** 쿠팡파트너스 실적 — 하루 한 번. Open API 로 받는다 */
 export async function coupangReportJob(): Promise<void> {
   const { fetchCoupangReportIfDue } = await import('@/lib/coupang/report')
   await fetchCoupangReportIfDue()
