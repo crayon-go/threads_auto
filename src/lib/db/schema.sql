@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS coupang_posts (
   url            TEXT,                  -- 쿠팡파트너스 단축 링크 https://link.coupang.com/a/…
   reason         TEXT,                  -- 왜 이 상품인지 (AI)
   sub_id         TEXT,                  -- 링크 꼬리표 (thN) — 실적에서 이 글의 클릭·주문을 가른다 (2026-12-03 Open API)
+  extra_url      TEXT,                  -- 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 단축 링크
   link_post_id   INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 대가성 문구 + 링크 이어쓰기
   created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );

@@ -28,7 +28,12 @@ import { seoulWeather } from './weather'
 /** 쿠팡파트너스 링크 생성 화면 '활동 시 주의 사항' 의 필수 문구 그대로 (사용자 선택: 공식 문구) */
 export const COUPANG_DISCLOSURE = '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.'
 
-export const linkPostText = (url: string) => `${COUPANG_DISCLOSURE}\n\n${url}`
+/**
+ * 링크 이어쓰기 — 대가성 문구, 상품 링크(링크 카드로 보인다), 그리고 '오늘 특가 모음'(골드박스) 링크 (2026-12-03 사용자 승인).
+ * 수수료는 누른 사람이 24시간 안에 산 물건 전부에서 나와서, 누를 거리를 하나 더 준다. 골드박스 링크가 없던 글은 상품 링크만.
+ */
+export const linkPostText = (url: string, extraUrl?: string | null) =>
+  `${COUPANG_DISCLOSURE}\n\n${url}${extraUrl ? `\n\n오늘 쿠팡 특가 모음도 같이 둠 👉 ${extraUrl}` : ''}`
 
 /** 테스트가 가짜 쿠팡 창구를 꽂는다 */
 let openClient: () => Promise<CoupangClient> = openCoupangClient
@@ -66,17 +71,17 @@ async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; po
 function saveProduct(postId: number, pick: CoupangPick): void {
   const p = pick.product
   getDb().prepare(`INSERT INTO coupang_posts (post_id, keyword, angle, hook, product_id, item_id, vendor_item_id, title, image,
-      sales_price, rating_average, rating_count, url, reason, sub_id, link_post_id, created_at)
+      sales_price, rating_average, rating_count, url, reason, sub_id, extra_url, link_post_id, created_at)
     VALUES (@post_id, @keyword, @angle, @hook, @product_id, @item_id, @vendor_item_id, @title, @image,
-      @sales_price, @rating_average, @rating_count, @url, @reason, @sub_id, NULL, ${SQL_NOW})
+      @sales_price, @rating_average, @rating_count, @url, @reason, @sub_id, @extra_url, NULL, ${SQL_NOW})
     ON CONFLICT(post_id) DO UPDATE SET keyword=excluded.keyword, angle=excluded.angle, hook=excluded.hook, product_id=excluded.product_id,
       item_id=excluded.item_id, vendor_item_id=excluded.vendor_item_id, title=excluded.title, image=excluded.image,
       sales_price=excluded.sales_price, rating_average=excluded.rating_average, rating_count=excluded.rating_count,
-      url=excluded.url, reason=excluded.reason, sub_id=excluded.sub_id, created_at=excluded.created_at`)
+      url=excluded.url, reason=excluded.reason, sub_id=excluded.sub_id, extra_url=excluded.extra_url, created_at=excluded.created_at`)
     .run({
       post_id: postId, keyword: pick.keyword, angle: pick.angle, hook: pick.hook ?? null, product_id: p.productId, item_id: p.itemId ?? null,
       vendor_item_id: p.vendorItemId ?? null, title: p.title, image: p.image ?? null, sales_price: p.salesPrice ?? null,
-      rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason, sub_id: pick.subId ?? null,
+      rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason, sub_id: pick.subId ?? null, extra_url: pick.extraUrl ?? null,
     })
 }
 
@@ -219,10 +224,10 @@ export async function refreshCoupangPost(post: PostRow): Promise<{ ok: true } | 
  */
 export async function ensureCoupangLinks(): Promise<number> {
   const db = getDb()
-  const due = db.prepare(`SELECT p.id, p.threads_media_id, c.url FROM posts p JOIN coupang_posts c ON c.post_id=p.id
+  const due = db.prepare(`SELECT p.id, p.threads_media_id, c.url, c.extra_url FROM posts p JOIN coupang_posts c ON c.post_id=p.id
     WHERE p.kind='coupang' AND p.status='published' AND p.threads_media_id IS NOT NULL AND p.publication_uncertain=0
       AND c.link_post_id IS NULL AND c.url IS NOT NULL
-      AND julianday(p.published_at) >= julianday('now','-2 days')`).all() as { id: number; threads_media_id: string; url: string }[]
+      AND julianday(p.published_at) >= julianday('now','-2 days')`).all() as { id: number; threads_media_id: string; url: string; extra_url: string | null }[]
   if (!due.length) return 0
   const { requestPublish } = await import('@/lib/services/background-work')
   let made = 0
@@ -231,7 +236,7 @@ export async function ensureCoupangLinks(): Promise<number> {
       const still = db.prepare('SELECT link_post_id FROM coupang_posts WHERE post_id=?').get(row.id) as { link_post_id: number | null } | undefined
       if (!still || still.link_post_id !== null) return null
       const draft = createDraft({
-        type: 'self_thread', text: linkPostText(row.url), media_type: 'TEXT', link_attachment: row.url,
+        type: 'self_thread', text: linkPostText(row.url, row.extra_url), media_type: 'TEXT', link_attachment: row.url,
         reply_to_threads_id: row.threads_media_id, parent_post_id: row.id, generated_by: null,
       }, { forceStatus: 'approved', immediate: true })
       if (!draft.ok) throw new Error(draft.error)

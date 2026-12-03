@@ -482,6 +482,10 @@ const migrations: Migration[] = [
       orders INTEGER NOT NULL DEFAULT 0, gmv INTEGER NOT NULL DEFAULT 0, commission INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL,
       PRIMARY KEY (day, sub_id))`)
   },
+  // 63) 쿠팡글 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 링크 (2026-12-03). 같은 글 꼬리표로 만든다
+  (db) => {
+    addColumnIfMissing(db, 'coupang_posts', 'extra_url', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

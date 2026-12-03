@@ -106,15 +106,21 @@ export async function apiBestCategory(categoryId: number, limit = 20): Promise<A
   return Array.isArray(data) ? data : []
 }
 
-/** 상품 번호로 단축 링크 (https://link.coupang.com/a/…). subId 는 실적에서 어느 글의 링크인지 가르는 꼬리표 */
-export async function apiDeeplink(productId: number, subId?: string): Promise<string> {
-  const data = await call<{ shortenUrl?: string }[]>('POST', '/deeplink', {}, {
-    coupangUrls: [`https://www.coupang.com/vp/products/${productId}`], ...(subId ? { subId } : {}),
-  })
+/** 쿠팡 주소(상품·골드박스·검색 페이지)의 단축 링크 (https://link.coupang.com/a/…). subId 는 실적에서 어느 글의 링크인지 가르는 꼬리표 */
+export async function apiDeeplinkUrl(coupangUrl: string, subId?: string): Promise<string> {
+  const data = await call<{ shortenUrl?: string }[]>('POST', '/deeplink', {}, { coupangUrls: [coupangUrl], ...(subId ? { subId } : {}) })
   const url = Array.isArray(data) ? data[0]?.shortenUrl?.trim() : undefined
-  if (!url) throw new CoupangApiError(`쿠팡 단축 링크 응답이 비었습니다: ${productId}`, 200, null)
+  if (!url) throw new CoupangApiError(`쿠팡 단축 링크 응답이 비었습니다: ${coupangUrl}`, 200, null)
   return url
 }
+
+/** 상품 번호로 단축 링크 */
+export function apiDeeplink(productId: number, subId?: string): Promise<string> {
+  return apiDeeplinkUrl(`https://www.coupang.com/vp/products/${productId}`, subId)
+}
+
+/** 골드박스(오늘의 특가) 페이지 — 링크 이어쓰기에 '오늘 특가 모음' 으로 하나 더 단다 (2026-12-03) */
+export const GOLDBOX_PAGE = 'https://www.coupang.com/np/goldbox'
 
 /** 날짜·subId 별 클릭·주문·매출·수수료 */
 export type ApiCommissionRow = { date: string; subId?: string; click?: number; order?: number; cancel?: number; gmv?: number; commission?: number }

@@ -5,7 +5,7 @@
  * 화면이 받는 응답을 가로챘다 — 로그인·캡차·화면 변경에 자주 깨져서 바꿨다.
  * API 는 리뷰 수·평점·품절을 주지 않는다. 대신 쿠팡이 매긴 순위(rank)와 로켓배송 여부를 준다 (picker.ts popularity).
  */
-import { apiBestCategory, apiDeeplink, apiGoldbox, apiSearch, type ApiProduct } from './open-api'
+import { apiBestCategory, apiDeeplink, apiDeeplinkUrl, apiGoldbox, apiSearch, type ApiProduct } from './open-api'
 
 export type CoupangProduct = {
   productId: number
@@ -54,6 +54,8 @@ export type CoupangClient = {
   discover?(list: BestList): Promise<CoupangProduct[]>
   /** 상품의 단축 링크 (https://link.coupang.com/a/…). subId 는 실적에서 어느 글의 링크인지 가르는 꼬리표 */
   issue(product: CoupangProduct, opts?: { subId?: string }): Promise<string>
+  /** 쿠팡 페이지(골드박스 등)의 단축 링크 */
+  issuePage?(coupangUrl: string, opts?: { subId?: string }): Promise<string>
   close(): Promise<void>
 }
 
@@ -83,6 +85,11 @@ export async function openCoupangClient(): Promise<CoupangClient> {
     },
     async issue(product, opts = {}) {
       const url = await apiDeeplink(product.productId, opts.subId)
+      if (!COUPANG_SHORT_URL.test(url)) throw new Error(`쿠팡 단축 링크 모양이 다릅니다: ${url.slice(0, 80)}`)
+      return url
+    },
+    async issuePage(coupangUrl, opts = {}) {
+      const url = await apiDeeplinkUrl(coupangUrl, opts.subId)
       if (!COUPANG_SHORT_URL.test(url)) throw new Error(`쿠팡 단축 링크 모양이 다릅니다: ${url.slice(0, 80)}`)
       return url
     },

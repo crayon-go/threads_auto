@@ -571,6 +571,31 @@ describe('coupang posts', () => {
     expect(posts.listCoupangPosts()[0]).toMatchObject({ id: made.id, link: { id: link.id, status: 'approved' } })
   })
 
+  it("adds a tagged 'today's deals' (goldbox) link under the product link (2026-12-03)", async () => {
+    aiAnswers(0)
+    const pages: { url: string; subId?: string }[] = []
+    const client = { ...fakeClient([product(1)]), async issuePage(url: string, opts?: { subId?: string }) { pages.push({ url, subId: opts?.subId }); return 'https://link.coupang.com/a/gold1' } }
+    posts.setCoupangClientFactory(async () => client)
+    const slot = slotAt(20)
+    expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
+    // 같은 글 꼬리표로 — 골드박스에서 난 클릭도 이 글의 실적이다
+    expect(pages).toEqual([{ url: 'https://www.coupang.com/np/goldbox', subId: `th${slot.id}` }])
+    db.prepare("UPDATE posts SET status='published', threads_media_id='root-2', published_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?").run(slot.id)
+    await posts.ensureCoupangLinks()
+    const link = db.prepare("SELECT * FROM posts WHERE type='self_thread' AND parent_post_id=?").get(slot.id) as Record<string, unknown>
+    expect(link).toMatchObject({ link_attachment: 'https://link.coupang.com/a/x1',
+      text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.\n\nhttps://link.coupang.com/a/x1\n\n오늘 쿠팡 특가 모음도 같이 둠 👉 https://link.coupang.com/a/gold1' })
+  })
+
+  it('still writes the coupang post with the product link only when the goldbox link fails', async () => {
+    aiAnswers(0)
+    const client = { ...fakeClient([product(1)]), async issuePage() { throw new Error('429') } }
+    posts.setCoupangClientFactory(async () => client)
+    const slot = slotAt(20)
+    expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
+    expect(db.prepare('SELECT extra_url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ extra_url: null })
+  })
+
   it('runs an interrupted manual coupang task again when the server starts', async () => {
     aiAnswers(0)
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))

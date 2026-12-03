@@ -27,6 +27,7 @@ import { seoulDateKey, seoulParts } from '@/lib/time'
 import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
 import { seasonalNotes, timeOfDayNote } from './season'
 import { takeTurn } from '@/lib/services/turns'
+import { GOLDBOX_PAGE } from './open-api'
 
 export type CoupangAngle = 'crew' | 'daily' | 'fashion'
 
@@ -56,6 +57,8 @@ export type CoupangPick = {
   text: string
   /** 링크에 붙인 꼬리표 — 실적에서 이 글의 클릭·주문을 가른다 */
   subId?: string
+  /** 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 링크. 못 만들면 없다 */
+  extraUrl?: string
 }
 
 /**
@@ -559,6 +562,13 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const hook = pickHook(angle, recent.hooks)
   const photos = fashion ? await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] })) : undefined
   const chosen = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos)
-  const url = await client.issue(chosen.product, opts.subId ? { subId: opts.subId } : undefined)
-  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text, ...(opts.subId ? { subId: opts.subId } : {}) }
+  const tag = opts.subId ? { subId: opts.subId } : undefined
+  const url = await client.issue(chosen.product, tag)
+  // 수수료는 누른 뒤 24시간 안에 산 물건 전부에서 나온다 — 누를 거리를 하나 더 (2026-12-03). 못 만들어도 쿠팡글은 쓴다
+  const extraUrl = client.issuePage ? await client.issuePage(GOLDBOX_PAGE, tag).catch((error) => {
+    logWarn('coupang', '오늘 특가 모음 링크를 만들지 못해 상품 링크만 답니다', { error: error instanceof Error ? error.message : String(error) })
+    return undefined
+  }) : undefined
+  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text,
+    ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
 }
