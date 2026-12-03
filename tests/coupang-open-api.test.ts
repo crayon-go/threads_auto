@@ -57,7 +57,11 @@ describe('coupang Open API (2026-12-03)', () => {
     expect((await client.discover!('goldbox')).map((p) => p.rank)).toEqual([1, 2])
     await client.discover!('fashion')
     await client.discover!('living')
-    expect(sent.map((s) => s.url.split('/v1')[1])).toEqual(['/products/goldbox', '/products/bestcategories/1001?limit=20', '/products/bestcategories/1014?limit=20'])
+    await client.discover!('beauty')
+    await client.discover!('sports')
+    await client.discover!('home')
+    expect(sent.map((s) => s.url.split('/v1')[1])).toEqual(['/products/goldbox', '/products/bestcategories/1001?limit=20', '/products/bestcategories/1014?limit=20',
+      '/products/bestcategories/1010?limit=20', '/products/bestcategories/1017?limit=20', '/products/bestcategories/1015?limit=20'])
   })
 
   it('makes a short link from the plain product address with the post tag', async () => {

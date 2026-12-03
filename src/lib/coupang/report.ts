@@ -103,11 +103,16 @@ export async function fetchCoupangReportIfDue(): Promise<void> {
 
 export type PostStats = { clicks: number; orders: number; commission: number }
 
+/** 프로필 링크 꼬리표 (2026-12-03) — 프로필에 거는 링크를 이 꼬리표로 만들면 프로필에서 나온 클릭을 따로 센다 */
+export const PROFILE_SUB_ID = 'thprofile'
+
 export type CoupangPerformance = {
   days: (DailyReport & { posts: number })[]
   totals: { clicks: number; orders: number; gmv: number; commission: number }
   /** 그중 꼬리표가 붙은 Threads 쿠팡글 링크의 몫 (2026-12-03~ 링크부터) */
   ours: { clicks: number; orders: number; commission: number }
+  /** 프로필 링크(꼬리표 thprofile)의 몫 */
+  profile: { clicks: number; orders: number; commission: number }
   fetchedAt: string | null
   /** 우리 쿠팡글 상품 중 주문이 난 것 */
   products: (ProductReport & { postId: number | null })[]
@@ -127,12 +132,14 @@ export function coupangPerformance(days = 30): CoupangPerformance {
   const subRows = db.prepare(`SELECT s.sub_id AS subId, c.post_id AS postId, SUM(s.clicks) AS clicks, SUM(s.orders) AS orders, SUM(s.commission) AS commission
     FROM coupang_subid_report s LEFT JOIN coupang_posts c ON c.sub_id=s.sub_id
     WHERE s.day >= ? AND s.sub_id LIKE 'th%' GROUP BY s.sub_id`).all(from) as { subId: string; postId: number | null; clicks: number; orders: number; commission: number }[]
-  const ours = subRows.reduce((t, r) => ({ clicks: t.clicks + r.clicks, orders: t.orders + r.orders, commission: t.commission + r.commission }), { clicks: 0, orders: 0, commission: 0 })
+  const sum = (list: typeof subRows) => list.reduce((t, r) => ({ clicks: t.clicks + r.clicks, orders: t.orders + r.orders, commission: t.commission + r.commission }), { clicks: 0, orders: 0, commission: 0 })
+  const ours = sum(subRows.filter((r) => r.subId !== PROFILE_SUB_ID))
+  const profile = sum(subRows.filter((r) => r.subId === PROFILE_SUB_ID))
   const byPost: Record<number, PostStats> = {}
   for (const r of subRows) if (r.postId !== null) byPost[r.postId] = { clicks: r.clicks, orders: r.orders, commission: r.commission }
   const fetchedAt = (db.prepare('SELECT MAX(fetched_at) AS at FROM coupang_daily_report').get() as { at: string | null }).at
   const products = db.prepare(`SELECT r.product_id AS productId, r.title, r.clicks, r.orders, r.gmv, r.commission, c.post_id AS postId
     FROM coupang_product_report r LEFT JOIN coupang_posts c ON c.product_id=r.product_id
     ORDER BY r.commission DESC`).all() as (ProductReport & { postId: number | null })[]
-  return { days: list, totals, ours, fetchedAt, products, byPost }
+  return { days: list, totals, ours, profile, fetchedAt, products, byPost }
 }

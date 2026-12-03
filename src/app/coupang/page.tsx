@@ -110,7 +110,8 @@ function PerformanceCard({ p, running, ready }: { p: CoupangPerformance; running
       ) : (
         <>
           <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Stat label="클릭" value={p.totals.clicks} sub={p.ours.clicks ? `Threads 쿠팡글 ${p.ours.clicks}` : undefined} />
+            <Stat label="클릭" value={p.totals.clicks} sub={p.ours.clicks || p.profile.clicks
+              ? [p.ours.clicks ? `쿠팡글 ${p.ours.clicks}` : '', p.profile.clicks ? `프로필 ${p.profile.clicks}` : ''].filter(Boolean).join(' · ') : undefined} />
             <Stat label="주문" value={p.totals.orders} tone={p.totals.orders ? 'accent' : 'default'} />
             <Stat label="수익" value={won(p.totals.commission)} tone={p.totals.commission ? 'accent' : 'default'} />
             <Stat label="매출" value={won(p.totals.gmv)} />

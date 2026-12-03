@@ -274,11 +274,13 @@ describe('picking a product', () => {
       },
     }
     await pickCoupangProduct(client, { angle: 'daily' })
-    expect(lists).toEqual(['goldbox', 'fashion', 'living'])
+    // 일상 방향은 골드박스와 생활용품·뷰티·홈인테리어·스포츠 베스트 (2026-12-03 넓힘), 패션 베스트는 패션 방향에서만
+    expect(lists).toEqual(['goldbox', 'living', 'beauty', 'home', 'sports'])
     const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
     // 리뷰 수가 없는 골드박스 상품은 통과, 판매 중이 아닌 것·리뷰 10개뿐인 베스트는 뺀다
     expect(prompt).toContain('[골드박스 특가 1위] 상품 11')
-    expect(prompt).toContain('[여성패션 베스트 1위] 상품 21')
+    expect(prompt).toContain('[생활용품 베스트 1위] 상품 21')
+    expect(prompt).toContain('24시간 안에 산 물건 전부에서 나온다')
     expect(prompt).not.toContain('상품 12')
     expect(prompt).not.toContain('상품 22')
     expect(prompt).toContain('[검색: 자동 장우산] 상품 1')
@@ -442,6 +444,24 @@ describe('coupang posts', () => {
     expect(db.prepare('SELECT sub_id FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ sub_id: `th${slot.id}` })
   })
 
+  it('shows the AI which recent coupang posts got clicked, most first (2026-12-03)', async () => {
+    const make = (title: string, keyword: string, clicks: number) => {
+      const r = createDraft({ type: 'post', text: title }, { forceStatus: 'pending' })
+      if (!r.ok) throw new Error(r.error)
+      db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, title, sub_id, created_at) VALUES (?, ?, 'fashion', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
+        .run(r.id, keyword, title, `th${r.id}`)
+      db.prepare("INSERT INTO coupang_subid_report(day, sub_id, clicks, orders, gmv, commission, fetched_at) VALUES ('2026-01-14', ?, ?, 0, 0, 0, 'x')").run(`th${r.id}`, clicks)
+    }
+    make('여성 골지 니트 원피스', '여성 니트 원피스', 12)
+    make('극세사 무릎담요', '무릎담요', 1)
+    aiAnswers(0)
+    await pickCoupangProduct(fakeClient([product(1)]), { angle: 'daily' })
+    const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
+    expect(prompt).toContain('## 최근 쿠팡글 링크가 눌린 수')
+    expect(prompt.indexOf('클릭 12')).toBeLessThan(prompt.indexOf('클릭 1 ·'))
+    expect(prompt).toContain('검색어 여성 니트 원피스')
+  })
+
   it('keeps picking from the other keywords and best lists when one search fails (rate limit)', async () => {
     aiAnswers(0)
     const client = { ...fakeClient([]), async search(keyword: string) { if (keyword === '자동 장우산') throw new Error('429'); return [product(5)] } }
@@ -598,6 +618,9 @@ describe('coupang performance report', () => {
     const p = report.coupangPerformance()
     expect(p.byPost[post.id]).toEqual({ clicks: 4, orders: 1, commission: 597 })
     expect(p.ours).toEqual({ clicks: 4, orders: 1, commission: 597 })
+    // 프로필 링크는 따로 센다
+    db.prepare("INSERT INTO coupang_subid_report(day,sub_id,clicks,orders,gmv,commission,fetched_at) VALUES ('2026-11-06','thprofile',2,0,0,0,'x')").run()
+    expect(report.coupangPerformance()).toMatchObject({ ours: { clicks: 4 }, profile: { clicks: 2, orders: 0, commission: 0 } })
     expect(p.totals.clicks).toBe(9)
   })
 

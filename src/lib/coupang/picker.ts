@@ -34,7 +34,15 @@ export type CoupangAngle = 'crew' | 'daily' | 'fashion'
 export type Candidate = { keyword: string; product: CoupangProduct; best?: { list: BestList; rank: number } }
 
 /** 상품 후보로 함께 보는 베스트 목록 (2026-11-10 사용자: 골드박스·카테고리별 베스트도 같이 쓰자) */
-export const BEST_SOURCES: BestList[] = ['goldbox', 'fashion', 'living']
+/**
+ * 방향마다 보는 베스트 목록 (2026-12-03). 주문 실적을 보니 수수료는 링크한 상품이 아니라 클릭한 뒤 24시간 안에 산
+ * 모든 물건에서 났다(9건 모두 다른 물건, 수수료율 모두 3%) — 그래서 많이 누를 만한 판매 상위 상품을 넓게 본다.
+ */
+export const BEST_BY_ANGLE: Record<CoupangAngle, BestList[]> = {
+  fashion: ['fashion'],
+  daily: ['goldbox', 'living', 'beauty', 'home', 'sports'],
+  crew: ['living', 'beauty', 'sports'],
+}
 
 export type CoupangPick = {
   keyword: string
@@ -181,6 +189,22 @@ function recentPicks(): Recent {
   }
 }
 
+/**
+ * 최근 쿠팡글의 링크 클릭 — 링크 꼬리표(subId)로 센다 (2026-12-03). 수익은 클릭에서 나오니(클릭 한 번 약 38원) 많이 눌린
+ * 종류 쪽으로 기울게 AI 에게 보여 준다. 같은 상품을 다시 고르라는 뜻은 아니다. 기록이 없으면 빈 문자열.
+ */
+export function clickLines(): string {
+  const rows = getDb().prepare(`SELECT c.keyword, c.title, c.angle, SUM(s.clicks) AS clicks, SUM(s.orders) AS orders
+    FROM coupang_posts c JOIN coupang_subid_report s ON s.sub_id=c.sub_id
+    WHERE julianday(c.created_at) >= julianday('now', '-30 days') GROUP BY c.post_id ORDER BY clicks DESC LIMIT 8`)
+    .all() as { keyword: string | null; title: string | null; angle: string | null; clicks: number; orders: number }[]
+  if (!rows.length) return ''
+  return [
+    '## 최근 쿠팡글 링크가 눌린 수 (많은 순) — 많이 눌린 종류와 비슷한 결의 상품을 더 고려한다. 같은 상품은 다시 고르지 않는다',
+    ...rows.map((r) => `- 클릭 ${r.clicks}${r.orders ? ` · 주문 ${r.orders}` : ''} · ${r.angle ?? ''} · 검색어 ${r.keyword ?? '?'} · ${(r.title ?? '').slice(0, 40)}`),
+  ].join('\n')
+}
+
 const KeywordPlan = z.object({
   // 3개 미만이면 쿠팡글을 일반글로 돌려 버렸다 (2026-11-12 #543) — 하나만 있어도 고를 수 있다
   keywords: z.array(z.object({ keyword: z.string().min(1).max(30), why: z.string().max(200) })).min(1).max(8),
@@ -289,6 +313,7 @@ async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContex
     '',
     recent.keywords.length ? `## 최근에 쓴 검색어 (겹치지 않게)\n${recent.keywords.join(', ')}` : '',
     recent.titles.length ? `## 최근에 올린 상품 (비슷한 것 피하기)\n${recent.titles.map((t) => `- ${t}`).join('\n')}` : '',
+    clickLines(),
     '',
     '가장 잘 팔릴 것 같은 순서로 5개 내외를 준다.',
   ].filter((l) => l !== '').join('\n')
@@ -404,7 +429,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '',
     situation(ctx),
     '',
-    '리뷰가 많을수록, 쿠팡 검색 순위가 높을수록 많이 팔린 상품이다. [골드박스 특가]는 지금 쿠팡이 크게 할인 중인 인기 상품, [여성패션 베스트]·[생활용품 베스트]는 그 분야에서 지금 가장 많이 팔리는 순위다.',
+    '리뷰가 많을수록, 쿠팡 검색 순위가 높을수록 많이 팔린 상품이다. [골드박스 특가]는 오늘 쿠팡이 크게 할인 중인 인기 상품, [○○ 베스트]는 그 분야에서 지금 가장 많이 팔리는 순위다. 수수료는 링크를 누른 사람이 24시간 안에 산 물건 전부에서 나온다 — 눌러 보고 싶어지는 상품이 가장 좋다.',
     '지금 시기에 맞고, 이 계정 팔로워(20~30대, 일상·운동·작업·여행에 관심)에게 어울리고, 쓰임새가 한눈에 이해되고, 가격 부담이 적은 것을 우선한다.',
     '신선식품은 상하기 쉬워 Threads 추천으로는 덜 사니, 고르려면 지금 시기에 딱 맞을 때만 고른다.',
     '',
@@ -497,7 +522,7 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   // 검색어를 정해 주지 않았으면 쿠팡 베스트 목록도 후보로 본다 — 많이 팔리는 순위가 그대로 있다
   if (!opts.keyword?.trim() && client.discover) {
     // 패션 방향은 여성패션 베스트만 — 골드박스·생활용품 베스트에서 오는 물건이 섞이지 않게
-    for (const list of fashion ? (['fashion'] as BestList[]) : BEST_SOURCES) {
+    for (const list of BEST_BY_ANGLE[angle]) {
       const found = await client.discover(list).catch(() => [] as CoupangProduct[])
       searched.push(`${BEST_LISTS[list]} ${found.length}개`)
       found.forEach((product, i) => {
