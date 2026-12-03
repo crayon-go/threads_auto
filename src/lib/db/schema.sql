@@ -108,6 +108,20 @@ CREATE TABLE IF NOT EXISTS coupang_daily_report (
   fetched_at TEXT NOT NULL
 );
 
+-- 잘 읽히는 일반글 밑에 다는 관련 쿠팡 링크 (2026-12-03). 한 글은 한 번만 본다 — 달지 않은 글도 남긴다 (url NULL)
+CREATE TABLE IF NOT EXISTS coupang_related (
+  post_id      INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  sub_id       TEXT NOT NULL,           -- 링크 꼬리표 thr{글번호}
+  keyword      TEXT,
+  product_id   INTEGER,
+  title        TEXT,
+  url          TEXT,                    -- 단 링크. 달지 않았으면 NULL
+  line         TEXT,                    -- 링크 위 한 줄
+  reason       TEXT,                    -- 달거나 달지 않은 이유
+  link_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+  created_at   TEXT NOT NULL
+);
+
 -- 쿠팡파트너스 꼬리표(subId)별 실적 — 날짜·꼬리표마다. 꼬리표가 붙은 것만 Threads 쿠팡글의 링크다 (2026-12-03)
 CREATE TABLE IF NOT EXISTS coupang_subid_report (
   day        TEXT NOT NULL,

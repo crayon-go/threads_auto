@@ -67,9 +67,12 @@ export type MediaAssetRow = {
   import_fingerprint: string | null
 }
 
+/** 쿠팡글 상품 사진(category='coupang', coupang/photo.ts)은 사진 메뉴의 목록·집계에서 뺀다 — 사람이 넣은 사진이 아니다 */
+const NOT_COUPANG = "category IS NOT 'coupang'"
+
 export function listAssets(status?: AssetStatus[]): MediaAssetRow[] {
   const filter = status?.length ? ` AND status IN (${status.map(() => '?').join(',')})` : ''
-  return getDb().prepare(`SELECT * FROM media_assets WHERE deleted_at IS NULL${filter} ORDER BY id DESC`)
+  return getDb().prepare(`SELECT * FROM media_assets WHERE deleted_at IS NULL AND ${NOT_COUPANG}${filter} ORDER BY id DESC`)
     .all(...(status ?? [])) as MediaAssetRow[]
 }
 
@@ -80,7 +83,7 @@ export function listUsableAssets(kind?: MediaKind): MediaAssetRow[] {
 }
 
 export function countAssets(): Record<AssetStatus, number> {
-  const rows = getDb().prepare('SELECT status, COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL GROUP BY status')
+  const rows = getDb().prepare(`SELECT status, COUNT(*) AS c FROM media_assets WHERE deleted_at IS NULL AND ${NOT_COUPANG} GROUP BY status`)
     .all() as { status: AssetStatus; c: number }[]
   const out = { inbox: 0, reserved: 0, used: 0, missing: 0, rejected: 0 }
   for (const row of rows) out[row.status] = row.c

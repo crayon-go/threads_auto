@@ -14,7 +14,8 @@ export function mediaNavCounts(): MediaNavCounts {
       SUM(lib AND screen_state='blocked') AS blocked,
       SUM(deleted_at IS NULL AND set_aside_at IS NOT NULL) AS aside,
       SUM(deleted_at IS NOT NULL) AS archived
-    FROM (SELECT *, (deleted_at IS NULL AND set_aside_at IS NULL AND status IN ('inbox','reserved','missing','rejected')) AS lib FROM media_assets)`)
+    FROM (SELECT *, (deleted_at IS NULL AND set_aside_at IS NULL AND status IN ('inbox','reserved','missing','rejected')) AS lib FROM media_assets
+      WHERE category IS NOT 'coupang')`)
     .get() as Record<keyof MediaNavCounts, number | null>
   return {
     total: row.total ?? 0, scene: row.scene ?? 0, person: row.person ?? 0,

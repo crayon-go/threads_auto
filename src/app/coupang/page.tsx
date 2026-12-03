@@ -3,12 +3,12 @@ import { ArrowUpRight, BarChart3, ListChecks, ShoppingBag, Sparkles } from 'luci
 import { Alert, Badge, Card, CardTitle, EmptyState, PageHeader, Stat, StatusBadge } from '@/components/ui'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { coupangReady, coupangWork, listCoupangPosts, type CoupangListItem } from '@/lib/coupang/posts'
-import { COUPANG_HOOKS, type CoupangHook } from '@/lib/coupang/picker'
+import { COUPANG_HOOKS, COUPANG_TURNS, type CoupangHook } from '@/lib/coupang/picker'
 import { isMockMode } from '@/lib/env'
 import { getSettings, hasToken } from '@/lib/settings'
 import { formatSeoul, seoulDateKey, timeAgo } from '@/lib/time'
 import { CoupangCreateForm, CoupangRowActions, RefreshReportButton, RefreshWhileRunning } from './coupang-controls'
-import { coupangPerformance, type CoupangPerformance, type PostStats } from '@/lib/coupang/report'
+import { adaptiveFashionTurn, coupangClickRates, coupangPerformance, type CoupangPerformance, type PostStats, type RateGroup } from '@/lib/coupang/report'
 
 export const dynamic = 'force-dynamic'
 
@@ -98,6 +98,30 @@ function Row({ item, running, canPublish, stats }: { item: CoupangListItem; runn
 const won = (n: number) => `${n.toLocaleString('ko-KR')}원`
 
 /** 최근 30일 실적 — 막대는 날짜별 클릭, 막대 위 점은 그날 올린 쿠팡글 */
+/** 조회 1,000회당 클릭 — 무엇이 잘 눌리는지 (2026-12-03). 꼬리표가 붙은 링크부터 쌓인다 */
+function ClickRates() {
+  const rates = coupangClickRates()
+  const fashion = adaptiveFashionTurn(COUPANG_TURNS.fashion)
+  const rows: RateGroup[] = [...rates.angles, ...rates.photo, ...(rates.related.posts ? [rates.related] : [])]
+  if (!rows.length) return <p className="mt-3 text-xs text-muted-foreground">클릭률은 글 번호를 붙인 링크(12/3~)가 쌓이면 보입니다.</p>
+  return (
+    <div className="mt-3">
+      <p className="mb-1 text-xs font-semibold">조회 1,000회당 클릭</p>
+      <ul className="grid gap-1 text-xs sm:grid-cols-2">
+        {rows.map((g) => (
+          <li key={g.key} className="tnum flex justify-between gap-2 rounded-[var(--radius-sm)] bg-muted px-2 py-1">
+            <span>{g.label} <span className="text-muted-foreground">· 글 {g.posts}</span></span>
+            <span>{g.perK === null ? '조회 대기' : `${g.perK}회`} <span className="text-muted-foreground">({g.clicks}/{g.views.toLocaleString('ko-KR')})</span></span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-xs text-muted-foreground">
+        패션 쿠팡글 {fashion.turn.of}개 중 {fashion.turn.take}개{fashion.why ? ` — ${fashion.why}` : ' (기본, 클릭률이 쌓이면 자동 조정)'}
+      </p>
+    </div>
+  )
+}
+
 function PerformanceCard({ p, running, ready }: { p: CoupangPerformance; running: boolean; ready: boolean }) {
   const max = Math.max(1, ...p.days.map((d) => d.clicks))
   return (
@@ -110,8 +134,9 @@ function PerformanceCard({ p, running, ready }: { p: CoupangPerformance; running
       ) : (
         <>
           <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Stat label="클릭" value={p.totals.clicks} sub={p.ours.clicks || p.profile.clicks
-              ? [p.ours.clicks ? `쿠팡글 ${p.ours.clicks}` : '', p.profile.clicks ? `프로필 ${p.profile.clicks}` : ''].filter(Boolean).join(' · ') : undefined} />
+            <Stat label="클릭" value={p.totals.clicks} sub={p.ours.clicks || p.profile.clicks || p.related.clicks
+              ? [p.ours.clicks ? `쿠팡글 ${p.ours.clicks}` : '', p.related.clicks ? `관련 링크 ${p.related.clicks}` : '', p.profile.clicks ? `프로필 ${p.profile.clicks}` : '']
+                .filter(Boolean).join(' · ') : undefined} />
             <Stat label="주문" value={p.totals.orders} tone={p.totals.orders ? 'accent' : 'default'} />
             <Stat label="수익" value={won(p.totals.commission)} tone={p.totals.commission ? 'accent' : 'default'} />
             <Stat label="매출" value={won(p.totals.gmv)} />
@@ -126,6 +151,7 @@ function PerformanceCard({ p, running, ready }: { p: CoupangPerformance; running
             ))}
           </div>
           <p className="mt-1 flex justify-between text-[11px] text-muted-foreground"><span>{p.days[0]?.day}</span><span>{p.days.at(-1)?.day}</span></p>
+          <ClickRates />
           <p className="mt-2 text-xs text-muted-foreground">
             주황 점은 쿠팡글을 올린 날, 초록 막대는 주문이 난 날입니다. 합계에는 네이버 블로그·프로필 링크 실적도 들어갑니다.
             {p.fetchedAt ? ` · ${timeAgo(p.fetchedAt)} 받음` : ''}

@@ -22,6 +22,7 @@ import { nowIso, SQL_NOW } from '@/lib/time'
 import { getSettings } from '@/lib/settings'
 import { coupangApiConfigured } from './open-api'
 import { openCoupangClient, type CoupangClient } from './partners'
+import { bindCoupangPhoto, prepareCoupangPhoto, removeFiles, type PreparedPhoto } from './photo'
 import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
 import { seoulWeather } from './weather'
 
@@ -57,12 +58,23 @@ export function subIdFor(postId?: number): string {
   return postId ? `th${postId}` : `thm${Date.now().toString(36)}`
 }
 
-async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId: string }): Promise<CoupangPick> {
+/** 패션 쿠팡글은 상품 사진(모델 착용컷)을 본글에 붙인다 (2026-12-03, photo.ts). 다른 방향은 글만 — 클릭률을 비교해 본다 */
+export const PHOTO_ANGLES: ReadonlySet<CoupangAngle> = new Set(['fashion'])
+
+/** 테스트가 사진 받기를 바꾼다 */
+let preparePhoto: (url: string | undefined) => Promise<PreparedPhoto | null> = (url) => prepareCoupangPhoto(url)
+export function setCoupangPhotoPreparer(fn: ((url: string | undefined) => Promise<PreparedPhoto | null>) | null): void {
+  preparePhoto = fn ?? ((url) => prepareCoupangPhoto(url))
+}
+
+async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId: string }): Promise<{ pick: CoupangPick; photo: PreparedPhoto | null }> {
   // 날씨는 쿠팡에 묻기 전에 받는다 — 못 받으면 날씨 없이 고른다
   const weather = await seoulWeather()
   const client = await openClient()
   try {
-    return await pickCoupangProduct(client, { ...opts, weather })
+    const pick = await pickCoupangProduct(client, { ...opts, weather })
+    const photo = PHOTO_ANGLES.has(pick.angle) ? await preparePhoto(pick.product.image) : null
+    return { pick, photo }
   } finally {
     await client.close().catch(() => {})
   }
@@ -86,9 +98,10 @@ function saveProduct(postId: number, pick: CoupangPick): void {
 }
 
 /** 쿠팡글을 쓴 결과를 글에 담는다. 생성 차례를 쥔 채로만 쓴다 — 그 사이 사람이 고쳤으면 버린다. */
-function commit(postId: number, token: string, revision: number, pick: CoupangPick, status: 'pending' | 'approved'): boolean {
+function commit(postId: number, token: string, revision: number, { pick, photo }: { pick: CoupangPick; photo: PreparedPhoto | null }, status: 'pending' | 'approved'): boolean {
   const db = getDb()
-  return db.transaction(() => {
+  const removed: string[] = []
+  const ok = db.transaction(() => {
     if (!generationIsCurrent(postId, token, revision)) return false
     const res = db.prepare(`UPDATE posts SET text=@text, kind='coupang', status=@status, generated_by='ai', error=NULL,
         media_type='TEXT', link_attachment=NULL, topic_tag=NULL, point=@point, angle=NULL, voice=NULL,
@@ -98,8 +111,12 @@ function commit(postId: number, token: string, revision: number, pick: CoupangPi
       .run({ text: pick.text, point: `쿠팡 · ${pick.product.title}`.slice(0, 200), now: nowIso(), id: postId, token, revision, status })
     if (res.changes !== 1) return false
     saveProduct(postId, pick)
+    removed.push(...bindCoupangPhoto(postId, photo, pick.product.title))
     return true
   }).immediate()
+  // 못 쓴 사진 파일, 바꾼 상품의 예전 사진 파일
+  void removeFiles(ok ? removed : photo ? [photo.path] : [])
+  return ok
 }
 
 /** 쿠팡글을 쓰지 못한 슬롯은 일반글로 돌린다 — 이어서 일반 생성기가 채운다. */
@@ -128,10 +145,11 @@ export async function fillCoupangSlot(slot: PostRow, opts: { lastChance?: boolea
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
     const postAt = slot.scheduled_at ? new Date(slot.scheduled_at) : undefined
-    const pick = await withAiContext({ postId: slot.id }, () => pickWithClient({ postAt, subId: subIdFor(slot.id) }))
+    const picked = await withAiContext({ postId: slot.id }, () => pickWithClient({ postAt, subId: subIdFor(slot.id) }))
+    const { pick } = picked
     // 일반글과 같이 — 자동 게시 모드면 예약 시각에 올라가고, 아니면 승인 큐로 간다
     const status = getSettings().auto_publish ? 'approved' : 'pending'
-    if (!commit(slot.id, claim.token, claim.revision, pick, status)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
+    if (!commit(slot.id, claim.token, claim.revision, picked, status)) return { ok: false, error: '쓰는 동안 글이 바뀌어 버렸습니다.' }
     logInfo('coupang', `쿠팡글 #${slot.id}: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
     setLastError(null)
     return { ok: true }
@@ -154,12 +172,13 @@ export async function fillCoupangSlot(slot: PostRow, opts: { lastChance?: boolea
 export async function createCoupangPost(opts: { keyword?: string; angle?: CoupangAngle } = {}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
   if (!coupangReady()) return { ok: false, error: NO_KEY }
   try {
-    const pick = await withAiContext({}, () => pickWithClient({ ...opts, subId: subIdFor() }))
+    const { pick, photo } = await withAiContext({}, () => pickWithClient({ ...opts, subId: subIdFor() }))
     const id = getDb().transaction(() => {
       const draft = createDraft({ type: 'post', text: pick.text, media_type: 'TEXT', generated_by: 'ai' }, { forceStatus: 'pending' })
       if (!draft.ok) throw new Error(draft.error)
       getDb().prepare("UPDATE posts SET kind='coupang', point=? WHERE id=?").run(`쿠팡 · ${pick.product.title}`.slice(0, 200), draft.id)
       saveProduct(draft.id, pick)
+      bindCoupangPhoto(draft.id, photo, pick.product.title)
       return draft.id
     }).immediate()
     logInfo('coupang', `쿠팡글 #${id} (수동): ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
@@ -181,9 +200,9 @@ export async function repickCoupangPost(postId: number, opts: { keyword?: string
   const claim = beginGeneration(postId, post.content_revision)
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
-    const pick = await withAiContext({ postId }, () => pickWithClient({ ...opts, subId: subIdFor(postId) }))
+    const picked = await withAiContext({ postId }, () => pickWithClient({ ...opts, subId: subIdFor(postId) }))
     // 사람이 상품을 바꾼 글은 다시 보고 승인한다
-    if (!commit(postId, claim.token, claim.revision, pick, 'pending')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다. 다시 확인하세요.' }
+    if (!commit(postId, claim.token, claim.revision, picked, 'pending')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다. 다시 확인하세요.' }
     setLastError(null)
     return { ok: true }
   } catch (e) {
@@ -204,8 +223,9 @@ export async function refreshCoupangPost(post: PostRow): Promise<{ ok: true } | 
   const claim = beginGeneration(post.id, post.content_revision)
   if (!claim.ok) return { ok: false, error: claim.error }
   try {
-    const pick = await withAiContext({ postId: post.id }, () => pickWithClient({ postAt: new Date(), subId: subIdFor(post.id) }))
-    if (!commit(post.id, claim.token, claim.revision, pick, 'approved')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다.' }
+    const picked = await withAiContext({ postId: post.id }, () => pickWithClient({ postAt: new Date(), subId: subIdFor(post.id) }))
+    const { pick } = picked
+    if (!commit(post.id, claim.token, claim.revision, picked, 'approved')) return { ok: false, error: '고르는 동안 글이 바뀌었습니다.' }
     logInfo('coupang', `쿠팡글 #${post.id} 을 지금에 맞게 다시 골랐습니다: ${pick.product.title}`, { keyword: pick.keyword, url: pick.url })
     setLastError(null)
     return { ok: true }
@@ -249,6 +269,13 @@ export async function ensureCoupangLinks(): Promise<number> {
     logInfo('coupang', `쿠팡글 #${row.id} 에 링크 이어쓰기 #${child.id} 를 올립니다`)
   }
   return made
+}
+
+/** 잘 읽히는 일반글 밑에 관련 쿠팡 링크 — 하루 1개까지 (related.ts). 게시 주기마다 부른다 */
+export async function ensureRelatedLinks(): Promise<number> {
+  if (!coupangReady()) return 0
+  const { ensureRelatedLink } = await import('./related')
+  return ensureRelatedLink(openClient)
 }
 
 /* ── 쿠팡 메뉴 화면 ──────────────────────────────────────── */

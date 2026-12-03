@@ -28,6 +28,7 @@ import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } fr
 import { seasonalNotes, timeOfDayNote } from './season'
 import { takeTurn } from '@/lib/services/turns'
 import { GOLDBOX_PAGE } from './open-api'
+import { adaptiveFashionTurn } from './report'
 
 export type CoupangAngle = 'crew' | 'daily' | 'fashion'
 
@@ -87,14 +88,24 @@ export const COUPANG_HOOKS = {
     label: '비교·선택',
     guide: '첫 줄은 두 선택지를 놓고 묻는 질문이다 (예: "전기요 vs 전기장판, 자취방이면 뭐가 나을까"). 본문에서 이 상품 쪽 장점을 짧게 말하고, 끝에서 사람들 생각을 묻는다.',
   },
+  // 2026-12-03 적극 전략 ④ — 선물 글은 받는 사람이 아니라 사는 사람이 누른다. 선물 시기(계절 달력에 '선물' 이 있을 때)에만 쓴다
+  gift: {
+    label: '선물 고르기',
+    guide: '첫 줄은 누군가에게 줄 선물을 고르는 고민이다 (예: "연말에 동기들 선물 3만원 안쪽으로 뭐가 좋을까", "크리스마스 선물 고민하는 사람 손"). ' +
+      '본문에서 이 상품이 선물로 왜 괜찮은지 짧게 말하고(받는 사람이 부담 없는지, 실용적인지), 끝에서 사람들은 뭘 주는지 묻는다. 가격 숫자는 쓰지 않는다.',
+  },
 } as const
 
 export type CoupangHook = keyof typeof COUPANG_HOOKS
 export const COUPANG_HOOK_KEYS = Object.keys(COUPANG_HOOKS) as CoupangHook[]
 
-/** 이번 글의 훅. 승무원 팁은 승무원 방향 글에만, 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다 */
-export function pickHook(angle: CoupangAngle, recentHooks: string[], random = Math.random): CoupangHook {
-  const allowed = COUPANG_HOOK_KEYS.filter((h) => angle === 'crew' || h !== 'crew_tip')
+/**
+ * 이번 글의 훅. 승무원 팁은 승무원 방향 글에만, 선물 고르기는 선물 시기에만. 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다.
+ * 선물 시기에는 최근 두 글에 선물 훅이 없으면 선물 훅을 쓴다 — 쿠팡글 셋에 하나꼴 (2026-12-03 적극 전략 ④)
+ */
+export function pickHook(angle: CoupangAngle, recentHooks: string[], random = Math.random, giftSeason = false): CoupangHook {
+  if (giftSeason && !recentHooks.slice(0, 2).includes('gift')) return 'gift'
+  const allowed = COUPANG_HOOK_KEYS.filter((h) => (angle === 'crew' || h !== 'crew_tip') && h !== 'gift')
   const fresh = allowed.filter((h) => !recentHooks.slice(0, 2).includes(h))
   const pool = fresh.length ? fresh : allowed
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))]
@@ -500,16 +511,17 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export function pickAngle(history: Pick<CoupangTurnHistory, 'angles'>): CoupangAngle {
+export function pickAngle(history: Pick<CoupangTurnHistory, 'angles'>, fashionTurn: { take: number; of: number } = COUPANG_TURNS.fashion): CoupangAngle {
   // 패션 차례를 먼저 보고, 아니면 패션이 아닌 글 사이에서 승무원 차례를 본다
-  if (takeTurn(history.angles.map((a) => a === 'fashion'), COUPANG_TURNS.fashion)) return 'fashion'
+  if (takeTurn(history.angles.map((a) => a === 'fashion'), fashionTurn)) return 'fashion'
   return takeTurn(history.angles.filter((a) => a !== 'fashion').map((a) => a === 'crew'), COUPANG_TURNS.crew) ? 'crew' : 'daily'
 }
 
 export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; weather?: string | null; subId?: string } = {}): Promise<CoupangPick> {
   const ctx: PickContext = { postAt: opts.postAt ?? new Date(), weather: opts.weather ?? null }
   const turns = coupangTurnHistory()
-  const angle: CoupangAngle = opts.angle ?? pickAngle(turns)
+  // 패션 몫은 쌓인 클릭률로 조정된다 (report.ts adaptiveFashionTurn — 데이터가 모자라면 기본 5개 중 3개)
+  const angle: CoupangAngle = opts.angle ?? pickAngle(turns, adaptiveFashionTurn(COUPANG_TURNS.fashion).turn)
   const fashion = angle === 'fashion'
   const recent = recentPicks()
   // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다
@@ -559,7 +571,8 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const half = Math.ceil(PICK_RULES.shortlist / 2)
   const shortlist = [...fromSearch.slice(0, fromBest.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
     .slice(0, PICK_RULES.shortlist)
-  const hook = pickHook(angle, recent.hooks)
+  const giftSeason = seasonalNotes(seoulDateKey(ctx.postAt)).some((n) => n.includes('선물'))
+  const hook = pickHook(angle, recent.hooks, Math.random, giftSeason)
   const photos = fashion ? await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] })) : undefined
   const chosen = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos)
   const tag = opts.subId ? { subId: opts.subId } : undefined

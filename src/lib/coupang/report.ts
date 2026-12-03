@@ -113,6 +113,8 @@ export type CoupangPerformance = {
   ours: { clicks: number; orders: number; commission: number }
   /** 프로필 링크(꼬리표 thprofile)의 몫 */
   profile: { clicks: number; orders: number; commission: number }
+  /** 일반글 밑 관련 링크(꼬리표 thr…)의 몫 */
+  related: { clicks: number; orders: number; commission: number }
   fetchedAt: string | null
   /** 우리 쿠팡글 상품 중 주문이 난 것 */
   products: (ProductReport & { postId: number | null })[]
@@ -133,13 +135,64 @@ export function coupangPerformance(days = 30): CoupangPerformance {
     FROM coupang_subid_report s LEFT JOIN coupang_posts c ON c.sub_id=s.sub_id
     WHERE s.day >= ? AND s.sub_id LIKE 'th%' GROUP BY s.sub_id`).all(from) as { subId: string; postId: number | null; clicks: number; orders: number; commission: number }[]
   const sum = (list: typeof subRows) => list.reduce((t, r) => ({ clicks: t.clicks + r.clicks, orders: t.orders + r.orders, commission: t.commission + r.commission }), { clicks: 0, orders: 0, commission: 0 })
-  const ours = sum(subRows.filter((r) => r.subId !== PROFILE_SUB_ID))
+  const ours = sum(subRows.filter((r) => r.subId !== PROFILE_SUB_ID && !r.subId.startsWith('thr')))
   const profile = sum(subRows.filter((r) => r.subId === PROFILE_SUB_ID))
+  const related = sum(subRows.filter((r) => r.subId.startsWith('thr')))
   const byPost: Record<number, PostStats> = {}
   for (const r of subRows) if (r.postId !== null) byPost[r.postId] = { clicks: r.clicks, orders: r.orders, commission: r.commission }
   const fetchedAt = (db.prepare('SELECT MAX(fetched_at) AS at FROM coupang_daily_report').get() as { at: string | null }).at
   const products = db.prepare(`SELECT r.product_id AS productId, r.title, r.clicks, r.orders, r.gmv, r.commission, c.post_id AS postId
     FROM coupang_product_report r LEFT JOIN coupang_posts c ON c.product_id=r.product_id
     ORDER BY r.commission DESC`).all() as (ProductReport & { postId: number | null })[]
-  return { days: list, totals, ours, profile, fetchedAt, products, byPost }
+  return { days: list, totals, ours, profile, related, fetchedAt, products, byPost }
+}
+
+/* ── 클릭률 — 무엇이 잘 눌리는지 (2026-12-03 적극 전략 ③) ──────────────── */
+
+export type RateGroup = { key: string; label: string; posts: number; views: number; clicks: number; perK: number | null }
+
+/** 꼬리표가 붙은 링크(2026-12-03~)만 센다. 조회는 본글의 마지막 지표, 클릭은 꼬리표 합계. 조회 1,000회당 클릭 */
+type Tagged = { postId: number; angle: string | null; hook: string | null; photo: boolean; views: number; clicks: number }
+
+function taggedPosts(): Tagged[] {
+  return getDb().prepare(`SELECT c.post_id AS postId, c.angle, c.hook, (p.media_type<>'TEXT') AS photo,
+      COALESCE((SELECT MAX(views) FROM post_metrics m WHERE m.post_id=c.post_id), 0) AS views,
+      COALESCE((SELECT SUM(clicks) FROM coupang_subid_report s WHERE s.sub_id=c.sub_id), 0) AS clicks
+    FROM coupang_posts c JOIN posts p ON p.id=c.post_id
+    WHERE c.sub_id IS NOT NULL AND p.status='published'`).all()
+    .map((r) => ({ ...(r as Tagged), photo: Boolean((r as { photo: number }).photo) }))
+}
+
+function group(rows: Tagged[], key: string, label: string): RateGroup {
+  const views = rows.reduce((n, r) => n + r.views, 0)
+  const clicks = rows.reduce((n, r) => n + r.clicks, 0)
+  return { key, label, posts: rows.length, views, clicks, perK: views > 0 ? Math.round((clicks * 10_000) / views) / 10 : null }
+}
+
+const ANGLE_NAMES: Record<string, string> = { fashion: '패션', daily: '일상', crew: '승무원 경험' }
+
+export function coupangClickRates(): { angles: RateGroup[]; photo: RateGroup[]; related: RateGroup } {
+  const rows = taggedPosts()
+  const angles = Object.entries(ANGLE_NAMES).map(([k, label]) => group(rows.filter((r) => r.angle === k), k, label)).filter((g) => g.posts)
+  const photo = [group(rows.filter((r) => r.photo), 'photo', '사진 붙임'), group(rows.filter((r) => !r.photo), 'text', '글만')].filter((g) => g.posts)
+  const rel = getDb().prepare(`SELECT r.post_id AS postId, COALESCE((SELECT MAX(views) FROM post_metrics m WHERE m.post_id=r.post_id), 0) AS views,
+      COALESCE((SELECT SUM(clicks) FROM coupang_subid_report s WHERE s.sub_id=r.sub_id), 0) AS clicks
+    FROM coupang_related r WHERE r.url IS NOT NULL`).all() as { views: number; clicks: number }[]
+  const related = group(rel.map((r) => ({ postId: 0, angle: null, hook: null, photo: false, ...r })), 'related', '일반글 밑 관련 링크')
+  return { angles, photo, related }
+}
+
+/**
+ * 패션 몫을 클릭률로 조정한다 — 패션·비패션 모두 꼬리표 붙은 글이 5개 이상, 조회 합이 1,000 이상일 때만.
+ * 패션이 1.5배 넘게 잘 눌리면 5개 중 4개, 0.67배 아래면 5개 중 2개, 그 사이면 기본 5개 중 3개.
+ */
+export function adaptiveFashionTurn(base: { take: number; of: number }): { turn: { take: number; of: number }; why: string | null } {
+  const rows = taggedPosts()
+  const f = group(rows.filter((r) => r.angle === 'fashion'), 'f', '')
+  const o = group(rows.filter((r) => r.angle !== 'fashion'), 'o', '')
+  if (f.posts < 5 || o.posts < 5 || f.views < 1000 || o.views < 1000 || f.perK === null || o.perK === null) return { turn: base, why: null }
+  const ratio = o.perK === 0 ? (f.perK > 0 ? Infinity : 1) : f.perK / o.perK
+  if (ratio >= 1.5) return { turn: { take: 4, of: 5 }, why: `패션 클릭률이 다른 쿠팡글의 ${ratio === Infinity ? '여러' : ratio.toFixed(1)}배라 5개 중 4개로` }
+  if (ratio <= 0.67) return { turn: { take: 2, of: 5 }, why: `패션 클릭률이 다른 쿠팡글의 ${ratio.toFixed(1)}배라 5개 중 2개로` }
+  return { turn: base, why: null }
 }

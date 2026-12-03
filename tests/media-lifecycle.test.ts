@@ -207,6 +207,16 @@ afterEach(() => {
   expect(mock.forbidden).toEqual([])
 })
 
+describe('coupang product photos (2026-12-03)', () => {
+  it('keeps coupang product photos out of the photo menu, its counts and the usable pool', () => {
+    const id = addAsset('coupang.jpg')
+    db.prepare("UPDATE media_assets SET subject=NULL, category='coupang', status='reserved', used_by_post_id=? WHERE id=?").run(addPost(), id)
+    expect(manager.listAssets().map((a) => a.id)).not.toContain(id)
+    expect(manager.countAssets().reserved).toBe(0)
+    expect(manager.listUsableAssets('image').map((a) => a.id)).not.toContain(id)
+  })
+})
+
 describe('priority photos (2026-11-25)', () => {
   it('reserves priority photos first, the earliest marked first, and keeps the old order when none is marked', async () => {
     const [a, b, c, d] = ['a.png', 'b.png', 'c.png', 'd.png'].map((name) => addAsset(name))

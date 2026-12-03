@@ -20,7 +20,7 @@ import { isClaudeConfigured } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
 import { isMockMode, isPostAutomationEnabled } from '@/lib/env'
 import { generateNewPost } from '@/lib/services/content-generator'
-import { ensureCoupangLinks, fillCoupangSlot } from '@/lib/coupang/posts'
+import { ensureCoupangLinks, ensureRelatedLinks, fillCoupangSlot } from '@/lib/coupang/posts'
 import { recoverStuckGeneration } from '@/lib/services/generation-recovery'
 import { planToday, PLAN_BUFFER_MINUTES } from '@/lib/scheduler/planner'
 import { GENERATION_WINDOW, generationSlotTiming } from '@/lib/scheduler/generation-window'
@@ -349,6 +349,10 @@ export async function publishDue(): Promise<void> {
   kickPublishQueue()
   // 올라간 쿠팡글에 링크 이어쓰기가 빠졌으면 (게시 직후 처리가 끊긴 경우) 여기서 챙긴다
   await ensureCoupangLinks().catch((error) => logError('coupang', '링크 이어쓰기를 만들지 못했습니다', { error }))
+  // 잘 읽히는 일반글 밑에 관련 쿠팡 링크 (2026-12-03, 하루 1개까지) — 게시 자동화가 켜져 있고 API 중단이 아닐 때만
+  if (postsOn && !apiPause('publish')) {
+    await ensureRelatedLinks().catch((error) => logError('coupang', '관련 쿠팡 링크를 달지 못했습니다', { error }))
+  }
 }
 
 /* ── 4. media-scanner ─────────────────────────────────────── */

@@ -486,6 +486,12 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'coupang_posts', 'extra_url', 'TEXT')
   },
+  // 64) 잘 읽히는 일반글 밑에 다는 관련 쿠팡 링크 (2026-12-03). 한 글은 한 번만 본다 — 달지 않은 글도 행을 남긴다 (url NULL)
+  (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS coupang_related (post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+      sub_id TEXT NOT NULL, keyword TEXT, product_id INTEGER, title TEXT, url TEXT, line TEXT, reason TEXT,
+      link_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL, created_at TEXT NOT NULL)`)
+  },
 ]
 
 function applySchema(db: Database.Database) {
