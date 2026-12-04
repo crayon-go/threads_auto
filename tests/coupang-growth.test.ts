@@ -35,7 +35,7 @@ const client = (found: CoupangProduct[]): CoupangClient & { subIds: (string | un
   }
   return c
 }
-const writeAnswer = { pick: 0, reason: '핏이 예쁘다', text: '연말 모임 뭐 입지 고민인 사람 🙋‍♀️\n바디라인 니트 원피스 하나면 끝 ✨\n다들 모임룩 뭐 입어요? 링크는 댓글 👇' }
+const writeAnswer = { pick: 0, reason: '핏이 예쁘다', text: '연말 모임 뭐 입지 고민인 사람 🙋‍♀️\n바디라인 니트 원피스 하나면 끝 ✨\n다들 모임룩 뭐 입어요? 링크는 댓글 👇', photo_ok: true }
 
 let dir: string
 const saved = { a: process.env.COUPANG_ACCESS_KEY, s: process.env.COUPANG_SECRET_KEY }
@@ -108,6 +108,23 @@ describe('② the product photo goes on fashion coupang posts', () => {
     const after = getPost(fashion.id)!
     expect(['TEXT', 'IMAGE']).toContain(after.media_type)
     expect((db.prepare("SELECT COUNT(*) AS n FROM media_assets WHERE subject='coupang'").get() as { n: number }).n).toBeLessThanOrEqual(before.n)
+  })
+
+  it('keeps the post text-only when the AI sees a studio or foreign-model photo (2026-12-04)', async () => {
+    mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, o: { toolName?: string }) =>
+      o.toolName === 'coupang_keywords' ? { keywords: [{ keyword: '여성 데일리 니트', why: '연말' }] } : { ...writeAnswer, photo_ok: false })
+    posts.setCoupangClientFactory(async () => client([product(6)]))
+    const prepare = vi.fn(fakePhoto)
+    posts.setCoupangPhotoPreparer(prepare)
+    const made = await posts.createCoupangPost({ angle: 'fashion' })
+    if (!made.ok) throw new Error(made.error)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(getPost(made.id)?.media_type).toBe('TEXT')
+    const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
+    expect(write[0]).toContain('**동양인(한국인) 모델**의 사진을 먼저 고른다')
+    expect(write[0]).toContain('흰·회색 단색 배경의 스튜디오 사진')
+    const keywords = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')!
+    expect(keywords[0]).toContain('"데일리" 를 넣는다')
   })
 
   it('writes the coupang post text-only when the photo cannot be fetched', async () => {

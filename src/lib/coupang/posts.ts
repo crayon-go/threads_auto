@@ -73,7 +73,8 @@ async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; po
   const client = await openClient()
   try {
     const pick = await pickCoupangProduct(client, { ...opts, weather })
-    const photo = PHOTO_ANGLES.has(pick.angle) ? await preparePhoto(pick.product.image) : null
+    // 동양인 모델·일상 사진이라고 AI 가 본 것만 본글 사진으로 (2026-12-04 사용자: 스튜디오·외국인 사진이 인위적이다)
+    const photo = PHOTO_ANGLES.has(pick.angle) && pick.photoOk ? await preparePhoto(pick.product.image) : null
     return { pick, photo }
   } finally {
     await client.close().catch(() => {})

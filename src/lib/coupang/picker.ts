@@ -60,6 +60,8 @@ export type CoupangPick = {
   subId?: string
   /** 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 링크. 못 만들면 없다 */
   extraUrl?: string
+  /** 대표 사진을 본글 사진으로 써도 되는지 — 동양인 모델·일상 사진 (2026-12-04). 패션만 */
+  photoOk?: boolean
 }
 
 /**
@@ -306,6 +308,8 @@ const KEYWORD_RULES: Record<'goods' | 'fashion', string[]> = {
     '- 지금 계절·날씨에 바로 꺼내 입을 여성 의류가 1순위다 (추워지면 니트·니트 원피스·아우터, 운동하는 사람에게는 레깅스·트레이닝 셋업)',
     '- 쿠팡 검색어는 "여성 바디라인 니트 원피스", "여성 슬림핏 터틀넥", "여성 골지 크롭 니트"처럼 여성 + 핏(슬림·바디라인·크롭·골지) + 종류로 구체적으로 쓴다 — 그래야 모델이 입은 사진의 상품이 나온다. "오버핏", "루즈핏" 은 검색어에 넣지 않는다',
     '- 지금 시기(연말 모임, 데이트, 여행, 새해 운동 같은 생활 흐름)에 입을 일이 생기는 옷',
+    // 2026-12-04 사용자: 스튜디오·외국인 모델 사진이 인위적이다 — 국내 쇼핑몰의 데일리룩 사진이 많이 나오는 검색어로
+    '- 국내 여성 쇼핑몰의 데일리룩처럼 동양인 모델이 일상에서 찍은 사진이 많이 나오게, 검색어 몇 개에는 "데일리" 를 넣는다 (예: "여성 데일리 골지 니트")',
     '- 1~6만원대에 부담 없이 사는 옷. 명품·고가 브랜드는 피한다',
   ],
 }
@@ -343,6 +347,8 @@ const Written = z.object({
   pick: z.number().int().min(0),
   reason: z.string().min(1).max(300),
   text: z.string().min(20).max(450),
+  /** 고른 상품의 대표 사진을 본글 사진으로 써도 되는지 (패션만) — 동양인 모델·일상 사진일 때만 true */
+  photo_ok: z.boolean().optional(),
 })
 
 const WRITE_SCHEMA = {
@@ -351,6 +357,7 @@ const WRITE_SCHEMA = {
     pick: { type: 'integer', description: '고른 상품의 번호 (후보 목록의 #)' },
     reason: { type: 'string', description: '이 상품을 고른 이유 한두 문장 (관리 화면에서 사람이 본다)' },
     text: { type: 'string', description: 'Threads 첫 글 본문' },
+    photo_ok: { type: 'boolean', description: '패션 상품이면: 고른 상품의 대표 사진이 동양인 모델이 일상에서 찍은 자연스러운 사진이라 본글 사진으로 써도 되면 true. 스튜디오·인위적·외국인 모델이면 false' },
   },
   required: ['pick', 'reason', 'text'],
 }
@@ -458,9 +465,15 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
       photos.images.length
         ? `- 후보의 대표 사진 ${photos.images.length}장이 이 글 앞에 붙어 있다. 순서대로 ${photos.index.map((i) => `#${i}`).join(', ')} 의 사진이다. 사진이 없는 후보는 제목만 보고 판단한다.`
         : '- 후보 사진을 받지 못했다. 제목만 보고 판단한다.',
-      '- 대표 사진이 링크 카드로 그대로 보인다. 스타일리시한 여성 모델이 직접 입고 있어 핏과 몸 라인이 예쁘게 드러나는 사진의 상품을 먼저 고른다. ' +
+      '- 대표 사진이 링크 카드로, 사진이 괜찮으면 본글 사진으로도 그대로 보인다. 스타일리시한 여성 모델이 직접 입고 있어 핏과 몸 라인이 예쁘게 드러나는 사진의 상품을 먼저 고른다. ' +
         '같은 조건이면 더 몸에 붙는 핏(바디라인·슬림·크롭)이 앞이고, 오버핏·박스핏으로 몸 라인이 가려지는 옷은 뒤로 미룬다.',
+      // 2026-12-04 사용자: "상품 이미지가 너무 인위적이야. 외국인 사진이 별로야. 동양인 모델, 스튜디오 말고 일상 사진이 좋겠어"
+      '- **동양인(한국인) 모델**의 사진을 먼저 고른다. 외국인 모델 사진은 뒤로 미룬다.',
+      '- **일상에서 찍은 듯한 자연스러운 사진**(거리, 카페, 집, 거울 셀카처럼 생활 배경)을 먼저 고른다. ' +
+        '흰·회색 단색 배경의 스튜디오 사진, 보정이 과해 인위적인 사진, 합성한 듯한 사진은 뒤로 미룬다.',
       '- 옷만 펼쳐 놓거나 걸어 둔 사진, 마네킹, 남성 모델, 글자가 가득한 광고 이미지인 상품은 뒤로 미룬다.',
+      '- photo_ok: 고른 상품의 대표 사진이 동양인 모델이 일상 배경에서 찍은 자연스러운 사진이면 true, 스튜디오·인위적·외국인 모델·옷만 있는 사진이면 false. ' +
+        'false 면 본글은 글만 올리고 사진은 링크 카드로만 보인다. 사진을 보지 못했으면 false.',
       '- 선정적으로 보이는 사진(속옷 차림, 과한 노출)은 고르지 않는다.',
       '',
     ] : []),
@@ -504,7 +517,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     ].join('\n'), EMOJI_SCHEMA, Emojified, { toolName: 'coupang_emoji', system, maxTokens: 2048 }), 3, { patient: true })
     if (coupangTextProblems(fixed.text).length < problems.length) text = fixed.text.trim()
   }
-  return { ...candidates[out.pick], reason: out.reason.trim(), text }
+  return { ...candidates[out.pick], reason: out.reason.trim(), text, photoOk: out.photo_ok === true }
 }
 
 /**
@@ -583,5 +596,5 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
     return undefined
   }) : undefined
   return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text,
-    ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
+    photoOk: fashion && chosen.photoOk, ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
 }
