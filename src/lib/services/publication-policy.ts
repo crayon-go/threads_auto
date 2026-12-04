@@ -64,6 +64,9 @@ export function publicationGate(post: PostRow, now = new Date(), opts: { manual?
     AND (publication_uncertain=1 OR (COALESCE(threads_container_id,'')<>'' AND COALESCE(container_fingerprint,'')='')) LIMIT 1`).get(post.id)) {
     return { kind: 'wait', message: '이전 본글의 게시 결과가 불명확해 추가 본글 게시를 보류합니다. 실제 게시 여부를 먼저 확인하세요.' }
   }
+  // 사람이 직접 누른 게시는 하루 상한·최소 간격을 보지 않는다 (2026-12-04 사용자: "상한에 도달하든 말든 내가 직접 게시 눌렀으면
+  // 내가 우선이 되어야 하는 거 아니야?"). 상한·간격은 스케줄러가 알아서 올리는 글의 규칙이다. 위의 게시 중·결과 불명확 확인은 그대로다
+  if (opts.manual) return null
   const count = db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE id<>@id AND type='post' AND status='published'
     AND ${sqlTime('published_at')}>=julianday(@start) AND ${sqlTime('published_at')}<julianday(@end)`)
     .get({ id: post.id, start: toIso(seoulToUtc(local.date, 0, 0)), end: toIso(seoulToUtc(local.date, 24, 0)) }) as { n: number }

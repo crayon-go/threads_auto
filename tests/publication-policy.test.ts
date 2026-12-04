@@ -259,6 +259,27 @@ describe('account and feed limits', () => {
     }
   })
 
+  it('lets a post a person publishes by hand go past the daily cap and the minimum gap (2026-12-04)', async () => {
+    published(nowIso())
+    setSetting('posts_per_day_max', 1)
+    setSetting('min_gap_minutes', 120)
+    const auto = draft()
+    // 스케줄러가 올리는 글은 그대로 막힌다
+    expect(await publishPost(auto, 0)).toMatchObject({ ok: false, retryable: true })
+    expectNoApi()
+    // 사람이 누른 게시는 상한·간격을 넘어 올라간다
+    expect(await finish(publishPost(auto, 0, { manual: true }))).toMatchObject({ ok: true })
+    expect(api.publishContainer).toHaveBeenCalledTimes(1)
+  })
+
+  it('still holds a hand-published post while another publication is unresolved', async () => {
+    const unknown = draft()
+    db.prepare("UPDATE posts SET status='failed', publication_uncertain=1 WHERE id=?").run(unknown)
+    const id = draft()
+    expect(await publishPost(id, 0, { manual: true })).toMatchObject({ ok: false })
+    expectNoApi()
+  })
+
   it('does not count replies, continuations or unposted rows toward feed limits', async () => {
     published(nowIso(), 'reply')
     published(nowIso(), 'self_thread')
