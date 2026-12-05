@@ -113,6 +113,15 @@ describe('image preparation with synthetic buffers and a mocked filesystem', () 
     expect(disk.files.get('/synthetic/large.png')).toEqual(bytes)
   })
 
+  it('always re-saves image-edit inputs, even a JPEG already within limits', async () => {
+    // 2026-12-06 — 폭이 딱 1440px 인 JPEG 를 그대로 보냈다가 편집 API 가 400 으로 거절했다
+    disk.files.set('/synthetic/fits.jpg', await image(1440, 1080, 'jpeg'))
+    expect((await prepareImage('/synthetic/fits.jpg', '/synthetic/output')).created).toBe(false)
+    const edit = await prepareForImageEdit('/synthetic/fits.jpg', '/synthetic/output')
+    expect(edit).toMatchObject({ created: true, info: { width: 1440, height: 1080, format: 'jpeg' } })
+    expect(edit.path).not.toBe('/synthetic/fits.jpg')
+  })
+
   it('corrects a mismatched extension even without resizing', async () => {
     disk.files.set('/synthetic/wrong.png', await image(640, 480))
     const result = await prepareImage('/synthetic/wrong.png', '/synthetic/output')

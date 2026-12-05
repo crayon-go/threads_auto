@@ -307,11 +307,16 @@ export async function phoneFinish(input: Buffer, width: number, random: () => nu
  * gpt-image-2 입력용으로 맞춘다.
  * 문서 기준: PNG/JPG (WEBP 불가), 25MB 이하. 큰 이미지는 비용·시간만 늘어난다.
  */
+/**
+ * 이미지 편집 API 에 보낼 사진 — 규격에 맞아도 항상 표준 JPEG 로 다시 저장한다 (2026-12-06).
+ * 폭이 딱 1440px 이라 그대로 보낸 사진 셋이 "Invalid image file or mode for image 1"(400)로 거절됐다. 셋 다 편집 프로그램이
+ * 남긴 APP13(Photoshop)·APP1·APP2 구역이 붙어 있었고, 다시 저장해 보낸 사진은 같은 시각에 성공했다. 다시 저장하면 그 구역이 지워진다.
+ */
 export async function prepareForImageEdit(
   filePath: string,
   outDir: string,
 ): Promise<PreparedImage> {
-  return prepareImage(filePath, outDir, { maxWidth: 1440, maxBytes: 20 * 1024 * 1024 })
+  return prepareImage(filePath, outDir, { maxWidth: 1440, maxBytes: 20 * 1024 * 1024, reencode: true })
 }
 
 /**

@@ -135,10 +135,10 @@ describe('image decode resource bounds', () => {
     const paths = gates.map((_, i) => `/synthetic/source-${i}.jpg`)
     const calls = [
       readImageInfo(paths[0]),
-      prepareForImageEdit(paths[1], '/synthetic/out'),
+      prepareImage(paths[1], '/synthetic/out', { maxWidth: 1440 }),
       prepareImage(paths[2], '/synthetic/out'),
       readImageInfo(paths[3]),
-      prepareForImageEdit(paths[4], '/synthetic/out'),
+      prepareImage(paths[4], '/synthetic/out', { maxWidth: 1440 }),
     ]
     const outcomes = Promise.allSettled(calls)
     try {
@@ -190,7 +190,7 @@ describe('image decode resource bounds', () => {
     const activeSettled = vi.fn()
     const active = Promise.allSettled([
       readImageInfo('/synthetic/active.jpg').finally(activeSettled),
-      prepareForImageEdit('/synthetic/active.jpg', '/synthetic/out').finally(activeSettled),
+      prepareImage('/synthetic/active.jpg', '/synthetic/out', { maxWidth: 1440 }).finally(activeSettled),
     ])
     const waitingSettled = vi.fn()
     const waiting = Promise.allSettled(Array.from({ length: 8 }, (_, i) =>

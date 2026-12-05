@@ -62,6 +62,7 @@ next-env.d.ts
 /media/origin/*
 # 이미지 생성(/studio) 결과와 업로드 원본. 사용자 사진이라 커밋하지 않는다.
 /media/studio/*
+/media/coupang/*
 !/media/*/.gitkeep
 /certificates
 .playwright-mcp/
