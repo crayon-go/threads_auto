@@ -723,3 +723,12 @@ describe("slots follow the flags set at planning time (2026-11-28 'N days, M pos
     expect(perPostChance({ ...base, posts_per_day_min: 1, posts_per_day_max: 1 }, 1, 5)).toBe(1)
   })
 })
+
+it('does not send a post to review for what the photo shows — photo screening already judged it (2026-12-05)', async () => {
+  await generateDraftText({})
+  const [prompt, json, , options] = fake.ai.mock.calls.at(-1) as [string, { properties: Record<string, { description: string }> }, unknown, { system?: string }]
+  const all = `${prompt}\n${options?.system ?? ''}`
+  expect(all).toContain('사진 속에 보이는 것(로고, 브랜드, 비행기 등록번호, 번호판, 간판, 명찰, 배경)은 사진 검사가 이미 본 것이라 검토 사유가 아니다')
+  expect(all).toContain('시리즈 지시가 권한 자기소개(직업병, 자주 하는 말, 특이사항 같은 것)를 쓴 것도 검토 사유가 아니다')
+  expect(json.properties.needs_review.description).toContain('사진 검사가 보므로 사유가 아니다')
+})
