@@ -3,7 +3,7 @@ import { db } from './setup'
 
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 
-const { isUniformPhoto, nextMilestone, shariDue, shariSeries, shariTag, UNIFORM_CATEGORIES } = await import('@/lib/services/shari-series')
+const { isUniformPhoto, nextMilestone, shariSeries, shariTag, UNIFORM_CATEGORIES } = await import('@/lib/services/shari-series')
 const { PERSON_GROUPS } = await import('../src/lib/media/categories')
 const { planToday } = await import('@/lib/scheduler/planner')
 const { setSettings } = await import('@/lib/settings')
@@ -29,13 +29,21 @@ describe('스하리 프로젝트 series', () => {
     expect(shariSeries().instruction).toContain('1. 드디어 500명 넘었다 스하리 남겨줘')
   })
 
-  it('posts once every N days', () => {
-    const dayStart = Date.parse('2026-01-14T15:00:00Z')
-    expect(shariDue(2, dayStart)).toBe(true)
+  it('places M posts over N days, counting the days before', async () => {
+    vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
+    const plan = async (settings: Record<string, number>) => {
+      db.prepare("DELETE FROM posts WHERE text=''").run()
+      setSettings({ posts_per_day_min: 5, posts_per_day_max: 5, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60,
+        coupang_every_days: 0, cabin_every_days: 0, last_planned_date: '', ...settings })
+      await planToday()
+      return db.prepare("SELECT COUNT(*) FROM posts WHERE kind='shari' AND text=''").pluck().get()
+    }
+    expect(await plan({ shari_every_days: 0, shari_count: 1 })).toBe(0)
+    expect(await plan({ shari_every_days: 1, shari_count: 2 })).toBe(2)
     db.prepare("INSERT INTO posts(type,status,text,kind,published_at) VALUES ('post','published','어제 스하리','shari','2026-01-14T03:00:00Z')").run()
-    expect(shariDue(2, dayStart)).toBe(false)
-    expect(shariDue(1, dayStart)).toBe(true)
-    expect(shariDue(0, dayStart)).toBe(false)
+    // 2일에 1개 — 어제 올렸으니 오늘은 쉰다. 2일에 3개 — 이틀 몫 3개 중 어제 1개, 오늘 2개
+    expect(await plan({ shari_every_days: 2, shari_count: 1 })).toBe(0)
+    expect(await plan({ shari_every_days: 2, shari_count: 3 })).toBe(2)
   })
 
   it('puts one series slot at lunch or in the evening in the daily plan', async () => {

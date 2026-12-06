@@ -91,10 +91,3 @@ export function shariSeries(opts: { photo?: boolean } = {}): ShariSeries {
   return { followers, target, tag: shariTag(target), instruction }
 }
 
-/** 오늘 스하리 글 자리를 만들어야 하는지 — N일에 한 번. 최근 N-1일 안(오늘 포함)에 스하리 글이 있으면 쉰다 */
-export function shariDue(everyDays: number, dayStart: number): boolean {
-  if (!Number.isInteger(everyDays) || everyDays < 1) return false
-  const since = new Date(dayStart - (everyDays - 1) * 86_400_000).toISOString()
-  return !getDb().prepare(`SELECT 1 FROM posts WHERE type='post' AND kind='shari' AND status<>'rejected'
-    AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?) LIMIT 1`).get(since)
-}

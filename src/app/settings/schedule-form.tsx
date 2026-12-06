@@ -173,33 +173,13 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                 <NDays label="질문글" name="question" every={settings.question_every_days} count={settings.question_count} />
                 <NDays label="승무원 소재 글" name="crew" hint="일반글 중 승무원 시절 이야기. 반응이 가장 좋은 소재입니다"
                   every={settings.crew_every_days} count={settings.crew_count} />
-                <Field label="스하리 프로젝트 글" htmlFor="shari_every_days" hint="팔로워 1000명 단위 목표로 '스하리 1000명 프로젝트' 태그를 달아 점심 전후·저녁에 올립니다">
-                  <Select id="shari_every_days" name="shari_every_days" defaultValue={String(settings.shari_every_days)}>
-                    <option value="0">끔</option>
-                    <option value="1">매일</option>
-                    <option value="2">2일에 1번</option>
-                    <option value="3">3일에 1번</option>
-                  </Select>
-                </Field>
-                <Field label="기내 TMI 시리즈" htmlFor="cabin_every_days" hint="손님은 잘 모르는 기내 디테일 하나를 글만으로 올립니다. 소재가 떨어지면 쉽니다">
-                  <Select id="cabin_every_days" name="cabin_every_days" defaultValue={String(settings.cabin_every_days)}>
-                    <option value="0">끔</option>
-                    <option value="1">매일</option>
-                    <option value="2">2일에 1번</option>
-                    <option value="3">3일에 1번</option>
-                  </Select>
-                </Field>
-                <Field label="쿠팡글" htmlFor="coupang_every_days" hint="하루 글 수 안에서 날짜에 고르게 나눕니다. 시간대는 위 쿠팡 카드에">
-                  <div className="flex gap-2">
-                    <Select id="coupang_every_days" name="coupang_every_days" defaultValue={String(settings.coupang_every_days)}>
-                      <option value="0">끔</option>
-                      {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n}일에</option>)}
-                    </Select>
-                    <Select id="coupang_count" name="coupang_count" aria-label="쿠팡글 개수" defaultValue={String(settings.coupang_count)}>
-                      {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}개</option>)}
-                    </Select>
-                  </div>
-                </Field>
+                {/* 스하리·기내 TMI 도 'N일에 M개' (2026-12-06 사용자 — 'N일에 한 번' 드롭다운 하나였다) */}
+                <NDays label="스하리 프로젝트 글" name="shari" hint="팔로워 1000명 단위 목표로 '스하리 1000명 프로젝트' 태그를 달아 점심 전후·저녁에 올립니다"
+                  every={settings.shari_every_days} count={settings.shari_count} />
+                <NDays label="기내 TMI 시리즈" name="cabin" hint="손님은 잘 모르는 기내 디테일 하나를 글만으로 올립니다. 소재가 떨어지면 쉽니다"
+                  every={settings.cabin_every_days} count={settings.cabin_count} />
+                <NDays label="쿠팡글" name="coupang" hint="하루 글 수 안에서 날짜에 고르게 나눕니다. 시간대는 위 쿠팡 카드에"
+                  every={settings.coupang_every_days} count={settings.coupang_count} />
               </div>
             </Section>
 
@@ -385,7 +365,7 @@ function HourBar({ start, end }: { start: number; end: number }) {
 }
 
 /** 'N일에 M개' 입력 — 일수 0 이면 끈다 (쿠팡글과 같은 모양) */
-function NDays({ label, name, hint, every, count }: { label: string; name: 'media' | 'question' | 'crew'; hint?: string; every: number; count: number }) {
+function NDays({ label, name, hint, every, count }: { label: string; name: 'media' | 'question' | 'crew' | 'shari' | 'cabin' | 'coupang'; hint?: string; every: number; count: number }) {
   return (
     <Field label={label} htmlFor={`${name}_every_days`} hint={hint}>
       <div className="flex gap-2">

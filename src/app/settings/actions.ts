@@ -31,10 +31,11 @@ const scheduleSchema = z
     // 쿠팡글 — N일에 M개. 일수 0 = 끔
     coupang_every_days: integer(0, 7),
     coupang_count: integer(1, 5),
-    // 0 = 끔, 1~3 = N일에 한 번
-    shari_every_days: z.enum(['0', '1', '2', '3']).transform(Number),
-    // 기내 TMI 시리즈 — 0 = 끔, 1~3 = N일에 한 번
-    cabin_every_days: z.enum(['0', '1', '2', '3']).transform(Number),
+    // 스하리 프로젝트·기내 TMI 시리즈 — N일에 M개 (2026-12-06 'N일에 한 번' 에서 바꿈). 일수 0 = 끔
+    shari_every_days: integer(0, 7),
+    shari_count: integer(1, 5),
+    cabin_every_days: integer(0, 7),
+    cabin_count: integer(1, 5),
     auto_publish: checkbox,
     image_variation_enabled: checkbox,
     image_variation_prompt: z.string().trim().max(4000),

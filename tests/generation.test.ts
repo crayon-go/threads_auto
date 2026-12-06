@@ -716,11 +716,13 @@ describe("slots follow the flags set at planning time (2026-11-28 'N days, M pos
   })
 
   it('turns N days, M posts into a per-post chance for posts without flags', () => {
-    const base = { posts_per_day_min: 4, posts_per_day_max: 6, coupang_every_days: 2, coupang_count: 3, shari_every_days: 2, cabin_every_days: 3 }
+    const base = { posts_per_day_min: 4, posts_per_day_max: 6, coupang_every_days: 2, coupang_count: 3, shari_every_days: 2, shari_count: 1, cabin_every_days: 3, cabin_count: 1 }
     // 하루 글 5개 - 쿠팡 1.5 - 스하리 0.5 - 기내 0.33 = 일반 2.67개, 3일에 4개(하루 1.33개) → 0.5
     expect(perPostChance(base, 3, 4)).toBeCloseTo(0.5, 2)
     expect(perPostChance(base, 0, 4)).toBe(0)
     expect(perPostChance({ ...base, posts_per_day_min: 1, posts_per_day_max: 1 }, 1, 5)).toBe(1)
+    // 스하리를 2일에 2개로 — 일반글이 하루 0.5개 줄어 2.17개 → 0.62
+    expect(perPostChance({ ...base, shari_count: 2 }, 3, 4)).toBeCloseTo(0.615, 2)
   })
 })
 

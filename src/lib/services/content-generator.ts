@@ -112,12 +112,12 @@ export type PostAngle = keyof typeof ANGLES
  * 'N일에 M개' 를 글 하나의 확률로 — 계획이 자리를 정해 두지 않은 글(직접 만든 글, 예전 예약 자리)에 쓴다.
  * 하루에 M/N 개를, 하루 일반글 수(하루 글 수에서 쿠팡·스하리·기내 TMI 를 뺀 것)로 나눈다.
  */
-export function perPostChance(settings: Pick<Settings, 'posts_per_day_min' | 'posts_per_day_max' | 'coupang_every_days' | 'coupang_count' | 'shari_every_days' | 'cabin_every_days'>,
+export function perPostChance(settings: Pick<Settings, 'posts_per_day_min' | 'posts_per_day_max' | 'coupang_every_days' | 'coupang_count' | 'shari_every_days' | 'shari_count' | 'cabin_every_days' | 'cabin_count'>,
   everyDays: number, count: number): number {
   if (!(everyDays >= 1) || !(count >= 1)) return 0
   const per = (every: number, n = 1) => every >= 1 ? n / every : 0
   const normal = (settings.posts_per_day_min + settings.posts_per_day_max) / 2
-    - per(settings.coupang_every_days, settings.coupang_count) - per(settings.shari_every_days) - per(settings.cabin_every_days)
+    - per(settings.coupang_every_days, settings.coupang_count) - per(settings.shari_every_days, settings.shari_count) - per(settings.cabin_every_days, settings.cabin_count)
   return Math.min(1, Math.max(0, (count / everyDays) / Math.max(1, normal)))
 }
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { CABIN_TOPICS, cabinDue, cabinSeries, unusedCabinTopics } from '../src/lib/services/cabin-series'
+import { CABIN_TOPICS, cabinSeries, cabinTopicsLeft, unusedCabinTopics } from '../src/lib/services/cabin-series'
 import { planToday } from '@/lib/scheduler/planner'
 import { getSettings, setSettings } from '@/lib/settings'
 import { db } from './setup'
@@ -49,15 +49,33 @@ describe('cabin TMI series (2026-11-19)', () => {
     expect(unusedCabinTopics().some((t) => t.key === 'life_vest')).toBe(true)
   })
 
-  it('is due every N days and rests when the topics run out', () => {
-    expect(cabinDue(2, dayStart)).toBe(true)
-    post('cabin', '어제 올린 시리즈 글', 1)
-    expect(cabinDue(2, dayStart)).toBe(false)
-    expect(cabinDue(1, dayStart)).toBe(true)
-    expect(cabinDue(0, dayStart)).toBe(false)
+  it('counts the topics left and rests when they run out', async () => {
+    expect(cabinTopicsLeft()).toBe(CABIN_TOPICS.length)
     setSettings({ cabin_series_log: JSON.stringify(CABIN_TOPICS.map((t, i) => ({ post: 1000 + i, key: t.key }))) })
-    expect(cabinDue(1, dayStart)).toBe(false)
+    expect(cabinTopicsLeft()).toBe(0)
     expect(cabinSeries(post('cabin', ''))).toBeNull()
+    // 소재가 없으면 'N일에 M개' 몫이 있어도 자리를 만들지 않는다
+    vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 7, active_hours_end: 24, min_gap_minutes: 60,
+      coupang_every_days: 0, shari_every_days: 0, cabin_every_days: 1, cabin_count: 2, last_planned_date: '' })
+    await planToday()
+    expect(db.prepare("SELECT COUNT(*) FROM posts WHERE kind='cabin' AND scheduled_at IS NOT NULL").pluck().get()).toBe(0)
+  })
+
+  it('places M series slots over N days — the evening slot first, the rest spread over the day', async () => {
+    vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
+    setSettings({ posts_per_day_min: 4, posts_per_day_max: 4, active_hours_start: 7, active_hours_end: 24, min_gap_minutes: 60,
+      coupang_every_days: 0, shari_every_days: 0, cabin_every_days: 2, cabin_count: 3, evening_slot: true, last_planned_date: '' })
+    await planToday()
+    // 2일에 3개 — 첫날 ceil(3/2)=2개
+    const rows = db.prepare("SELECT kind, scheduled_at FROM posts WHERE type='post' AND scheduled_at IS NOT NULL ORDER BY scheduled_at").all() as { kind: string | null; scheduled_at: string }[]
+    expect(rows).toHaveLength(4)
+    const cabin = rows.filter((r) => r.kind === 'cabin').map((r) => {
+      const kst = new Date(new Date(r.scheduled_at).getTime() + 9 * 3_600_000)
+      return kst.getUTCHours() * 60 + kst.getUTCMinutes()
+    })
+    expect(cabin).toHaveLength(2)
+    expect(cabin.some((m) => m >= 20 * 60 && m <= 22 * 60 + 30)).toBe(true)
   })
 
   it('takes the evening slot of the day plan as a text-only series post', async () => {

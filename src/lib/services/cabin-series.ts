@@ -113,19 +113,12 @@ export function unusedCabinTopics(): Topic[] {
   return CABIN_TOPICS.filter((t) => !used.has(t.key) && !texts.some((text) => t.match.test(text)))
 }
 
-/** 오늘 기내 TMI 자리를 만들어야 하는지 — N일에 한 번. 최근 N-1일 안(오늘 포함)에 있으면 쉰다. 소재가 떨어지면 쉰다 */
-export function cabinDue(everyDays: number, dayStart: number): boolean {
-  if (!Number.isInteger(everyDays) || everyDays < 1) return false
-  const since = new Date(dayStart - (everyDays - 1) * 86_400_000).toISOString()
-  if (getDb().prepare(`SELECT 1 FROM posts WHERE type='post' AND kind='cabin' AND status<>'rejected'
-    AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?) LIMIT 1`).get(since)) return false
+/** 남은 기내 TMI 소재 수 — 계획 때 부른다. 떨어졌거나 얼마 안 남았으면 경고를 남긴다 (몇 개 놓을지는 planner.ts 가 'N일에 M개' 로 정한다) */
+export function cabinTopicsLeft(): number {
   const left = unusedCabinTopics().length
-  if (left === 0) {
-    logWarn('scheduler', '기내 TMI 시리즈의 소재가 떨어져 오늘은 자리를 만들지 않았습니다. 소재를 보충해야 합니다.')
-    return false
-  }
-  if (left <= 3) logWarn('scheduler', `기내 TMI 시리즈의 소재가 ${left}개 남았습니다. 보충할 때가 됐습니다.`)
-  return true
+  if (left === 0) logWarn('scheduler', '기내 TMI 시리즈의 소재가 떨어져 오늘은 자리를 만들지 않았습니다. 소재를 보충해야 합니다.')
+  else if (left <= 3) logWarn('scheduler', `기내 TMI 시리즈의 소재가 ${left}개 남았습니다. 보충할 때가 됐습니다.`)
+  return left
 }
 
 /**
