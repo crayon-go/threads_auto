@@ -29,10 +29,12 @@ vi.mock('@/lib/redact', () => ({ sanitizeText: (value: string, secrets: string[]
 const fetchLocal = vi.fn<typeof fetch>()
 const switchAccount = () => setSettings({ threads_access_token: 'replacement-synthetic-token', threads_user_id: 'account-b', token_credential_revision: 1 })
 const response = (name: string, value: number) => new Response(JSON.stringify({ data: [{ name, total_value: { value } }] }))
-function published(mediaId = '1001') {
+function published(mediaId = '1001', opts: { daysAgo?: number; type?: 'post' | 'reply' } = {}) {
   return Number(db.prepare(`INSERT INTO posts(type,status,text,threads_media_id,published_at)
-    VALUES ('post','published','Synthetic post',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`).run(mediaId).lastInsertRowid)
+    VALUES (?,'published','Synthetic post',?,strftime('%Y-%m-%dT%H:%M:%SZ','now',?))`)
+    .run(opts.type ?? 'post', mediaId, `-${opts.daysAgo ?? 0} days`).lastInsertRowid)
 }
+const measured = (postId: number) => db.prepare('INSERT INTO post_metrics(post_id, views) VALUES (?, 1)').run(postId)
 
 beforeEach(() => {
   setSettings({ threads_user_id: 'account-a' })
@@ -183,7 +185,8 @@ it('orders snapshots chronologically across legacy, ISO and offset timestamps, b
 })
 
 it('rotates the bounded post collection across cycles even when the first 40 have no metrics', async () => {
-  for (let i = 0; i < 45; i++) published(String(1000 + i))
+  // 먼저 볼 기간(3일)이 지난 글만 — 순환만 본다
+  for (let i = 0; i < 45; i++) published(String(1000 + i), { daysAgo: 10 })
   const ordinary = fetchLocal.getMockImplementation()!
   fetchLocal.mockImplementation(async (...args) => {
     const url = new URL(String(args[0]))
@@ -200,9 +203,38 @@ it('rotates the bounded post collection across cycles even when the first 40 hav
   expect(db.prepare('SELECT * FROM post_metrics').all()).toEqual([])
 })
 
+it('collects recent posts and unmeasured recent replies before the rotation, without moving its cursor', async () => {
+  for (let i = 0; i < 20; i++) published(String(2000 + i), { daysAgo: 10 }) // 순환 몫
+  const oldReply = published('3000', { type: 'reply', daysAgo: 1 })
+  measured(oldReply) // 지표가 있는 최근 답글은 순환에서만 본다
+  published('3001', { type: 'reply', daysAgo: 1 })
+  measured(published('4000', { daysAgo: 2 })) // 지표가 있어도 최근 본글은 매번 본다
+  published('4001', { daysAgo: 1 })
+  published('5000', { daysAgo: 5 }) // 먼저 볼 기간이 지난 본글
+  await collectMetrics()
+  const first = hooks.afterMedia.mock.calls.map(([id]) => id)
+  // 지표 없는 본글 → 지표 있는 본글 → 지표 없는 답글, 그다음 순환(최신순)
+  expect(first.slice(0, 3)).toEqual(['4001', '4000', '3001'])
+  expect(first.slice(3)).toEqual(['3000', '5000', ...Array.from({ length: 20 }, (_, i) => String(2019 - i))])
+  // 커서는 순환의 마지막 글에 있다 — 먼저 본 글로 옮겨지지 않는다
+  const cursor = JSON.parse((db.prepare("SELECT value FROM work_state WHERE key='metrics_post_cursor'").get() as { value: string }).value)
+  expect(cursor.id).toBe(Number(db.prepare("SELECT id FROM posts WHERE threads_media_id='2000'").pluck().get()))
+})
+
+it('keeps rotation slots when many recent posts need collection', async () => {
+  for (let i = 0; i < 35; i++) published(String(6000 + i), { daysAgo: 1 })
+  for (let i = 0; i < 15; i++) published(String(7000 + i), { daysAgo: 10 })
+  await collectMetrics()
+  const ids = hooks.afterMedia.mock.calls.map(([id]) => id)
+  expect(ids).toHaveLength(40)
+  expect(ids.slice(0, 30)).toEqual(Array.from({ length: 30 }, (_, i) => String(6034 - i)))
+  // 남은 10자리는 순환 — 먼저 보지 못한 최근 글부터 최신순
+  expect(ids.slice(30)).toEqual([...['6004', '6003', '6002', '6001', '6000'], ...Array.from({ length: 5 }, (_, i) => String(7014 - i))])
+})
+
 it('starts a fresh post rotation for changed credentials and malformed cursors', async () => {
-  published('1001')
-  const latest = published('1002')
+  published('1001', { daysAgo: 10 })
+  const latest = published('1002', { daysAgo: 10 })
   await collectMetrics()
   db.prepare("UPDATE work_state SET value=json_set(value,'$.id',?) WHERE key='metrics_post_cursor'").run(latest)
   switchAccount()

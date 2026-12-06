@@ -226,20 +226,52 @@ function postCursor(credential: InsightsCredential): { time: number | null; id: 
   return { time: null, id: 0 }
 }
 
-/** 지표를 갱신할 게시물. 이어쓰기·답글도 포함한다 — 어느 형태가 잘 먹혔는지 비교해야 한다. */
-function recentPublishedPosts(credential: InsightsCredential): TargetPost[] {
+const TARGET_WHERE = `status='published' AND publication_uncertain=0 AND COALESCE(threads_media_id,'')<>'' AND threads_removed_at IS NULL`
+
+/**
+ * 먼저 볼 게시물 (2026-12-06) — 올라간 지 PRIORITY_DAYS 안의 본글, 그리고 같은 기간의 아직 지표가 없는 이어쓰기·답글.
+ * 순환만 하던 때는 30일치 848개(그중 답글 694개)를 40개씩 돌아서 새 본글이 첫 지표를 받기까지 닷새 가까이 걸렸다.
+ * 그동안 쿠팡 클릭률·패션 몫 조정이 조회수를 못 받아 멈춰 있었다.
+ * 값이 영영 안 오는 글이 자리를 계속 차지하지 않게 기간을 짧게 두고, 순환 몫(POST_LIMIT - PRIORITY_LIMIT 이상)은 남긴다.
+ */
+const PRIORITY_DAYS = 3
+const PRIORITY_LIMIT = 30
+
+function priorityPosts(): TargetPost[] {
+  return getDb()
+    .prepare(
+      `SELECT id, threads_media_id, ${sqlTime('published_at')} AS published_time FROM posts p
+        WHERE ${TARGET_WHERE} AND ${sqlTime('published_at')} >= julianday('now', @since)
+          AND (type='post' OR NOT EXISTS (SELECT 1 FROM post_metrics m WHERE m.post_id=p.id))
+        ORDER BY CASE WHEN type<>'post' THEN 2 WHEN EXISTS (SELECT 1 FROM post_metrics m WHERE m.post_id=p.id) THEN 1 ELSE 0 END,
+          published_time DESC, id DESC
+        LIMIT @limit`,
+    )
+    .all({ since: `-${PRIORITY_DAYS} days`, limit: PRIORITY_LIMIT }) as TargetPost[]
+}
+
+/** 차례로 돌며 볼 게시물 — 30일 안의 전부를 커서 다음부터. 이어쓰기·답글도 포함한다 (어느 형태가 잘 먹혔는지 비교해야 한다) */
+function rotationPosts(credential: InsightsCredential, skip: number[], limit: number): TargetPost[] {
+  if (limit <= 0) return []
   const cursor = postCursor(credential)
   return getDb()
     .prepare(
       `SELECT id, threads_media_id, ${sqlTime('published_at')} AS published_time FROM posts
-        WHERE status='published' AND publication_uncertain=0 AND COALESCE(threads_media_id,'')<>'' AND threads_removed_at IS NULL
-          AND ${sqlTime('published_at')} >= julianday('now', @since)
+        WHERE ${TARGET_WHERE} AND ${sqlTime('published_at')} >= julianday('now', @since)
+          AND id NOT IN (SELECT value FROM json_each(@skip))
         ORDER BY CASE WHEN @time IS NULL OR ${sqlTime('published_at')} < @time
           OR (${sqlTime('published_at')} = @time AND id < @id) THEN 0 ELSE 1 END,
           published_time DESC,id DESC
         LIMIT @limit`,
     )
-    .all({ since: `-${POST_LOOKBACK_DAYS} days`, time: cursor.time, id: cursor.id, limit: POST_LIMIT }) as TargetPost[]
+    .all({ since: `-${POST_LOOKBACK_DAYS} days`, skip: JSON.stringify(skip), time: cursor.time, id: cursor.id, limit }) as TargetPost[]
+}
+
+/** 이번에 지표를 볼 게시물 — 먼저 볼 것, 남은 자리는 차례로 */
+function targetPosts(credential: InsightsCredential): (TargetPost & { rotation: boolean })[] {
+  const first = priorityPosts()
+  const rest = rotationPosts(credential, first.map((p) => p.id), POST_LIMIT - first.length)
+  return [...first.map((p) => ({ ...p, rotation: false })), ...rest.map((p) => ({ ...p, rotation: true }))]
 }
 
 /**
@@ -302,7 +334,7 @@ async function collectMetricsImpl(): Promise<CollectResult> {
     return result
   }
 
-  const posts = recentPublishedPosts(credential)
+  const posts = targetPosts(credential)
   const insert = getDb().prepare(
     `INSERT INTO post_metrics (post_id, taken_at, views, likes, replies, reposts, quotes, shares)
      VALUES (@post_id, ${SQL_NOW}, @views, @likes, @replies, @reposts, @quotes, @shares)`,
@@ -316,7 +348,8 @@ async function collectMetricsImpl(): Promise<CollectResult> {
       if (pause) { result.errors.push(pause.message); result.blocked = pause.reason === 'access'; break }
       // Persist attempts, not just successes: empty/error-only posts must not keep
       // older posts outside the first 40 forever. Resume chronologically, then wrap.
-      getDb().prepare('INSERT INTO work_state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      // 커서는 차례로 돈 게시물만 옮긴다 — 먼저 본 글이 순환 위치를 건너뛰게 하지 않는다
+      if (post.rotation) getDb().prepare('INSERT INTO work_state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
         .run(POST_CURSOR_KEY, JSON.stringify({ time: post.published_time, id: post.id, userId: credential.userId, revision: credential.revision }))
       const insights = await getMediaInsights(post.threads_media_id, { expectedCredential: credential })
       fetched = true
