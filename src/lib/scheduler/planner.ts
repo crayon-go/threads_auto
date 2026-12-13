@@ -4,6 +4,7 @@ import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { createDraft } from '@/lib/services/composer'
 import { pickCoupangMinutes, shariWindows } from '@/lib/coupang/timing'
 import { cabinTopicsLeft } from '@/lib/services/cabin-series'
+import { MAX_COUPANG_PER_DAY } from '@/lib/feed-cap'
 import { getSettings, setSetting } from '@/lib/settings'
 import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/time'
 
@@ -212,6 +213,7 @@ export async function planToday(): Promise<void> {
     }) as { scheduled_at: string | null; published_at: string | null; kind: string | null }[]
 
     let count = 0
+    let normalToday = 0
     let coupangToday = 0
     let shariToday = 0
     let cabinToday = 0
@@ -226,6 +228,7 @@ export async function planToday(): Promise<void> {
       if (isToday(scheduled) || isToday(published)) {
         count++
         if (row.kind === 'coupang') coupangToday++
+        else normalToday++
         if (row.kind === 'shari') shariToday++
         if (row.kind === 'cabin') cabinToday++
       }
@@ -236,22 +239,29 @@ export async function planToday(): Promise<void> {
       }
     }
 
-    const need = Math.max(0, Math.min(target, max) - count)
+    // 2026-12-13 대개편: 하루 글 수(min~max)는 일상글 수다. 쿠팡글은 'N일에 M개' 로 따로 놓는다 (사용자: "쿠팡글 10건을 기본으로
+    // 올리고 그 사이사이에 일상글"). 예전에는 쿠팡글이 하루 글 수 안에 들어 있었다
+    const need = Math.max(0, Math.min(target, max) - normalToday)
     const startMin = Math.max(startHour * 60, Math.ceil((now.getTime() - dayStart) / 60_000) + PLAN_BUFFER_MINUTES)
     const endMin = endHour * 60 - 1
-    // 쿠팡글은 사람들이 많이 볼 시간대(timing.ts)에 먼저 놓고, 남은 자리를 일반글로 채운다
+    // 쿠팡글은 사람들이 많이 볼 시간대(timing.ts)에 먼저 놓는다. 시간대 창은 하루 8자리 안팎이라 그보다 많으면 남은 쿠팡글을
+    // 하루에 고르게 펼친다 (22:30 까지, 모자라면 끝 시각까지). 그 다음 남은 자리를 일반글로 채운다
     const gap = Math.max(1, gapMin)
-    const coupangMinutes = pickCoupangMinutes({
-      count: coupangShare({ everyDays: settings.coupang_every_days, count: settings.coupang_count, dayStart, todayCoupang: coupangToday, max: need }),
+    const coupangWanted = coupangShare({ everyDays: settings.coupang_every_days, count: settings.coupang_count, dayStart,
+      todayCoupang: coupangToday, max: MAX_COUPANG_PER_DAY })
+    const peakCoupang = pickCoupangMinutes({
+      count: coupangWanted,
       weekend: isWeekend(dayKey),
       earliest: startMin,
       latest: endMin,
       fits: (minute, chosen) => [...taken, ...chosen].every((t) => Math.abs(t - minute) >= gap),
     })
+    const coupangMinutes = [...peakCoupang, ...pickSpreadMinutes({ startMin, endMin: Math.min(endMin, EVENING_SLOT.to), lateEndMin: endMin,
+      count: coupangWanted - peakCoupang.length, gapMin, taken: [...taken, ...peakCoupang] })].sort((a, b) => a - b)
     // 스하리 프로젝트 글 — N일에 M개, 점심 전후·저녁에 (2026-11-10. 2026-12-06 'N일에 한 번' 에서 'N일에 M개' 로)
     const weekend = isWeekend(dayKey)
     const shariCount = nDayShare({ everyDays: settings.shari_every_days, count: settings.shari_count, today: shariToday,
-      max: need - coupangMinutes.length, pastByDay: pastByDay("kind='shari'", settings.shari_every_days, dayStart) })
+      max: need, pastByDay: pastByDay("kind='shari'", settings.shari_every_days, dayStart) })
     const shariMinutes = shariCount > 0
       ? pickCoupangMinutes({
         count: shariCount,
@@ -264,7 +274,7 @@ export async function planToday(): Promise<void> {
       : []
     // 저녁 고정 자리 (2026-11-19 사용자) — 20~24시 글이 댓글이 가장 많았다(평균 26개). 일반글·스하리 글이 저녁 창에
     // 하나도 없으면 일반글 한 자리를 먼저 거기에 놓는다. 쿠팡글은 반응이 적어 세지 않는다
-    const normalCount = need - coupangMinutes.length - shariMinutes.length
+    const normalCount = need - shariMinutes.length
     const inEvening = (m: number) => m >= EVENING_SLOT.from && m <= EVENING_SLOT.to
     const eveningTaken = rows.some((row) => {
       if (row.kind === 'coupang') return false
@@ -334,10 +344,10 @@ export async function planToday(): Promise<void> {
     const coupang = coupangMinutes.length
     const shari = shariMinutes.length
 
-    if (times.length < need) {
-      logWarn('scheduler', `오늘(${dayKey}) 예약 ${need}개 중 ${times.length}개만 배치했습니다. 남은 시간대에 최소 ${gapMin}분 간격을 확보할 수 없습니다.`)
+    if (times.length < need + coupangWanted) {
+      logWarn('scheduler', `오늘(${dayKey}) 예약 ${need + coupangWanted}개 중 ${times.length}개만 배치했습니다. 남은 시간대에 최소 ${gapMin}분 간격을 확보할 수 없습니다.`)
     }
-    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 ${target}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}${shari ? ` (스하리 프로젝트 ${shari}개)` : ''}${cabinMinutes.size ? ` (기내 TMI ${cabinMinutes.size}개)` : ''}`, { times })
+    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 일상글 ${target}개 + 쿠팡글 ${coupangWanted + coupangToday}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}${shari ? ` (스하리 프로젝트 ${shari}개)` : ''}${cabinMinutes.size ? ` (기내 TMI ${cabinMinutes.size}개)` : ''}`, { times })
     setSetting('last_planned_date', dayKey)
     setSetting('last_planned_target', target)
   }).immediate()

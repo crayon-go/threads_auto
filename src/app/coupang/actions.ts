@@ -1,6 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { COUPANG_ANGLES } from '@/lib/coupang/angles'
 import { z } from 'zod'
 import { coupangWork, runCoupangTask } from '@/lib/coupang/posts'
 
@@ -22,7 +23,7 @@ function refresh() {
 
 const createSchema = z.object({
   keyword: z.string().trim().max(30).optional(),
-  angle: z.enum(['auto', 'crew', 'daily', 'fashion']).default('auto'),
+  angle: z.enum(['auto', ...COUPANG_ANGLES]).default('auto'),
 })
 
 /** 쿠팡글 하나를 지금 만든다 (예약 없이 승인 큐로). 상품을 고르고 글을 쓰느라 1분 안팎 걸려서 뒤에서 돈다. */
@@ -34,7 +35,7 @@ export async function createCoupangPostAction(_prev: CoupangActionResult | null,
   const started = runCoupangTask({ type: 'create', keyword: keyword || undefined, angle: angle === 'auto' ? undefined : angle })
   if (!started) return BUSY
   refresh()
-  return { ok: true, message: '상품을 고르고 있습니다. 1분 안팎 걸립니다.' }
+  return { ok: true, message: '상품을 고르고 후킹 이미지를 만들고 있습니다. 2~3분 걸립니다.' }
 }
 
 /** 쿠팡 실적(최근 30일)을 지금 받아 온다 */
@@ -54,5 +55,5 @@ export async function repickCoupangPostAction(postId: number, keyword: string): 
   const started = runCoupangTask({ type: 'repick', postId, keyword: keyword.trim() || undefined })
   if (!started) return BUSY
   refresh()
-  return { ok: true, message: '다른 상품을 고르고 있습니다. 1분 안팎 걸립니다.' }
+  return { ok: true, message: '다른 상품을 고르고 후킹 이미지를 만들고 있습니다. 2~3분 걸립니다.' }
 }

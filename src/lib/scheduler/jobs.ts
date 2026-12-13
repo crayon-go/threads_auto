@@ -14,6 +14,7 @@
  * 5. API 대기·차단은 작업 사이에 공유한다. 인증·권한 문제는 일반 성공 응답만으로 풀지 않는다.
  */
 import { logError, logInfo, logWarn } from '@/lib/activity-log'
+import { feedDailyMax } from '@/lib/feed-cap'
 import { apiPause } from '@/lib/api-block'
 import { isAzureImageConfigured } from '@/lib/clients/azure-image'
 import { isClaudeConfigured } from '@/lib/clients/claude'
@@ -98,7 +99,8 @@ const COUPANG_LAST_CHANCE_MINUTES = 10
  * @returns 넘으면 사유, 아니면 null
  */
 export function dailyCapReached(slot: Pick<PostRow, 'id' | 'scheduled_at'>): string | null {
-  const max = getSettings().posts_per_day_max
+  // 일상글 최대 + 쿠팡글 하루 몫 (2026-12-13 대개편 — 둘을 따로 센다)
+  const max = feedDailyMax(getSettings())
   const at = parseDbTime(slot.scheduled_at) ?? new Date()
   const day = seoulDateKey(at)
   const start = toIso(seoulToUtc(day, 0, 0))

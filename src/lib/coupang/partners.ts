@@ -36,16 +36,13 @@ export type CoupangProduct = {
  */
 export const BEST_LISTS = {
   goldbox: '골드박스 특가',
-  fashion: '여성패션 베스트',
-  living: '생활용품 베스트',
-  // 2026-12-03 넓힘 — 젊은 여성 팔로워가 누를 만한 분야. 수수료는 어느 분야든 3% 로 같다 (주문 실적 실측)
-  beauty: '뷰티 베스트',
-  sports: '스포츠·레저 베스트',
-  home: '홈인테리어 베스트',
+  // 2026-12-13 대개편: 쿠팡파트너스 전문, 육아·식품 위주 — 의류·생활용품·뷰티 베스트는 뺐다
+  baby: '출산·유아동 베스트',
+  food: '식품 베스트',
 } as const
 export type BestList = keyof typeof BEST_LISTS
 
-const BEST_CATEGORY: Record<Exclude<BestList, 'goldbox'>, number> = { fashion: 1001, living: 1014, beauty: 1010, sports: 1017, home: 1015 }
+const BEST_CATEGORY: Record<Exclude<BestList, 'goldbox'>, number> = { baby: 1011, food: 1012 }
 
 /** 상품 고르기가 쓰는 쿠팡 창구. 테스트·mock 모드에서는 가짜를 꽂는다. */
 export type CoupangClient = {

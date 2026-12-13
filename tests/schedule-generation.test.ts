@@ -26,6 +26,8 @@ beforeEach(() => {
   fake.usable.mockReset().mockReturnValue([])
   setSetting('last_planned_date', '2026-01-15')
   setSetting('media_every_days', 0)
+  // 쿠팡글 하루 몫은 상한에 따로 더해진다 (2026-12-13) — 여기서는 일상글만
+  setSetting('coupang_every_days', 0)
 })
 
 it.each([

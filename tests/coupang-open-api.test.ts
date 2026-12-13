@@ -43,25 +43,22 @@ describe('coupang Open API (2026-12-03)', () => {
   })
 
   it('searches at most 10 and maps products for the picker', async () => {
-    reply({ productData: [{ productId: 7, productName: '여성 슬림 니트 원피스', productPrice: 39800, productImage: 'https://ads-partners.coupang.com/image1/x', categoryName: '여성패션', rank: 1, isRocket: true }] })
-    const found = await (await openCoupangClient()).search('여성 니트 원피스')
-    expect(sent[0].url).toContain('/products/search?keyword=%EC%97%AC%EC%84%B1')
+    reply({ productData: [{ productId: 7, productName: '냉동 소곱창 구이 300g', productPrice: 19800, productImage: 'https://ads-partners.coupang.com/image1/x', categoryName: '식품', rank: 1, isRocket: true }] })
+    const found = await (await openCoupangClient()).search('냉동 곱창')
+    expect(sent[0].url).toContain('/products/search?keyword=%EB%83%89%EB%8F%99')
     expect(sent[0].url).toContain('limit=10')
-    expect(found).toEqual([{ productId: 7, title: '여성 슬림 니트 원피스', image: 'https://ads-partners.coupang.com/image1/x', salesPrice: 39800,
-      categoryName: '여성패션', rank: 1, badges: ['ROCKET'] }])
+    expect(found).toEqual([{ productId: 7, title: '냉동 소곱창 구이 300g', image: 'https://ads-partners.coupang.com/image1/x', salesPrice: 19800,
+      categoryName: '식품', rank: 1, badges: ['ROCKET'] }])
   })
 
-  it('reads goldbox and the women fashion and living bests', async () => {
+  // 2026-12-13 대개편: 육아·식품 위주 — 골드박스와 출산유아동(1011)·식품(1012) 베스트만 본다
+  it('reads goldbox and the baby and food bests', async () => {
     reply([{ productId: 1, productName: 'a' }, { productId: 2, productName: 'b' }])
     const client = await openCoupangClient()
     expect((await client.discover!('goldbox')).map((p) => p.rank)).toEqual([1, 2])
-    await client.discover!('fashion')
-    await client.discover!('living')
-    await client.discover!('beauty')
-    await client.discover!('sports')
-    await client.discover!('home')
-    expect(sent.map((s) => s.url.split('/v1')[1])).toEqual(['/products/goldbox', '/products/bestcategories/1001?limit=20', '/products/bestcategories/1014?limit=20',
-      '/products/bestcategories/1010?limit=20', '/products/bestcategories/1017?limit=20', '/products/bestcategories/1015?limit=20'])
+    await client.discover!('baby')
+    await client.discover!('food')
+    expect(sent.map((s) => s.url.split('/v1')[1])).toEqual(['/products/goldbox', '/products/bestcategories/1011?limit=20', '/products/bestcategories/1012?limit=20'])
   })
 
   it('makes a short link from the plain product address with the post tag', async () => {
@@ -92,11 +89,11 @@ describe('coupang Open API (2026-12-03)', () => {
 
 describe('picking from API products without reviews', () => {
   it('lets products without review data through and ranks search results by the coupang rank', () => {
-    const first = fromApi({ productId: 1, productName: '여성 골지 니트', productPrice: 29000, rank: 1, isRocket: true }, 0)
-    const tenth = fromApi({ productId: 2, productName: '여성 골지 니트 2', productPrice: 29000, rank: 10 }, 9)
+    const first = fromApi({ productId: 1, productName: '하기스 네이처메이드 밴드형 기저귀', productPrice: 29000, rank: 1, isRocket: true }, 0)
+    const tenth = fromApi({ productId: 2, productName: '하기스 네이처메이드 밴드형 기저귀 2', productPrice: 29000, rank: 10 }, 9)
     expect(eligible(first, new Set())).toBe(true)
     expect(eligible({ ...first, salesPrice: 3000 }, new Set())).toBe(false)
-    expect(eligible({ ...first, title: '여성 레이스 란제리' }, new Set(), false, true)).toBe(false)
+    expect(eligible({ ...first, title: '여성 레이스 란제리' }, new Set())).toBe(false)
     expect(popularity(first)).toBeGreaterThan(popularity(tenth))
     // 베스트 목록 순위는 예전처럼
     expect(popularity(tenth, { rank: 1 })).toBeGreaterThan(popularity(tenth, { rank: 20 }))

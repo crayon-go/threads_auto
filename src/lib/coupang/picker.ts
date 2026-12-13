@@ -1,49 +1,53 @@
 /**
  * 쿠팡글의 상품 고르기와 본문 쓰기.
  *
+ * 2026-12-13 대개편 (사용자): 계정을 쿠팡파트너스 전문으로 바꾼다. 인물은 생후 50일 딸을 둔 30대 IT 직장인 아빠.
+ * 목표는 링크 클릭 — 많이 살 만한·누를 만한·요즘 유행하는 상품. 방향은 육아·산모(baby), 식품(food), 술안주(snack),
+ * 셰프·연예인 이름이 걸린 음식과 맛집 밀키트(chef), 골드박스 오늘 특가(deal). **의류와 일반 생활용품은 고르지 않는다.**
+ *
  * 후보는 두 군데서 모은다.
- * 1. 쿠팡 베스트 목록 — 골드박스(오늘의 특가)·여성패션 베스트·생활용품 베스트 (2026-11-10 추가, 순위가 곧 판매량. 12-03 Open API 로)
- * 2. AI 가 지금 계절·날씨·생활 흐름에 사람들이 많이 살 만한 검색어를 골라 쿠팡에서 검색한 결과 (가끔 승무원 경험과 엮는다)
- * 둘 다 품절·성인·리뷰 적음·평점 낮음·가격대 밖·효능을 말하게 되는 상품을 뺀다
- * 3. 리뷰 수와 평점으로 많이 팔린 상품부터 줄 세워 AI 가 하나를 고르고 같은 호출에서 글을 쓴다
- * 4. 고른 상품의 단축 링크를 만든다
+ * 1. 쿠팡 베스트 목록 — 골드박스(오늘의 특가)·출산유아동 베스트·식품 베스트 (순위가 곧 판매량)
+ * 2. AI 가 지금 계절·날씨·생활 흐름과 이번 방향에 맞춰 고른 검색어로 쿠팡에서 검색한 결과
+ * 둘 다 품절·성인·가격대 밖·효능을 말하게 되는 상품·의류·생활용품을 뺀다.
+ * 3. 많이 팔린 순서로 줄 세워 후보 사진과 함께 AI 에게 보여 주고, AI 가 하나를 고르며 같은 호출에서 글과 후킹 이미지 구상을 쓴다
+ * 4. 고른 상품의 단축 링크를 만든다 (이미지는 posts.ts 가 hook-image.ts 로 만든다)
  *
- * 사용자 결정 (2026-11-07)
- * - 페르소나의 '제품명 먼저 언급 금지' 는 쿠팡글에는 적용하지 않는다 (대가성을 밝힌 상품 소개글이다).
- * - 써 보지 않은 것을 써 봤다고 단정하지 않는다. 자동우산이 편하다는 것처럼 누구나 아는 장점은 말하되 살짝 모호하게.
- * - 첫 글은 글만. 상품 사진은 이어쓰기 링크의 카드로 보인다.
- *
- * 2026-11-22 사용자: 여성 패션 의류 비중을 높인다 ('fashion' 방향). 인물이 젊은 여성·전직 승무원이라 어울리고,
- * 스타일리시한 여성 모델이 입어 핏이 드러나는 상품 사진이 링크 카드에 뜨면 유입이 잘 될 거라는 판단.
- * 그래서 패션 방향에서는 후보의 대표 사진을 AI 에게 같이 보여 주고, 모델이 입은 사진인 상품을 먼저 고르게 한다.
+ * 써 보지 않은 것을 써 봤다고 단정하지 않는다 (2026-11-22, 공정위 추천·보증 심사지침). 대신 "찾아보고 비교했다".
  */
 import sharp from 'sharp'
 import { z } from 'zod'
 import { logWarn } from '@/lib/activity-log'
 import { generateStructured, withRetry, type ImageInput } from '@/lib/clients/claude'
 import { getDb } from '@/lib/db'
-import { getPersona, personaPrompt } from '@/lib/services/persona'
+import { usesBanmal } from '@/lib/services/content-quality'
+import { getPersona, personaPrompt, personaSince } from '@/lib/services/persona'
 import { seoulDateKey, seoulParts } from '@/lib/time'
 import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
 import { seasonalNotes, timeOfDayNote } from './season'
-import { takeTurn } from '@/lib/services/turns'
 import { GOLDBOX_PAGE } from './open-api'
-import { adaptiveFashionTurn } from './report'
+import { COUPANG_ANGLES, type CoupangAngle } from './angles'
 
-export type CoupangAngle = 'crew' | 'daily' | 'fashion'
+export { ANGLE_LABELS, COUPANG_ANGLES, type CoupangAngle } from './angles'
+
+/**
+ * 쿠팡글 10개 중 방향별 몫 (2026-12-13). 사용자가 인기 있다고 본 순서 — 유아용품, 식품, 술안주, 셰프·연예인 음식·맛집 밀키트.
+ * 골드박스 특가는 그 사이에 하나씩. 최근 10개를 보고 몫보다 가장 모자란 방향을 고른다 (pickAngle).
+ */
+export const ANGLE_SHARE: Record<CoupangAngle, number> = { baby: 3, food: 2, snack: 2, chef: 2, deal: 1 }
 
 /** 후보가 어디서 왔는지 — 검색어, 또는 베스트 목록과 그 순위 */
 export type Candidate = { keyword: string; product: CoupangProduct; best?: { list: BestList; rank: number } }
 
-/** 상품 후보로 함께 보는 베스트 목록 (2026-11-10 사용자: 골드박스·카테고리별 베스트도 같이 쓰자) */
 /**
- * 방향마다 보는 베스트 목록 (2026-12-03). 주문 실적을 보니 수수료는 링크한 상품이 아니라 클릭한 뒤 24시간 안에 산
- * 모든 물건에서 났다(9건 모두 다른 물건, 수수료율 모두 3%) — 그래서 많이 누를 만한 판매 상위 상품을 넓게 본다.
+ * 방향마다 보는 베스트 목록. 수수료는 링크한 상품이 아니라 클릭한 뒤 24시간 안에 산 모든 물건에서 난다
+ * (2026-12-03 주문 실적, 수수료율 모두 3%) — 그래서 많이 누를 만한 판매 상위 상품을 넓게 본다.
  */
 export const BEST_BY_ANGLE: Record<CoupangAngle, BestList[]> = {
-  fashion: ['fashion'],
-  daily: ['goldbox', 'living', 'beauty', 'home', 'sports'],
-  crew: ['living', 'beauty', 'sports'],
+  baby: ['baby', 'goldbox'],
+  food: ['food', 'goldbox'],
+  snack: ['food'],
+  chef: ['food'],
+  deal: ['goldbox'],
 }
 
 export type CoupangPick = {
@@ -56,44 +60,48 @@ export type CoupangPick = {
   /** 첫 줄 훅 종류 — 훅별 조회·댓글·클릭을 비교하려고 남긴다 */
   hook: CoupangHook
   text: string
+  /** 후킹 이미지 구상 — 상품 사진을 바탕으로 어떤 장면을 만들지 (hook-image.ts 가 쓴다) */
+  image: { concept: string; caption: string | null }
   /** 링크에 붙인 꼬리표 — 실적에서 이 글의 클릭·주문을 가른다 */
   subId?: string
   /** 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 링크. 못 만들면 없다 */
   extraUrl?: string
-  /** 대표 사진을 본글 사진으로 써도 되는지 — 동양인 모델·일상 사진 (2026-12-04). 패션만 */
-  photoOk?: boolean
 }
 
 /**
- * 첫 줄 훅 (2026-11-16 사용자). 쿠팡글 8개가 모두 "날씨·시기 → ~있으면 좋겠다 싶어서 찾아봄 → 링크는 댓글에 둘게요" 로
- * 시작하고 끝나, 피드에서 첫 줄만 보고 넘어갔다 (11월 평균 조회 115, 일반글 516 / 남이 단 댓글 0).
+ * 첫 줄 훅 (2026-11-16 사용자). 같은 틀로 시작하고 끝나면 피드에서 첫 줄만 보고 넘긴다.
  * 글마다 하나를 돌려 쓰고, 최근에 쓴 훅은 피한다. 써 봤다고 단정하지 않는 규칙은 어떤 훅에서도 그대로다.
+ * 2026-12-13 대개편: 승무원 시절 팁을 빼고 딸아빠 순간·비교표 아빠를 넣었다.
  */
 export const COUPANG_HOOKS = {
   relate: {
     label: '공감 질문',
-    guide: '첫 줄은 이 상품이 풀어 주는 불편을 겪는 사람에게 던지는 공감 질문이다 (예: "자려고 누웠는데 발만 얼음인 사람 나만 아니죠"). 날씨·시기는 이 질문 안에 녹인다.',
+    guide: '첫 줄은 이 상품이 풀어 주는 불편을 겪는 사람에게 던지는 공감 질문이다 (예: "새벽 수유하고 나면 손목부터 시큰한 분 저만 아니죠", "퇴근하고 아기 재우면 밤 11시인 집 손"). 날씨·시기는 이 질문 안에 녹인다.',
   },
-  crew_tip: {
-    label: '승무원 시절 팁',
-    guide: '첫 줄은 승무원 시절이라 알게 된 요령을 예고한다 (예: "승무원들 캐리어에 거의 다 들어 있던 거 하나 있음"). 구체적인 사건은 지어내지 않고 배경 사실(시차·기내 건조함·오래 서 있기·캐리어 생활)만 쓴다.',
+  dad: {
+    label: '딸아빠 순간',
+    guide: '첫 줄은 딸을 키우거나 와이프를 챙기며 생긴 짧은 순간이다 (예: "딸이 처음으로 제 손가락을 꽉 잡은 날 깨달은 게 있어요", "와이프가 몸조리하는데 제가 할 수 있는 게 장보기뿐이더라고요"). 상품을 써 봤다는 이야기가 아니라 그 상품이 필요해진 순간이다.',
+  },
+  spec: {
+    label: '비교표 아빠',
+    guide: '첫 줄은 개발자 버릇대로 비교해 본 이야기를 예고한다 (예: "기저귀 고르다가 결국 엑셀 켰어요", "밀키트 리뷰 수 순서대로 정리해 봤는데요"). 비교한 내용은 상품명·후보 정보로 알 수 있는 것만 쓰고, 수치를 지어내지 않는다.',
   },
   fact: {
     label: '의외의 사실',
-    guide: '첫 줄은 이 물건이나 상황에 대한 짧은 의외의 사실·요령이다 (예: "고무장갑 손목 쪽이 먼저 찢어지는 데는 이유가 있더라"). 확인할 수 없는 수치, 의학적 효능은 쓰지 않는다.',
+    guide: '첫 줄은 이 물건이나 상황에 대한 짧은 의외의 사실·요령이다 (예: "젖병 세정제 따로 쓰는 이유가 있더라고요"). 확인할 수 없는 수치, 의학적 효능은 쓰지 않는다.',
   },
   confess: {
     label: '사소한 고백',
-    guide: '첫 줄은 이 물건과 관련된 사소하고 웃긴 자기 고백이다 (예: "김장철마다 반찬통 6개에 김치 나눠 담는 사람이 나예요"). 써 봤다는 고백이 아니라 불편을 겪는 고백이다.',
+    guide: '첫 줄은 이 물건과 관련된 사소하고 웃긴 초보 아빠 고백이다 (예: "기저귀 앞뒤 거꾸로 채운 사람 여기 있어요", "요리 못해서 주말마다 밀키트에 기대는 남편입니다"). 써 봤다는 고백이 아니라 불편을 겪는 고백이다.',
   },
   versus: {
     label: '비교·선택',
-    guide: '첫 줄은 두 선택지를 놓고 묻는 질문이다 (예: "전기요 vs 전기장판, 자취방이면 뭐가 나을까"). 본문에서 이 상품 쪽 장점을 짧게 말하고, 끝에서 사람들 생각을 묻는다.',
+    guide: '첫 줄은 두 선택지를 놓고 묻는 질문이다 (예: "배달 vs 밀키트, 아기 재우고 먹을 땐 뭐가 나을까요"). 본문에서 이 상품 쪽 장점을 짧게 말하고, 끝에서 사람들 생각을 묻는다.',
   },
   // 2026-12-03 적극 전략 ④ — 선물 글은 받는 사람이 아니라 사는 사람이 누른다. 선물 시기(계절 달력에 '선물' 이 있을 때)에만 쓴다
   gift: {
     label: '선물 고르기',
-    guide: '첫 줄은 누군가에게 줄 선물을 고르는 고민이다 (예: "연말에 동기들 선물 3만원 안쪽으로 뭐가 좋을까", "크리스마스 선물 고민하는 사람 손"). ' +
+    guide: '첫 줄은 누군가에게 줄 선물을 고르는 고민이다 (예: "출산한 친구 선물 뭐가 제일 반가울까요", "연말에 장인어른 선물 고민 중이에요"). ' +
       '본문에서 이 상품이 선물로 왜 괜찮은지 짧게 말하고(받는 사람이 부담 없는지, 실용적인지), 끝에서 사람들은 뭘 주는지 묻는다. 가격 숫자는 쓰지 않는다.',
   },
 } as const
@@ -102,12 +110,12 @@ export type CoupangHook = keyof typeof COUPANG_HOOKS
 export const COUPANG_HOOK_KEYS = Object.keys(COUPANG_HOOKS) as CoupangHook[]
 
 /**
- * 이번 글의 훅. 승무원 팁은 승무원 방향 글에만, 선물 고르기는 선물 시기에만. 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다.
- * 선물 시기에는 최근 두 글에 선물 훅이 없으면 선물 훅을 쓴다 — 쿠팡글 셋에 하나꼴 (2026-12-03 적극 전략 ④)
+ * 이번 글의 훅. 선물 고르기는 선물 시기에만. 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다.
+ * 선물 시기에는 최근 세 글에 선물 훅이 없으면 선물 훅을 쓴다 — 하루 10개라 셋에 하나보다 드물게
  */
-export function pickHook(angle: CoupangAngle, recentHooks: string[], random = Math.random, giftSeason = false): CoupangHook {
-  if (giftSeason && !recentHooks.slice(0, 2).includes('gift')) return 'gift'
-  const allowed = COUPANG_HOOK_KEYS.filter((h) => (angle === 'crew' || h !== 'crew_tip') && h !== 'gift')
+export function pickHook(recentHooks: string[], random = Math.random, giftSeason = false): CoupangHook {
+  if (giftSeason && !recentHooks.slice(0, 3).includes('gift')) return 'gift'
+  const allowed = COUPANG_HOOK_KEYS.filter((h) => h !== 'gift')
   const fresh = allowed.filter((h) => !recentHooks.slice(0, 2).includes(h))
   const pool = fresh.length ? fresh : allowed
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))]
@@ -117,8 +125,25 @@ export function pickHook(angle: CoupangAngle, recentHooks: string[], random = Ma
 const STALE_PHRASES = /있으면 좋겠다\s*싶|찾아봄|링크는 댓글에 둘게요|궁금한 사람 댓글에 링크/
 
 /** 효능·건강을 말하게 되거나 SNS 에 올리기 곤란한 상품. 제목에 있으면 뺀다. */
-// 속옷·수영복은 링크 카드 사진이 선정적으로 보일 수 있어 뺀다 (패션 방향을 넣으며 2026-11-22)
-const BLOCKED_TITLE = /건강기능|영양제|비타민|유산균|프로바이오|오메가|콜라겐|다이어트\s*(약|보조|식품)|체지방|의약|의료기기|약국|한약|홍삼|보충제|단백질\s*쉐이크|성인|19금|콘돔|담배|전자담배|주류|소주|맥주|와인|위스키|복권|도박|총기|칼날|중고|리퍼|란제리|속옷|브라렛|브래지어|팬티|수영복|비키니|모노키니/
+const BLOCKED_TITLE = /건강기능|영양제|비타민|유산균|프로바이오|오메가|콜라겐|다이어트\s*(약|보조|식품)|체지방|의약|의료기기|약국|한약|홍삼|보충제|단백질\s*쉐이크|성인|19금|콘돔|담배|전자담배|주류|소주|맥주|와인|위스키|막걸리|복권|도박|총기|칼날|중고|리퍼|란제리|속옷|브라렛|브래지어|팬티|수영복|비키니|모노키니/
+/** 의류 (2026-12-13 사용자: 의외로 의류는 잘 안 본다 — 뺀다). 아기 옷·내복도 의류다 */
+const CLOTHING_TITLE = /티셔츠|맨투맨|후드티|후드\s*집업|니트|가디건|원피스|스커트|치마|바지|팬츠|슬랙스|청바지|레깅스|자켓|재킷|점퍼|패딩|코트|조끼|베스트\s*(여성|남성|아동)|내복|잠옷|파자마|우주복|바디슈트|양말|스타킹|신발|운동화|부츠|구두|샌들|모자|비니/
+/** 일반 생활용품 (사용자: 정말 특이하거나 후킹되지 않으면 어렵다 — 뺀다). 육아·주방(밀키트 조리)은 아니다 */
+const LIVING_TITLE = /세제|섬유유연제|휴지|화장지|키친타월|롤\s*티슈|미용\s*티슈|청소기|걸레|빗자루|수납함|정리함|옷걸이|행거|방향제|탈취제|제습제|건전지|전구|멀티탭|우산|슬리퍼|이불|베개|매트리스|커튼|러그/
+/** 골드박스에서 건너뛰는 분야 (상품 categoryName) — 의류·생활용품·홈인테리어·뷰티 */
+const SKIP_CATEGORY = /패션|의류|잡화|생활용품|홈인테리어|뷰티|화장품|자동차|문구|도서/
+
+const BABY_TITLE = /아기|유아|신생아|영아|육아|기저귀|분유|젖병|수유|이유식|출산|산모|임산부|베이비/
+
+/** 제목만 보고 뺄 상품인가. 술안주는 '맥주 안주' 처럼 술 이름이 붙어도 안주라 괜찮고, 팬티형 기저귀는 기저귀다 */
+export function blockedTitle(title: string): boolean {
+  let t = title
+  if (/안주/.test(t)) t = t.replace(/소주|맥주|와인|위스키|막걸리|주류/g, '')
+  if (/기저귀/.test(t)) t = t.replace(/팬티|팬츠/g, '')
+  if (/(우주복|바디슈트)\s*(건조대|걸이)/.test(t)) return false
+  // 아기 베개·유아 이불처럼 육아용품은 생활용품 낱말이 있어도 육아 방향이다 (옷은 아기 옷도 뺀다)
+  return BLOCKED_TITLE.test(t) || CLOTHING_TITLE.test(t) || (LIVING_TITLE.test(t) && !BABY_TITLE.test(t))
+}
 
 export const PICK_RULES = {
   minRatingCount: 100,
@@ -126,30 +151,30 @@ export const PICK_RULES = {
   minBestRatingCount: 30,
   minRating: 4.3,
   minPrice: 5_000,
-  maxPrice: 120_000,
+  /** 육아 가전(바운서·젖병소독기·분유포트)이 10만원대라 넓혔다 (2026-12-13) */
+  maxPrice: 200_000,
   /** 같은 상품을 다시 올리지 않는 기간 (일) */
   repeatDays: 60,
   /** AI 에게 보여 줄 후보 수 */
   shortlist: 12,
-  /** 패션 검색 상품의 리뷰 하한 — 옷은 색·사이즈로 상품이 쪼개져 생활용품보다 리뷰가 적다 */
-  minFashionRatingCount: 30,
 }
 
 /**
- * 걸러 낸 뒤 남은 상품인지 — 품절·성인·리뷰 적음·평점 낮음·가격대 밖·금지 상품군이면 뺀다.
+ * 걸러 낸 뒤 남은 상품인지 — 품절·성인·리뷰 적음·평점 낮음·가격대 밖·금지 상품군·의류·생활용품이면 뺀다.
  * Open API(2026-12-03~)는 리뷰 수·평점을 주지 않는다 — 값이 없으면 그 기준은 건너뛰고 쿠팡 순위로 줄 세운다 (popularity).
  * @param best 베스트 목록에서 온 상품 — 쿠팡이 많이 팔린다고 고른 것이라 리뷰 수는 덜 엄하게 본다 (있으면 30개 이상)
  */
-export function eligible(p: CoupangProduct, recentIds: Set<number>, best = false, fashion = false): boolean {
+export function eligible(p: CoupangProduct, recentIds: Set<number>, best = false): boolean {
   if (p.valid === false || p.isAdult || p.filtered || p.isSoldOut) return false
   if (recentIds.has(p.productId)) return false
-  const minReviews = p.ratingCount === undefined ? 0 : best ? PICK_RULES.minBestRatingCount
-    : fashion ? PICK_RULES.minFashionRatingCount : PICK_RULES.minRatingCount
+  const minReviews = p.ratingCount === undefined ? 0 : best ? PICK_RULES.minBestRatingCount : PICK_RULES.minRatingCount
   if ((p.ratingCount ?? 0) < minReviews) return false
   if (p.ratingAverage !== undefined && p.ratingAverage < PICK_RULES.minRating) return false
   const price = p.salesPrice ?? 0
   if (price < PICK_RULES.minPrice || price > PICK_RULES.maxPrice) return false
-  return !BLOCKED_TITLE.test(p.title)
+  // 아기 칫솔처럼 육아용품이 '생활용품' 으로 올 때가 있다 — 제목에 육아 낱말이 있으면 분야로 거르지 않는다
+  if (p.categoryName && SKIP_CATEGORY.test(p.categoryName) && !/출산|유아|식품/.test(p.categoryName) && !BABY_TITLE.test(p.title)) return false
+  return !blockedTitle(p.title)
 }
 
 /**
@@ -193,8 +218,9 @@ function recentPicks(): Recent {
     WHERE julianday(created_at) >= julianday('now', ?) ORDER BY created_at DESC`)
     .all(`-${PICK_RULES.repeatDays} days`) as { keyword: string | null; title: string | null; product_id: number | null }[]
   // 훅·첫 줄은 기간과 상관없이 최근 글 몇 개만 본다 — 같은 틀이 되풀이되지 않게
+  // 페르소나를 바꾸기 전 글(예전 승무원 말투)의 첫 줄·끝 줄은 본보기로 넣지 않는다 (2026-12-13 대개편)
   const lastPosts = getDb().prepare(`SELECT c.hook, p.text FROM coupang_posts c JOIN posts p ON p.id=c.post_id
-    ORDER BY c.created_at DESC LIMIT 10`).all() as { hook: string | null; text: string | null }[]
+    WHERE julianday(c.created_at) >= julianday(?) ORDER BY c.created_at DESC LIMIT 10`).all(personaSince()) as { hook: string | null; text: string | null }[]
   return {
     hooks: lastPosts.map((r) => r.hook ?? ''),
     openers: lastPosts.map((r) => (r.text ?? '').split('\n')[0].trim()).filter(Boolean),
@@ -236,7 +262,7 @@ const KEYWORD_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          keyword: { type: 'string', description: '쿠팡 검색창에 그대로 칠 짧은 검색어 (2~12자). 브랜드명 없이 상품 종류로' },
+          keyword: { type: 'string', description: '쿠팡 검색창에 그대로 칠 짧은 검색어 (2~20자). 이번 방향의 규칙대로' },
           why: { type: 'string', description: '지금 이 검색어의 상품을 사람들이 살 만한 이유 한 줄' },
         },
         required: ['keyword', 'why'],
@@ -246,88 +272,66 @@ const KEYWORD_SCHEMA = {
   required: ['keywords'],
 }
 
+/** 방향마다 무엇을 고르는지 — 검색어와 상품 고르기에 같이 넣는다 */
 const ANGLE_GUIDE: Record<CoupangAngle, string> = {
-  crew: '이번 글은 승무원 시절 경험과 엮는다. 비행·출장·여행 준비, 기내 건조함, 오래 서 있기, 시차, 캐리어 정리처럼 ' +
-    '승무원이라 더 잘 아는 상황에서 쓸모 있는 생활용품을 고른다. 여행을 자주 가지 않는 사람도 일상에서 쓸 수 있으면 더 좋다.',
-  daily: '이번 글은 지금 계절과 생활 흐름에 맞춘 일상 생활용품이다. 인물의 관심사(홈트, 러닝, 아침 루틴, 카페 작업, 산책)와 ' +
-    '닿으면 좋지만, 관심사 밖이라도 지금 많은 사람이 찾는 물건이면 된다.',
-  // 2026-12-02 사용자: 여성 몸매가 드러나는 상품 비중을 더 — 몸 라인이 드러나는 핏을 먼저, 헐렁한 옷은 뒤로
-  fashion: '이번 글은 20~30대 여성 패션 의류다. 지금 계절에 입는 스타일리시한 옷 중 **몸에 붙어 라인이 드러나는 핏을 먼저** 고른다 ' +
-    '(바디라인 니트 원피스, 골지·슬림 니트, 슬림 터틀넥, 슬림 슬랙스, 크롭 니트·가디건, 레깅스·요가복, 허리 라인이 들어간 아우터 같은 것). ' +
-    '오버핏·박스핏처럼 헐렁한 기본템은 고르지 않는다. 속옷·수영복은 고르지 않는다.',
+  baby: '이번 글은 신생아·영아(0~12개월) 육아용품이나 산모 산후용품이다. 기저귀·물티슈·젖병·젖병 세정제·수유쿠션·아기띠·힙시트·바운서·속싸개·' +
+    '아기 로션·손톱깎이·체온계·젖병소독기·분유포트·분유·이유식 용기·아기 욕조·모빌·치발기, 산모 방석·산후 회복용품처럼 ' +
+    '아기를 키우는 집이면 누구나 찾는 것. 인물이 지금 딸을 키우고 와이프 산후조리를 챙기는 중이라 가장 자연스러운 방향이다. 아기 옷은 고르지 않는다.',
+  food: '이번 글은 사람들이 많이 사는 식품이다. 대용량·가성비 식품, 간편식·냉동식품, 집밥 반찬, 간식, 과일·선물세트, 커피·음료처럼 ' +
+    '장바구니에 바로 담기는 것. 인물이 장보기 담당이라 "이번 주 장바구니" 같은 이야기와 닿는다.',
+  snack: '이번 글은 술안주다. 냉동 곱창·막창·닭발·족발·보쌈·순대·마른안주·육포·노가리·치즈·소시지·감바스·어묵탕·나초처럼 ' +
+    '집에서 맥주·소주 한잔할 때 데우거나 뜯기만 하면 되는 안주. 인물이 아기 재우고 맥주 한 캔 하는 게 낙이다. 술 자체는 고르지 않는다.',
+  chef: '이번 글은 유명 셰프·연예인 이름이 걸린 음식이나 유명 맛집·노포가 파는 밀키트다. 셰프·방송인 이름이 붙은 간편식, ' +
+    '맛집 이름이 붙은 밀키트·탕·찌개·곱창전골·떡볶이처럼 "그 집 맛을 집에서" 로 누르고 싶어지는 것. 인물이 요리를 못해서 주말 저녁은 밀키트다.',
+  deal: '이번 글은 쿠팡 골드박스(오늘의 특가)에서 지금 할인 중인 인기 상품이다. 식품·육아·주방·소형가전 중에서 고른다. ' +
+    '"오늘만 이 가격" 이라 지금 누를 이유가 있는 것. 의류·뷰티·생활용품은 고르지 않는다.',
 }
+
+/** 모든 방향에 걸리는 고르는 기준 */
+const KEYWORD_RULES = [
+  '- 지금 사람들이 실제로 많이 사고 많이 누르는 것이 1순위다. 요즘 유행하는 것, 리뷰가 많이 쌓인 스테디셀러, SNS 에서 화제인 것',
+  '- 위 상황(계절, 날씨, 명절·연말·쇼핑 행사, 시간대)에 지금 당장 필요해지는 것이면 더 좋다 (밤이면 야식·안주, 주말이면 밀키트, 추우면 따뜻한 국물)',
+  '- 사진만 봐도 무엇인지 바로 알고 먹고 싶거나 갖고 싶어지는 것',
+  '- 의류·신발·잡화, 세제·휴지·수납 같은 일반 생활용품은 고르지 않는다 (2026-12-13 사용자: 잘 안 본다)',
+]
+
+const recentAngleRows = () => (getDb().prepare(`SELECT angle FROM coupang_posts ORDER BY created_at DESC, post_id DESC LIMIT 10`)
+  .all() as { angle: string | null }[]).map((r) => r.angle ?? '')
 
 /**
- * 쿠팡글의 방향과 겨울 패딩 — 확률 대신 'N개 중 M개' 차례로 (2026-11-28 사용자, turns.ts).
- * - fashion: 쿠팡글 5개 중 3개는 여성 패션 (2026-11-22 사용자: 비중을 높인다 → 12-02 "몸매가 드러나는 상품 비중을 더", 2/5 → 3/5)
- * - crew: 패션이 아닌 쿠팡글 10개 중 3개는 승무원 경험과 엮는다 ("가끔"), 나머지는 일상
- * - padding: 겨울(11~2월) 패션 쿠팡글 10개 중 3개는 검색어 하나를 여성 패딩으로 ("적당히 살짝 섞으면").
- *   패딩은 옷보다 비싸 가격 기준도 그때만 넓힌다
+ * 이번 쿠팡글의 방향 — 이번 글까지 넣은 최근 10개에서 몫(ANGLE_SHARE)보다 가장 모자란 방향. 같으면 몫이 큰 쪽, 그래도 같으면 무작위.
+ * 바로 앞 글과 같은 방향은 다른 방향이 똑같이 모자랄 때 뒤로 민다.
  */
-export const COUPANG_TURNS = {
-  fashion: { take: 3, of: 5 },
-  crew: { take: 3, of: 10 },
-  padding: { take: 3, of: 10 },
-} as const
-
-const isWinter = (iso: string | Date) => {
-  const month = Number(seoulDateKey(typeof iso === 'string' ? new Date(iso) : iso).slice(5, 7))
-  return month >= 11 || month <= 2
+export function pickAngle(history: { angles: string[] }, random = Math.random): CoupangAngle {
+  // 최근 9개 + 이번 1개 = 10개 구간에서 몫을 맞춘다 — 어느 연속 10개를 잘라도 3:2:2:2:1 이 된다
+  const recent = history.angles.slice(0, 9)
+  const total = Object.values(ANGLE_SHARE).reduce((a, b) => a + b, 0)
+  const slots = recent.length + 1
+  const scored = COUPANG_ANGLES.map((angle) => ({
+    angle,
+    deficit: (ANGLE_SHARE[angle] / total) * slots - recent.filter((a) => a === angle).length - (recent[0] === angle ? 0.01 : 0),
+    tie: random(),
+  }))
+  scored.sort((a, b) => b.deficit - a.deficit || ANGLE_SHARE[b.angle] - ANGLE_SHARE[a.angle] || a.tie - b.tie)
+  return scored[0].angle
 }
 
-/** 최근 쿠팡글의 방향과 패딩 여부 (최근 것부터) — 차례를 정하는 기록 */
-export type CoupangTurnHistory = { angles: string[]; winterFashionPadding: boolean[] }
-
-function coupangTurnHistory(): CoupangTurnHistory {
-  const rows = getDb().prepare(`SELECT angle, keyword, title, created_at FROM coupang_posts ORDER BY created_at DESC, post_id DESC LIMIT 30`)
-    .all() as { angle: string | null; keyword: string | null; title: string | null; created_at: string }[]
-  return {
-    angles: rows.map((r) => r.angle ?? ''),
-    winterFashionPadding: rows.filter((r) => r.angle === 'fashion' && isWinter(r.created_at))
-      .map((r) => /패딩/.test(`${r.keyword ?? ''} ${r.title ?? ''}`)),
-  }
-}
-
-export function wantsPadding(ctx: PickContext, history: CoupangTurnHistory): boolean {
-  return isWinter(ctx.postAt) && takeTurn(history.winterFashionPadding, COUPANG_TURNS.padding)
-}
-
-const PADDING_RULE = '- 이번에는 검색어 하나를 여성 패딩으로 넣는다 (숏패딩·경량패딩·롱패딩 중 지금 날씨에 맞는 것). ' +
-  '허리 라인이 들어간 슬림핏처럼 입었을 때 태가 나는 쪽으로 고르고, 패딩은 10만원 안팎까지 괜찮다. 나머지 검색어는 패딩이 아닌 옷으로.'
-
-/** 방향마다 검색어를 고르는 기준 — 생활용품 기준을 패션에 그대로 쓰면 "실용 생활용품" 만 나온다 */
-const KEYWORD_RULES: Record<'goods' | 'fashion', string[]> = {
-  goods: [
-    '- 위 상황에서 지금 당장 필요해지는 것이 1순위다. 내일 비가 오면 우산·제습, 갑자기 추워지면 방한, 김장철이면 김장 도구처럼',
-    '- 글이 올라가는 시간대에 그 사람이 하고 있을 일과 닿으면 더 좋다 (밤이면 잠자리·내일 준비, 점심이면 사무실·회사 생활)',
-    '- 지금 시기(계절, 명절, 시험, 쇼핑 행사, 새 학기 같은 생활 흐름)에 수요가 큰 것',
-    '- 1~5만원대에 망설임 없이 살 수 있는 실용 생활용품. 가격 비교를 오래 하는 고가 가전·가구는 피한다',
-    '- 사진만 봐도 쓰임새가 바로 이해되는 것',
-  ],
-  fashion: [
-    '- 지금 계절·날씨에 바로 꺼내 입을 여성 의류가 1순위다 (추워지면 니트·니트 원피스·아우터, 운동하는 사람에게는 레깅스·트레이닝 셋업)',
-    '- 쿠팡 검색어는 "여성 바디라인 니트 원피스", "여성 슬림핏 터틀넥", "여성 골지 크롭 니트"처럼 여성 + 핏(슬림·바디라인·크롭·골지) + 종류로 구체적으로 쓴다 — 그래야 모델이 입은 사진의 상품이 나온다. "오버핏", "루즈핏" 은 검색어에 넣지 않는다',
-    '- 지금 시기(연말 모임, 데이트, 여행, 새해 운동 같은 생활 흐름)에 입을 일이 생기는 옷',
-    // 2026-12-04 사용자: 스튜디오·외국인 모델 사진이 인위적이다 — 국내 쇼핑몰의 데일리룩 사진이 많이 나오는 검색어로
-    '- 국내 여성 쇼핑몰의 데일리룩처럼 동양인 모델이 일상에서 찍은 사진이 많이 나오게, 검색어 몇 개에는 "데일리" 를 넣는다 (예: "여성 데일리 골지 니트")',
-    '- 1~6만원대에 부담 없이 사는 옷. 명품·고가 브랜드는 피한다',
-  ],
-}
-
-async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContext, padding = false): Promise<string[]> {
+async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContext): Promise<string[]> {
   const prompt = [
-    'Threads 에 쿠팡파트너스 상품 소개글을 올린다. 사람들이 실제로 많이 사고, 보자마자 "오 이거 필요했는데" 할 만한 상품의 쿠팡 검색어를 고른다.',
+    'Threads 에 쿠팡파트너스 상품 소개글을 올린다. 사람들이 실제로 많이 사고, 보자마자 "오 이거 누르고 싶다" 할 만한 상품의 쿠팡 검색어를 고른다.',
     '',
     situation(ctx),
     '',
-    '## 고르는 기준',
-    ...KEYWORD_RULES[angle === 'fashion' ? 'fashion' : 'goods'],
-    ...(angle === 'fashion' && padding ? [PADDING_RULE] : []),
-    '- 건강기능식품, 의약품, 의료기기, 다이어트 보조제, 화장품 효능처럼 효과를 말해야 팔리는 상품은 고르지 않는다',
-    '- 성인용품, 주류, 담배는 고르지 않는다',
-    '',
     '## 이번 방향',
     ANGLE_GUIDE[angle],
+    '',
+    '## 고르는 기준',
+    ...KEYWORD_RULES,
+    angle === 'chef'
+      ? '- 이번 방향은 셰프·방송인·맛집 이름이 검색어에 들어가도 된다 (예: "셰프 이름 + 메뉴", "맛집 이름 + 밀키트"). 실제로 쿠팡에서 팔리는 이름만 쓴다'
+      : '- 검색어는 상품 종류로 쓴다 (예: "신생아 기저귀", "냉동 곱창", "대용량 견과"). 브랜드 이름은 아주 유명한 것만',
+    '- 건강기능식품, 의약품, 의료기기, 다이어트 보조제처럼 효과를 말해야 팔리는 상품은 고르지 않는다',
+    '- 성인용품, 술, 담배는 고르지 않는다',
     '',
     recent.keywords.length ? `## 최근에 쓴 검색어 (겹치지 않게)\n${recent.keywords.join(', ')}` : '',
     recent.titles.length ? `## 최근에 올린 상품 (비슷한 것 피하기)\n${recent.titles.map((t) => `- ${t}`).join('\n')}` : '',
@@ -347,8 +351,8 @@ const Written = z.object({
   pick: z.number().int().min(0),
   reason: z.string().min(1).max(300),
   text: z.string().min(20).max(450),
-  /** 고른 상품의 대표 사진을 본글 사진으로 써도 되는지 (패션만) — 동양인 모델·일상 사진일 때만 true */
-  photo_ok: z.boolean().optional(),
+  image_concept: z.string().min(10).max(600),
+  image_caption: z.string().max(40).optional(),
 })
 
 const WRITE_SCHEMA = {
@@ -357,9 +361,10 @@ const WRITE_SCHEMA = {
     pick: { type: 'integer', description: '고른 상품의 번호 (후보 목록의 #)' },
     reason: { type: 'string', description: '이 상품을 고른 이유 한두 문장 (관리 화면에서 사람이 본다)' },
     text: { type: 'string', description: 'Threads 첫 글 본문' },
-    photo_ok: { type: 'boolean', description: '패션 상품이면: 고른 상품의 대표 사진이 동양인 모델이 일상에서 찍은 자연스러운 사진이라 본글 사진으로 써도 되면 true. 스튜디오·인위적·외국인 모델이면 false' },
+    image_concept: { type: 'string', description: '본문과 같이 올릴 후킹 이미지의 장면 — 고른 상품 사진을 바탕으로 어떤 장면을 만들지 한국어 2~4문장 (아래 "후킹 이미지" 기준)' },
+    image_caption: { type: 'string', description: '이미지 위에 크게 넣을 한국어 문구 (공백 포함 4~14자). 글자 없이 장면만으로 충분하면 빈 문자열' },
   },
-  required: ['pick', 'reason', 'text'],
+  required: ['pick', 'reason', 'text', 'image_concept'],
 }
 
 /** 쿠팡글에 넣을 이모지 수 (마지막 줄의 👇 는 세지 않는다) — 사용자 요청 2026-11-08 */
@@ -380,6 +385,8 @@ export function coupangTextProblems(text: string): string[] {
   }
   const stale = text.match(STALE_PHRASES)
   if (stale) out.push(`"${stale[0]}" 는 여러 글에서 되풀이된 표현이다. 같은 뜻을 다른 말로 바꾼다.`)
+  // 2026-12-13 대개편: 반말 금지 — 다정한 딸아빠 해요체
+  if (usesBanmal(text)) out.push('반말로 끝나는 문장이 있다. 모든 문장을 부드러운 해요체(~요, ~죠, ~네요)로 끝낸다.')
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
   if (lines.length && !/[?？]/.test(lines[lines.length - 1])) {
     out.push('마지막 줄에 읽는 사람에게 묻는 짧은 질문이 없다. 링크가 댓글에 있다는 말은 두고, 같은 줄에 질문을 더한다.')
@@ -407,7 +414,7 @@ function describe(c: Candidate, i: number): string {
 }
 
 /**
- * 패션 후보의 대표 사진 — 모델이 입은 사진인지 AI 가 보고 고르게 한다. 못 받은 사진은 빼고, 몇 번 후보의 사진인지 같이 돌려준다.
+ * 후보의 대표 사진 — 후킹 이미지가 이 사진에서 나오니 AI 가 사진을 보고 고르게 한다. 못 받은 사진은 빼고, 몇 번 후보의 사진인지 같이 돌려준다.
  * 쿠팡 썸네일(coupangcdn)은 212px 이라 492px 로 바꿔 받는다 (그 크기가 없으면 원래 주소로).
  * Open API 검색 결과의 사진은 ads-partners.coupang.com 주소다 (2026-12-03 실측).
  */
@@ -441,18 +448,18 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '',
     '## 이번 글에 대한 예외',
     '이 글은 쿠팡파트너스 상품 소개글이다. 대가성 문구와 링크는 이어쓰기 댓글에 따로 단다.',
-    "그래서 인물 지침의 '특정 제품·브랜드를 먼저 언급하지 않는다', '협찬이나 광고처럼 보이지 않게' 는 이 글에 적용하지 않는다.",
-    '과장하지 않는 담백한 말투, 홍보 말투 금지, 의학적 효능 금지는 그대로 지킨다.',
+    '이 계정은 대놓고 상품을 소개하는 계정이다 (2026-12-13 사용자). 광고처럼 보일까 봐 상품 이야기를 숨기지 않는다. 다만 홍보 방송 말투("여러분~", "무조건 사세요")는 쓰지 않는다.',
+    '말투는 인물의 다정한 해요체 그대로다. 반말 금지. 의학적 효능 금지.',
     '이모지는 일반글보다 많이 쓴다 — 쿠팡글은 이모지 2~4개가 들어가야 한다 (사용자 요청). 인물의 말투 지침보다 이 규칙이 우선이다.',
   ].join('\n')
   const prompt = [
-    '아래 쿠팡 상품 중 이 계정 팔로워가 가장 많이 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글을 쓴다.',
+    '아래 쿠팡 상품 중 이 계정을 보는 사람이 가장 많이 누르고 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글과 함께 올릴 후킹 이미지를 구상한다.',
     '',
     situation(ctx),
     '',
     '리뷰가 많을수록, 쿠팡 검색 순위가 높을수록 많이 팔린 상품이다. [골드박스 특가]는 오늘 쿠팡이 크게 할인 중인 인기 상품, [○○ 베스트]는 그 분야에서 지금 가장 많이 팔리는 순위다. 수수료는 링크를 누른 사람이 24시간 안에 산 물건 전부에서 나온다 — 눌러 보고 싶어지는 상품이 가장 좋다.',
-    '지금 시기에 맞고, 이 계정 팔로워(20~30대, 일상·운동·작업·여행에 관심)에게 어울리고, 쓰임새가 한눈에 이해되고, 가격 부담이 적은 것을 우선한다.',
-    '신선식품은 상하기 쉬워 Threads 추천으로는 덜 사니, 고르려면 지금 시기에 딱 맞을 때만 고른다.',
+    '이 계정을 보는 사람: 육아 중인 2030 부모, 곧 부모가 될 사람, 맞벌이 직장인, 야식·집밥·밀키트를 좋아하는 사람. 지금 시기에 맞고, 사진만 봐도 갖고 싶거나 먹고 싶어지고, 가격 부담이 적은 것을 우선한다.',
+    '의류·신발·잡화와 세제·휴지·수납 같은 일반 생활용품은 후보에 있어도 고르지 않는다.',
     '',
     '## 방향',
     ANGLE_GUIDE[angle],
@@ -460,52 +467,48 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '## 후보',
     ...candidates.map((c, i) => describe(c, i)),
     '',
-    ...(angle === 'fashion' ? [
-      '## 패션 상품 고르는 법',
-      photos.images.length
-        ? `- 후보의 대표 사진 ${photos.images.length}장이 이 글 앞에 붙어 있다. 순서대로 ${photos.index.map((i) => `#${i}`).join(', ')} 의 사진이다. 사진이 없는 후보는 제목만 보고 판단한다.`
-        : '- 후보 사진을 받지 못했다. 제목만 보고 판단한다.',
-      '- 대표 사진이 링크 카드로, 사진이 괜찮으면 본글 사진으로도 그대로 보인다. 스타일리시한 여성 모델이 직접 입고 있어 핏과 몸 라인이 예쁘게 드러나는 사진의 상품을 먼저 고른다. ' +
-        '같은 조건이면 더 몸에 붙는 핏(바디라인·슬림·크롭)이 앞이고, 오버핏·박스핏으로 몸 라인이 가려지는 옷은 뒤로 미룬다.',
-      // 2026-12-04 사용자: "상품 이미지가 너무 인위적이야. 외국인 사진이 별로야. 동양인 모델, 스튜디오 말고 일상 사진이 좋겠어"
-      '- **동양인(한국인) 모델**의 사진을 먼저 고른다. 외국인 모델 사진은 뒤로 미룬다.',
-      '- **일상에서 찍은 듯한 자연스러운 사진**(거리, 카페, 집, 거울 셀카처럼 생활 배경)을 먼저 고른다. ' +
-        '흰·회색 단색 배경의 스튜디오 사진, 보정이 과해 인위적인 사진, 합성한 듯한 사진은 뒤로 미룬다.',
-      '- 옷만 펼쳐 놓거나 걸어 둔 사진, 마네킹, 남성 모델, 글자가 가득한 광고 이미지인 상품은 뒤로 미룬다.',
-      '- photo_ok: 고른 상품의 대표 사진이 동양인 모델이 일상 배경에서 찍은 자연스러운 사진이면 true, 스튜디오·인위적·외국인 모델·옷만 있는 사진이면 false. ' +
-        'false 면 본글은 글만 올리고 사진은 링크 카드로만 보인다. 사진을 보지 못했으면 false.',
-      '- 선정적으로 보이는 사진(속옷 차림, 과한 노출)은 고르지 않는다.',
-      '',
-    ] : []),
+    photos.images.length
+      ? `후보의 대표 사진 ${photos.images.length}장이 이 글 앞에 붙어 있다. 순서대로 ${photos.index.map((i) => `#${i}`).join(', ')} 의 사진이다. 사진이 먹음직스럽거나 한눈에 들어오는 상품이 후킹 이미지로도 잘 된다. 사진이 없는 후보는 제목만 보고 판단한다.`
+      : '후보 사진을 받지 못했다. 제목만 보고 판단한다.',
+    '',
     '## 글 쓰는 법',
     '- 3~6줄. 피드에는 첫 한두 줄만 보인다 — 첫 줄만 읽고도 더 읽고 싶어져야 한다.',
     `- 첫 줄 (${COUPANG_HOOKS[hook].label}): ${COUPANG_HOOKS[hook].guide}`,
-    '- 날씨·시기·시간대는 첫 줄의 주제가 아니라 재료다. "11월 들어서", "오늘 최저 몇 도", "날씨 봤는데" 처럼 날짜·날씨 보고로 시작하지 않는다. 날씨는 예보에 있는 것만 말한다.',
-    '- 첫 두 줄은 상황과 공감이다. 상품명은 셋째 줄 이후에 처음 나온다 — 읽자마자 광고로 보이면 넘긴다.',
-    angle === 'fashion'
-      ? '- 상품의 장점 두세 가지를 짧게. 사진과 상품명으로 알 수 있는 핏, 소재, 코디(무엇이랑 입으면 예쁠지) 위주로.'
-      : '- 상품의 장점 두세 가지를 짧게. 사진·상품명만 봐도 누구나 알 수 있는 장점 위주로.',
-    '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "입어봤는데", "한 달째 쓰는 중" 금지). 대신 "이거 편하겠더라", "이런 게 은근 필요함", "~라서 좋아 보임" 처럼 살짝 모호하게.',
-    angle === 'crew' ? '- 승무원 시절 이야기는 배경에 있는 사실(시차, 기내 건조함, 오래 서 있기, 캐리어 생활)만 쓴다. 구체적인 사건을 지어내지 않는다.' : '',
-    angle === 'fashion' ? '- 승무원 시절 배경(유니폼 핏에 예민했던 것, 오래 서 있어도 편한 옷을 찾던 것)을 가끔 한 줄 섞어도 된다. 구체적인 사건은 지어내지 않는다.' : '',
-    '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지).',
-    '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다.',
+    '- 날씨·시기·시간대는 첫 줄의 주제가 아니라 재료다. "12월 들어서", "오늘 최저 몇 도" 처럼 날짜·날씨 보고로 시작하지 않는다. 날씨는 예보에 있는 것만 말한다.',
+    '- 첫 두 줄은 상황과 공감이다. 상품명은 셋째 줄 이후에 처음 나온다.',
+    '- 상품의 장점 두세 가지를 짧게. 사진·상품명·후보 정보만 봐도 알 수 있는 장점 위주로.',
+    '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "먹어봤는데", "우리 딸이 쓰는 중", "한 달째 쓰는 중" 금지). 대신 "찾아보고 비교해 봤어요", "후기가 제일 많더라고요", "장바구니에 담아 뒀어요", "이런 게 은근 필요하더라고요" 처럼.',
+    '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지). 셰프·맛집 이름이 상품의 핵심이면 그 이름은 쓴다.',
+    '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다. 골드박스 상품이면 "오늘 특가로 떴더라고요" 정도는 된다.',
     '- 마지막 줄은 읽는 사람에게 묻는 짧은 질문과, 링크가 댓글에 있다는 말을 한 줄에 자연스럽게 담고 👇 로 끝낸다. 댓글로 답하고 싶어지는 질문이어야 한다.',
-    '  끝맺음 모양은 글마다 바꾼다 — 예시를 그대로 옮기지 않는다 (예: "다들 겨울에 발 어떻게 버텨요? 👇 댓글에 링크", "이거 말고 더 나은 거 있으면 알려줘요, 링크는 댓글 👇", "양말 신고 자는 파 vs 벗고 자는 파? 링크 댓글에 둠 👇").',
+    '  끝맺음 모양은 글마다 바꾼다 — 예시를 그대로 옮기지 않는다 (예: "다들 새벽 수유 때 뭐 드세요? 링크는 댓글에 👇", "이거 말고 더 나은 거 있으면 알려 주세요, 링크 댓글 👇", "배달파 vs 밀키트파? 링크 댓글에 뒀어요 👇").',
     '- 쓰지 않는 표현 (여러 글에서 그대로 되풀이돼 광고 계정처럼 보였다): "있으면 좋겠다 싶어서 찾아봄", "찾아봄", "링크는 댓글에 둘게요", "궁금한 사람 댓글에 링크 둠".',
     recent.openers.length ? `- 최근 쿠팡글의 첫 줄이다. 이것들과 비슷하게 시작하지 않는다:\n${recent.openers.slice(0, 8).map((o) => `  - ${o}`).join('\n')}` : '',
     recent.closers.length ? `- 최근 쿠팡글의 마지막 줄이다. 같은 말투로 끝내지 않는다:\n${recent.closers.slice(0, 5).map((o) => `  - ${o}`).join('\n')}` : '',
     '- 해시태그 금지. 가운데점(·) 금지.',
     // 사용자 요청 (2026-11-08): 쿠팡글은 이모지가 조금 더 있었으면 — 일반글보다 많이, 상품·상황에 맞는 것으로
-    '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 날씨·상황·상품에 맞는 것(예: ☔ ❄️ 🧤 💧 🔥 🏃‍♀️ ✈️ 🛒 😮‍💨 🥹)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
+    '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 상황·상품에 맞는 것(예: 🍼 👶 🥹 😮‍💨 🍺 🍗 🔥 🛒 ❄️ 🍲)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
     '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
+    '',
+    // 2026-12-13 사용자: 상품 내용에 기반한 후킹 이미지를 하나 만들어 본문과 같이 올린다. 이미지가 후킹 요소가 되게
+    '## 후킹 이미지 (image_concept, image_caption)',
+    '- 고른 상품의 실제 대표 사진을 바탕으로 이미지 모델이 새 장면을 만든다. 상품의 모양·색·포장·라벨은 사진 그대로 두고 배경·연출·소품만 바꾼다.',
+    '- 피드를 내리다 손이 멈추게 하는 것이 목적이다. 상품이 화면 가운데 크게, 쓰이는 순간이나 먹고 싶어지는 순간이 한눈에 보이게 구상한다.',
+    '- 방향별로 잘 되는 장면 (그대로 베끼지 말고 상품에 맞게):',
+    '  - 육아·산모: 새벽 수유등 아래 아기방 탁자 위의 상품, 아빠 손이 상품을 집는 장면, 정돈된 아기방·기저귀 가방 옆. 아기 얼굴은 넣지 않는다 (작은 아기 손·발 정도만).',
+    '  - 식품·밀키트: 조리된 완성 모습이 김 나는 상태로 식탁 가운데, 포장은 옆에. 군침 도는 클로즈업, 따뜻한 조명.',
+    '  - 술안주: 밤 거실 낮은 조명, 맥주잔·소주잔 옆에 막 데운 안주, 영화 틀어 둔 TV 불빛.',
+    '  - 셰프·맛집: 식당에서 나온 듯한 한 상 차림, 포장과 완성 요리를 나란히.',
+    '  - 오늘 특가: 상품 옆에 큼직한 "오늘 특가" 스티커나 빨간 리본 같은 연출.',
+    '- 사람 얼굴은 넣지 않는다 (손·뒷모습은 괜찮다). 다른 브랜드 로고는 넣지 않는다.',
+    '- image_caption 은 이미지 위에 크게 박을 한국어 한 줄 (공백 포함 4~14자). 본문 첫 줄의 핵심이나 상황을 짧게 (예: "새벽 3시 필수템", "아기 재우고 한 잔", "그 집 곱창 그대로"). 가격 숫자·할인율은 넣지 않는다. 장면만으로 충분하면 빈 문자열.',
   ].filter(Boolean).join('\n')
   const out = await withRetry(() => generateStructured(prompt, WRITE_SCHEMA, Written, {
     toolName: 'coupang_post', system, maxTokens: 4096, ...(photos.images.length ? { images: photos.images } : {}),
   }), 3, { patient: true })
   if (out.pick >= candidates.length) throw new Error(`AI 가 없는 후보 번호(${out.pick})를 골랐습니다.`)
   let text = out.text.trim()
-  // 지시만으로는 인물의 담백한 말투에 밀려 👇 하나만 넣거나(2026-11-08), 익숙한 끝맺음으로 돌아가기도 한다 —
+  // 지시만으로는 담백한 말투에 밀려 👇 하나만 넣거나(2026-11-08), 익숙한 끝맺음으로 돌아가기도 한다 —
   // 걸리는 것이 있으면 한 번 고쳐 쓰게 하고, 고친 쪽이 덜 걸릴 때만 받는다
   const problems = coupangTextProblems(text)
   if (problems.length) {
@@ -517,39 +520,33 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     ].join('\n'), EMOJI_SCHEMA, Emojified, { toolName: 'coupang_emoji', system, maxTokens: 2048 }), 3, { patient: true })
     if (coupangTextProblems(fixed.text).length < problems.length) text = fixed.text.trim()
   }
-  return { ...candidates[out.pick], reason: out.reason.trim(), text, photoOk: out.photo_ok === true }
+  const caption = out.image_caption?.trim() || null
+  return { ...candidates[out.pick], reason: out.reason.trim(), text, image: { concept: out.image_concept.trim(), caption } }
 }
 
 /**
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export function pickAngle(history: Pick<CoupangTurnHistory, 'angles'>, fashionTurn: { take: number; of: number } = COUPANG_TURNS.fashion): CoupangAngle {
-  // 패션 차례를 먼저 보고, 아니면 패션이 아닌 글 사이에서 승무원 차례를 본다
-  if (takeTurn(history.angles.map((a) => a === 'fashion'), fashionTurn)) return 'fashion'
-  return takeTurn(history.angles.filter((a) => a !== 'fashion').map((a) => a === 'crew'), COUPANG_TURNS.crew) ? 'crew' : 'daily'
-}
-
 export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; weather?: string | null; subId?: string } = {}): Promise<CoupangPick> {
   const ctx: PickContext = { postAt: opts.postAt ?? new Date(), weather: opts.weather ?? null }
-  const turns = coupangTurnHistory()
-  // 패션 몫은 쌓인 클릭률로 조정된다 (report.ts adaptiveFashionTurn — 데이터가 모자라면 기본 5개 중 3개)
-  const angle: CoupangAngle = opts.angle ?? pickAngle(turns, adaptiveFashionTurn(COUPANG_TURNS.fashion).turn)
-  const fashion = angle === 'fashion'
+  const angle: CoupangAngle = opts.angle ?? pickAngle({ angles: recentAngleRows() })
   const recent = recentPicks()
-  // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다
-  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()] : await planKeywords(angle, recent, ctx, fashion && wantsPadding(ctx, turns)).catch((error) => {
-    if (!client.discover) throw error
-    logWarn('coupang', '검색어를 정하지 못해 쿠팡 베스트 목록에서만 고릅니다', { error: error instanceof Error ? error.message : String(error) })
-    return [] as string[]
-  })
+  // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다.
+  // 골드박스 특가 방향은 검색하지 않는다 — 오늘 할인 목록 자체가 후보다 (검색은 시간당 호출 수가 정해져 있다)
+  const keywords = opts.keyword?.trim() ? [opts.keyword.trim()]
+    : angle === 'deal' && client.discover ? []
+    : await planKeywords(angle, recent, ctx).catch((error) => {
+      if (!client.discover) throw error
+      logWarn('coupang', '검색어를 정하지 못해 쿠팡 베스트 목록에서만 고릅니다', { error: error instanceof Error ? error.message : String(error) })
+      return [] as string[]
+    })
 
   const seen = new Set<number>()
   const pool: Candidate[] = []
   const searched: string[] = []
   // 검색어를 정해 주지 않았으면 쿠팡 베스트 목록도 후보로 본다 — 많이 팔리는 순위가 그대로 있다
   if (!opts.keyword?.trim() && client.discover) {
-    // 패션 방향은 여성패션 베스트만 — 골드박스·생활용품 베스트에서 오는 물건이 섞이지 않게
     for (const list of BEST_BY_ANGLE[angle]) {
       const found = await client.discover(list).catch(() => [] as CoupangProduct[])
       searched.push(`${BEST_LISTS[list]} ${found.length}개`)
@@ -560,8 +557,8 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
       })
     }
   }
-  for (const keyword of keywords.slice(0, 4)) {
-    // 검색은 시간당 호출 수가 정해져 있다 — 한 번 실패해도 남은 검색어·베스트 목록으로 고른다
+  // 하루 10개를 올려도 검색 한도(시간당 약 10회)에 걸리지 않게 글 하나에 검색은 세 번까지
+  for (const keyword of keywords.slice(0, 3)) {
     const found = await client.search(keyword).catch((error) => {
       logWarn('coupang', `쿠팡 검색 실패 — 다른 검색어·베스트 목록으로 고릅니다: ${keyword}`, { error: error instanceof Error ? error.message : String(error) })
       return null
@@ -569,24 +566,25 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
     searched.push(found ? `${keyword} ${found.length}개` : `${keyword} 실패`)
     if (!found) continue
     for (const product of found) {
-      if (seen.has(product.productId) || !eligible(product, recent.ids, false, fashion)) continue
+      if (seen.has(product.productId) || !eligible(product, recent.ids)) continue
       seen.add(product.productId)
       pool.push({ keyword, product })
     }
     if (pool.length >= PICK_RULES.shortlist * 2) break
   }
-  if (!pool.length) throw new Error(`조건에 맞는 상품을 찾지 못했습니다 (검색: ${searched.join(', ')}). ${PICK_RULES.minPrice.toLocaleString('ko-KR')}~${PICK_RULES.maxPrice.toLocaleString('ko-KR')}원, 리뷰가 보이면 ${PICK_RULES.minRatingCount}개·평점 ${PICK_RULES.minRating} 이상만 고릅니다.`)
+  if (!pool.length) throw new Error(`조건에 맞는 상품을 찾지 못했습니다 (검색: ${searched.join(', ')}). ${PICK_RULES.minPrice.toLocaleString('ko-KR')}~${PICK_RULES.maxPrice.toLocaleString('ko-KR')}원, 의류·생활용품 제외, 리뷰가 보이면 ${PICK_RULES.minRatingCount}개·평점 ${PICK_RULES.minRating} 이상만 고릅니다.`)
 
   // 검색 후보와 베스트 후보를 섞어 둘 다 보이게 한다 — 베스트가 순위 덤으로 자리를 다 차지하지 않게 반씩
   const byScore = (a: Candidate, b: Candidate) => popularity(b.product, b.best) - popularity(a.product, a.best)
   const fromBest = pool.filter((c) => c.best).sort(byScore)
   const fromSearch = pool.filter((c) => !c.best).sort(byScore)
   const half = Math.ceil(PICK_RULES.shortlist / 2)
-  const shortlist = [...fromSearch.slice(0, fromBest.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
+  const shortlist = [...fromSearch.slice(0, fromBest.length && fromSearch.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
     .slice(0, PICK_RULES.shortlist)
   const giftSeason = seasonalNotes(seoulDateKey(ctx.postAt)).some((n) => n.includes('선물'))
-  const hook = pickHook(angle, recent.hooks, Math.random, giftSeason)
-  const photos = fashion ? await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] })) : undefined
+  const hook = pickHook(recent.hooks, Math.random, giftSeason)
+  // 후보 사진을 같이 보여 준다 — 후킹 이미지가 상품 사진에서 나오니 사진이 좋은 상품을 고르게
+  const photos = await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] }))
   const chosen = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos)
   const tag = opts.subId ? { subId: opts.subId } : undefined
   const url = await client.issue(chosen.product, tag)
@@ -595,6 +593,6 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
     logWarn('coupang', '오늘 특가 모음 링크를 만들지 못해 상품 링크만 답니다', { error: error instanceof Error ? error.message : String(error) })
     return undefined
   }) : undefined
-  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text,
-    photoOk: fashion && chosen.photoOk, ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
+  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text, image: chosen.image,
+    ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
 }

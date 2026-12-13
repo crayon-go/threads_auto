@@ -9,6 +9,7 @@
  * 링크 꼬리표(subId, posts.ts subIdFor)가 붙은 것만 Threads 쿠팡글의 실적이다 — 꼬리표별로 따로 둔다.
  */
 import { logInfo, logWarn } from '@/lib/activity-log'
+import { ANGLE_LABELS } from './angles'
 import { getDb } from '@/lib/db'
 import { seoulDateKey, SQL_NOW } from '@/lib/time'
 import { apiCommissionReport, apiOrderReport, coupangApiConfigured, type ApiCommissionRow, type ApiOrderRow } from './open-api'
@@ -169,7 +170,7 @@ function group(rows: Tagged[], key: string, label: string): RateGroup {
   return { key, label, posts: rows.length, views, clicks, perK: views > 0 ? Math.round((clicks * 10_000) / views) / 10 : null }
 }
 
-const ANGLE_NAMES: Record<string, string> = { fashion: '패션', daily: '일상', crew: '승무원 경험' }
+const ANGLE_NAMES: Record<string, string> = { ...ANGLE_LABELS, fashion: '패션', daily: '일상', crew: '승무원 경험' }
 
 export function coupangClickRates(): { angles: RateGroup[]; photo: RateGroup[]; related: RateGroup } {
   const rows = taggedPosts()
@@ -180,19 +181,4 @@ export function coupangClickRates(): { angles: RateGroup[]; photo: RateGroup[]; 
     FROM coupang_related r WHERE r.url IS NOT NULL`).all() as { views: number; clicks: number }[]
   const related = group(rel.map((r) => ({ postId: 0, angle: null, hook: null, photo: false, ...r })), 'related', '일반글 밑 관련 링크')
   return { angles, photo, related }
-}
-
-/**
- * 패션 몫을 클릭률로 조정한다 — 패션·비패션 모두 꼬리표 붙은 글이 5개 이상, 조회 합이 1,000 이상일 때만.
- * 패션이 1.5배 넘게 잘 눌리면 5개 중 4개, 0.67배 아래면 5개 중 2개, 그 사이면 기본 5개 중 3개.
- */
-export function adaptiveFashionTurn(base: { take: number; of: number }): { turn: { take: number; of: number }; why: string | null } {
-  const rows = taggedPosts()
-  const f = group(rows.filter((r) => r.angle === 'fashion'), 'f', '')
-  const o = group(rows.filter((r) => r.angle !== 'fashion'), 'o', '')
-  if (f.posts < 5 || o.posts < 5 || f.views < 1000 || o.views < 1000 || f.perK === null || o.perK === null) return { turn: base, why: null }
-  const ratio = o.perK === 0 ? (f.perK > 0 ? Infinity : 1) : f.perK / o.perK
-  if (ratio >= 1.5) return { turn: { take: 4, of: 5 }, why: `패션 클릭률이 다른 쿠팡글의 ${ratio === Infinity ? '여러' : ratio.toFixed(1)}배라 5개 중 4개로` }
-  if (ratio <= 0.67) return { turn: { take: 2, of: 5 }, why: `패션 클릭률이 다른 쿠팡글의 ${ratio.toFixed(1)}배라 5개 중 2개로` }
-  return { turn: base, why: null }
 }

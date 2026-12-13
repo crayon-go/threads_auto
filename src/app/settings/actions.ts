@@ -6,6 +6,7 @@ import { getSettings, setSettings } from '@/lib/settings'
 import { getDb } from '@/lib/db'
 import { hasCompleteEditForm, SCHEDULE_EDIT_FIELDS, scheduleEditVersion } from '@/lib/services/edit-versions'
 import { logInfo, logWarn } from '@/lib/activity-log'
+import { coupangPerDay, feedDailyMax, MAX_COUPANG_PER_DAY } from '@/lib/feed-cap'
 
 export type ActionResult = { ok: boolean; message: string; version?: string }
 
@@ -28,9 +29,9 @@ const scheduleSchema = z
     question_count: integer(1, 5),
     crew_every_days: integer(0, 7),
     crew_count: integer(1, 5),
-    // 쿠팡글 — N일에 M개. 일수 0 = 끔
+    // 쿠팡글 — N일에 M개. 일수 0 = 끔. 화면은 '하루 N개' 로 고른다 (2026-12-13 대개편 — 하루 10개)
     coupang_every_days: integer(0, 7),
-    coupang_count: integer(1, 5),
+    coupang_count: integer(1, MAX_COUPANG_PER_DAY),
     // 스하리 프로젝트·기내 TMI 시리즈 — N일에 M개 (2026-12-06 'N일에 한 번' 에서 바꿈). 일수 0 = 끔
     shari_every_days: integer(0, 7),
     shari_count: integer(1, 5),
@@ -48,7 +49,7 @@ const scheduleSchema = z
     reply_gap_max_minutes: integer(1, 30),
   })
   .refine((v) => v.posts_per_day_min <= v.posts_per_day_max, {
-    message: '하루 게시 개수의 최소값이 최대값보다 큽니다.',
+    message: '하루 일상글 수의 최소값이 최대값보다 큽니다.',
   })
   .refine((v) => v.active_hours_start < v.active_hours_end, {
     message: '게시 허용 시간대의 시작이 종료보다 늦습니다.',
@@ -78,7 +79,8 @@ export async function saveSchedule(
   // 허용 시간대 폭에 최소 간격이 물리적으로 안 들어가는 조합을 막는다.
   // 슬롯 N개를 gap 간격으로 놓으려면 (N-1) * gap 이 시간대 안에 들어가야 한다.
   const windowMinutes = (data.active_hours_end - data.active_hours_start) * 60 - 1
-  const needed = Math.max(0, data.posts_per_day_max - 1) * data.min_gap_minutes
+  // 일상글 최대 + 쿠팡글 하루 몫이 다 들어가야 한다 (2026-12-13 대개편)
+  const needed = Math.max(0, feedDailyMax(data) - 1) * data.min_gap_minutes
   if (needed > windowMinutes) {
     const feasible = Math.floor(windowMinutes / Math.max(1, data.min_gap_minutes)) + 1
     return {
@@ -111,6 +113,7 @@ export async function saveSchedule(
   }
   logInfo('settings', '게시 설정 저장', {
     perDay: `${data.posts_per_day_min}~${data.posts_per_day_max}`,
+    coupangPerDay: coupangPerDay(data),
     hours: `${data.active_hours_start}-${data.active_hours_end}`,
     gap: data.min_gap_minutes,
   })

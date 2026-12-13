@@ -17,7 +17,8 @@ const post = (status: string, over: { kind?: string | null; at?: string; text?: 
 
 describe('하루 상한과 넘어온 글 (#546)', () => {
   it('does not write a slot once the day already has as many posts as the cap — published or approved to go', () => {
-    setSettings({ posts_per_day_max: 3 })
+    // 쿠팡글 하루 몫은 상한에 따로 더해진다 (2026-12-13) — 여기서는 일상글만
+    setSettings({ posts_per_day_max: 3, coupang_every_days: 0 })
     const slot = { id: post('draft', { at: '2026-01-15T12:45:00Z' }), scheduled_at: '2026-01-15T12:45:00Z' }
     post('published')
     post('published')

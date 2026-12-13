@@ -6,6 +6,7 @@ import { RefreshCw, Send, Sparkles } from 'lucide-react'
 import { Alert } from '@/components/ui'
 import { Button, SubmitButton } from '@/components/button'
 import { Field, Input, Select } from '@/components/form'
+import { ANGLE_LABELS, COUPANG_ANGLES } from '@/lib/coupang/angles'
 import { publishNowAction } from '../posts/actions'
 import {
   createCoupangPostAction,
@@ -35,15 +36,13 @@ export function CoupangCreateForm({ ready, running }: { ready: boolean; running:
   return (
     <form action={create} className="flex flex-col gap-3">
       <Field label="검색어 (선택)" htmlFor="coupang-keyword" hint="비우면 AI 가 지금 잘 팔릴 상품을 고릅니다">
-        <Input id="coupang-keyword" name="keyword" maxLength={30} placeholder="예: 자동 장우산" />
+        <Input id="coupang-keyword" name="keyword" maxLength={30} placeholder="예: 신생아 기저귀" />
       </Field>
       <div className="grid gap-3 sm:grid-cols-[180px_auto] sm:items-end sm:justify-between">
         <Field label="방향" htmlFor="coupang-angle">
           <Select id="coupang-angle" name="angle" defaultValue="auto">
             <option value="auto">자동</option>
-            <option value="crew">승무원 경험</option>
-            <option value="daily">일상</option>
-            <option value="fashion">패션</option>
+            {COUPANG_ANGLES.map((a) => <option key={a} value={a}>{ANGLE_LABELS[a]}</option>)}
           </Select>
         </Field>
         <SubmitButton variant="primary" icon={Sparkles} disabled={!ready || running}>쿠팡글 만들기</SubmitButton>

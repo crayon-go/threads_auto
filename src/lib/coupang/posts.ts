@@ -22,6 +22,7 @@ import { nowIso, SQL_NOW } from '@/lib/time'
 import { getSettings } from '@/lib/settings'
 import { coupangApiConfigured } from './open-api'
 import { openCoupangClient, type CoupangClient } from './partners'
+import { makeHookImage } from './hook-image'
 import { bindCoupangPhoto, prepareCoupangPhoto, removeFiles, type PreparedPhoto } from './photo'
 import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
 import { seoulWeather } from './weather'
@@ -58,27 +59,40 @@ export function subIdFor(postId?: number): string {
   return postId ? `th${postId}` : `thm${Date.now().toString(36)}`
 }
 
-/** 패션 쿠팡글은 상품 사진(모델 착용컷)을 본글에 붙인다 (2026-12-03, photo.ts). 다른 방향은 글만 — 클릭률을 비교해 본다 */
-export const PHOTO_ANGLES: ReadonlySet<CoupangAngle> = new Set(['fashion'])
-
 /** 테스트가 사진 받기를 바꾼다 */
 let preparePhoto: (url: string | undefined) => Promise<PreparedPhoto | null> = (url) => prepareCoupangPhoto(url)
 export function setCoupangPhotoPreparer(fn: ((url: string | undefined) => Promise<PreparedPhoto | null>) | null): void {
   preparePhoto = fn ?? ((url) => prepareCoupangPhoto(url))
 }
 
+/**
+ * 본글 사진 — 상품 사진을 바탕으로 만든 후킹 이미지 (2026-12-13 사용자). 못 만들면 상품 사진 그대로, 그것도 못 받으면 글만.
+ * 예전(12/03~)에는 패션 글에만 모델 착용 사진을 붙였다.
+ */
+async function postPhoto(pick: CoupangPick): Promise<PreparedPhoto | null> {
+  const product = await preparePhoto(pick.product.image)
+  if (!product) return null
+  // 후킹 이미지가 어떤 이유로든 실패하면 상품 사진으로 올린다 — 이미지 때문에 쿠팡글을 버리지 않는다
+  const hook = await makeHookImage({ productPhoto: product, title: pick.product.title, angle: pick.angle, ...pick.image }).catch((error) => {
+    logWarn('coupang', '후킹 이미지를 만들지 못해 상품 사진을 그대로 붙입니다', { error: error instanceof Error ? error.message : String(error) })
+    return null
+  })
+  if (!hook) return product
+  await removeFiles([product.path])
+  return hook
+}
+
 async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId: string }): Promise<{ pick: CoupangPick; photo: PreparedPhoto | null }> {
   // 날씨는 쿠팡에 묻기 전에 받는다 — 못 받으면 날씨 없이 고른다
   const weather = await seoulWeather()
   const client = await openClient()
+  let pick: CoupangPick
   try {
-    const pick = await pickCoupangProduct(client, { ...opts, weather })
-    // 동양인 모델·일상 사진이라고 AI 가 본 것만 본글 사진으로 (2026-12-04 사용자: 스튜디오·외국인 사진이 인위적이다)
-    const photo = PHOTO_ANGLES.has(pick.angle) && pick.photoOk ? await preparePhoto(pick.product.image) : null
-    return { pick, photo }
+    pick = await pickCoupangProduct(client, { ...opts, weather })
   } finally {
     await client.close().catch(() => {})
   }
+  return { pick, photo: await postPhoto(pick) }
 }
 
 function saveProduct(postId: number, pick: CoupangPick): void {

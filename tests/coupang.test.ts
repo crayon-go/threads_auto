@@ -13,12 +13,14 @@ vi.mock('@/lib/services/background-work', async (importOriginal) => ({
 }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 vi.mock('@/lib/coupang/weather', () => ({ seoulWeather: async () => '서울 · 오늘 비, 3~9도, 비 올 확률 80%' }))
+// 후킹 이미지(hook-image.ts)가 가져오는 이미지 편집 준비 — 이 파일의 상품에는 사진이 없어 부르지 않는다
+vi.mock('@/lib/media/image-prep', () => ({ prepareForImageEdit: async () => { throw new Error('이미지 편집은 이 테스트에서 부르지 않는다') } }))
 
 const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
 const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
-const { COUPANG_HOOKS, COUPANG_HOOK_KEYS, COUPANG_TURNS, wantsPadding, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
+const { ANGLE_SHARE, COUPANG_ANGLES, COUPANG_HOOKS, COUPANG_HOOK_KEYS, blockedTitle, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
 const sharp = (await import('sharp')).default
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
@@ -41,7 +43,7 @@ afterEach(() => {
 })
 
 const product = (id: number, over: Partial<CoupangProduct> = {}): CoupangProduct => ({
-  productId: id, itemId: id * 10, vendorItemId: id * 100, title: `상품 ${id} 자동 장우산, 1개, 블랙`,
+  productId: id, itemId: id * 10, vendorItemId: id * 100, title: `상품 ${id} 냉동 소곱창 구이, 300g, 2개`,
   salesPrice: 19_900, ratingAverage: 4.8, ratingCount: 2_000, valid: true, badges: ['ROCKET_MERCHANT'], ...over,
 })
 
@@ -57,12 +59,19 @@ function fakeClient(found: CoupangProduct[]): CoupangClient & { searched: string
   return client
 }
 
+/** 글쓰기 응답 — 해요체 (2026-12-13 대개편: 반말 금지), 후킹 이미지 구상까지 */
+const POST_TEXT = '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠 🍺\n데우기만 하면 되는 냉동 소곱창 구이 후기가 제일 많더라고요 🔥\n다들 야식 뭐 드세요? 링크는 댓글에 👇'
+const written = (pick = 0, over: Record<string, unknown> = {}) => ({
+  pick, reason: '리뷰가 많고 지금 필요한 물건', text: POST_TEXT,
+  image_concept: '밤 거실 낮은 조명 아래 막 데운 소곱창이 철판 위에서 김을 낸다. 포장은 옆에 그대로 둔다.', image_caption: '아기 재우고 한 잔', ...over,
+})
+
 /** AI 응답: 검색어 계획 → 고르기·글쓰기 */
 function aiAnswers(pick = 0) {
   mocks.structured.mockImplementation(async (_prompt: string, _schema: unknown, _zod: unknown, opts: { toolName?: string }) =>
     opts.toolName === 'coupang_keywords'
-      ? { keywords: [{ keyword: '자동 장우산', why: '장마' }, { keyword: '휴대용 가습기', why: '건조' }, { keyword: '압축팩', why: '여행' }] }
-      : { pick, reason: '리뷰가 많고 지금 필요한 물건', text: '우산 펴다 손 다 젖는 사람 나만 아니죠 ☔\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n다들 우산 뭐 써요? 링크는 댓글에 👇' })
+      ? { keywords: [{ keyword: '냉동 곱창', why: '야식' }, { keyword: '마른안주', why: '연말' }, { keyword: '감바스 밀키트', why: '주말' }, { keyword: '냉동 족발', why: '야식' }] }
+      : written(pick))
 }
 
 describe('daily plan', () => {
@@ -73,13 +82,15 @@ describe('daily plan', () => {
   const plan = () => (db.prepare("SELECT kind, scheduled_at FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { kind: string | null; scheduled_at: string }[])
     .map((r) => ({ kind: r.kind, minute: minuteOf(r.scheduled_at) }))
 
-  it('puts the coupang share in the hours people shop most and fills the rest with normal posts', async () => {
-    // 2026-01-15 목요일 00:05 KST — 하루 6개 중 1일에 2개
+  it('puts the coupang share in the hours people shop most and places the normal posts on top of it', async () => {
+    // 2026-01-15 목요일 00:05 KST — 일상글 6개 + 쿠팡글 1일에 2개.
+    // 2026-12-13 대개편: 하루 글 수는 일상글 수다 — 쿠팡글은 그 안에서 자리를 빼지 않고 따로 놓는다 (feed-cap.ts)
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
     setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 1, coupang_count: 2, shari_every_days: 0, cabin_every_days: 0, last_planned_date: '' })
     await planToday()
     const rows = plan()
-    expect(rows).toHaveLength(6)
+    expect(rows).toHaveLength(8)
+    expect(rows.filter((r) => r.kind === null)).toHaveLength(6)
     const coupang = rows.filter((r) => r.kind === 'coupang')
     expect(coupang).toHaveLength(2)
     expect(coupang.every((r) => peakLabel(r.minute, false) !== null)).toBe(true)
@@ -197,48 +208,94 @@ describe('picking a product', () => {
     expect(eligible(product(6, { salesPrice: 990_000 }), none)).toBe(false)
     expect(eligible(product(7, { title: '종합 비타민 영양제 90정' }), none)).toBe(false)
     expect(eligible(product(8), new Set([8]))).toBe(false)
+    // 육아 가전이 10만원대라 20만원까지 (2026-12-13)
+    expect(eligible(product(9, { title: '젖병소독기 UV 건조', salesPrice: 189_000 }), none)).toBe(true)
+  })
+
+  it('leaves out clothing and everyday household goods by title, but keeps beer snacks and pull-up diapers (2026-12-13)', () => {
+    // 사용자: 의외로 의류는 잘 안 본다, 일반 생활용품은 정말 특이하지 않으면 어렵다
+    for (const title of ['여성 골지 니트 가디건', '아기 내복 상하 세트', '드럼용 액체 세제 3L', '3겹 화장지 30롤', '자동 장우산', '참이슬 소주 360ml', '면 팬티 3매']) {
+      expect(blockedTitle(title), title).toBe(true)
+    }
+    // '안주' 가 붙으면 술 이름은 안주를 꾸미는 말이고, 팬티형 기저귀는 기저귀다
+    for (const title of ['맥주 안주 모둠 세트 노가리 먹태', '소주 안주 냉동 닭발', '하기스 네이처메이드 팬티형 기저귀 4단계', '기저귀 팬츠 대형 52매', '아기 우주복 건조대', '신생아 짱구 베개', '유아 세제 2.5L']) {
+      expect(blockedTitle(title), title).toBe(false)
+    }
+  })
+
+  it('skips fashion and household categories unless the title is a baby item', () => {
+    const none = new Set<number>()
+    expect(eligible(product(1, { title: '스텐 밀폐 용기 5종', categoryName: '생활용품' }), none)).toBe(false)
+    expect(eligible(product(2, { title: '데일리 크로스백', categoryName: '패션잡화' }), none)).toBe(false)
+    // 아기 칫솔처럼 육아용품이 '생활용품' 으로 올 때가 있다
+    expect(eligible(product(3, { title: '유아 실리콘 칫솔 3개', categoryName: '생활용품' }), none)).toBe(true)
+    expect(eligible(product(4, { categoryName: '식품' }), none)).toBe(true)
   })
 
   it('ranks by how much it sold', () => {
     expect(popularity(product(1, { ratingCount: 30_000 }))).toBeGreaterThan(popularity(product(2, { ratingCount: 300 })))
   })
 
+  it('splits the directions by share — baby 3, food 2, snack 2, chef 2, deal 1 of every 10 (2026-12-13)', () => {
+    expect(COUPANG_ANGLES).toEqual(['baby', 'food', 'snack', 'chef', 'deal'])
+    expect(ANGLE_SHARE).toEqual({ baby: 3, food: 2, snack: 2, chef: 2, deal: 1 })
+    // 기록이 없으면 몫이 가장 큰 육아부터
+    expect(pickAngle({ angles: [] })).toBe('baby')
+    const angles: string[] = []
+    for (let i = 0; i < 30; i++) angles.unshift(pickAngle({ angles }))
+    // 어느 연속 10개를 잘라도 정확히 3:2:2:2:1
+    for (let start = 0; start + 10 <= angles.length; start++) {
+      const run = angles.slice(start, start + 10)
+      for (const a of COUPANG_ANGLES) expect(run.filter((x) => x === a).length, `${start} ${a}`).toBe(ANGLE_SHARE[a])
+    }
+    // 예전 방향(crew·daily·fashion)이 남은 기록은 어느 방향의 몫도 채우지 않는다
+    expect(pickAngle({ angles: ['fashion', 'daily', 'crew', 'fashion'] })).toBe('baby')
+  })
+
   it('shows the AI the best sellers first and links the one it chose', async () => {
     aiAnswers(0)
     const client = fakeClient([product(1, { ratingCount: 150 }), product(2, { ratingCount: 40_000 }), product(3, { isSoldOut: true })])
-    const pick = await pickCoupangProduct(client, { angle: 'daily' })
+    const pick = await pickCoupangProduct(client, { angle: 'snack' })
     expect(pick.product.productId).toBe(2)
     expect(pick.url).toBe('https://link.coupang.com/a/x2')
     expect(client.issued).toEqual([2])
-    const writePrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
+    const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
+    const writePrompt = write[0] as string
     expect(writePrompt).not.toContain('상품 3')
     expect(writePrompt).toContain('써봤는데')
     expect(writePrompt).toContain('## 지금 상황')
-    // 인물의 '제품명 먼저 언급 금지' 는 이 글에만 풀어 준다
-    expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![3].system).toContain('적용하지 않는다')
+    expect(writePrompt).toContain('이번 글은 술안주다')
+    // 2026-12-13 사용자: 대놓고 상품을 소개하는 계정 — 다만 말투는 해요체, 반말 금지
+    expect(write[3].system).toContain('대놓고 상품을 소개하는 계정')
+    expect(write[3].system).toContain('반말 금지')
   })
 
-  it('rotates the opening hook, keeps the ex-crew tip for crew posts, and avoids the last two hooks', () => {
-    expect(pickHook('daily', [], () => 0.99)).not.toBe('crew_tip')
-    for (let i = 0; i < 20; i++) expect(pickHook('daily', [], () => i / 20)).not.toBe('crew_tip')
-    expect(COUPANG_HOOK_KEYS.map((_, i) => pickHook('crew', [], () => i / COUPANG_HOOK_KEYS.length))).toContain('crew_tip')
-    for (let i = 0; i < 20; i++) expect(['relate', 'fact']).not.toContain(pickHook('daily', ['relate', 'fact', 'versus'], () => i / 20))
+  it('rotates the opening hook, keeps the gift hook for gift season, and avoids the last two hooks', () => {
+    // 2026-12-13 대개편: 승무원 시절 팁을 빼고 딸아빠 순간·비교표 아빠를 넣었다
+    expect(COUPANG_HOOK_KEYS).toEqual(['relate', 'dad', 'spec', 'fact', 'confess', 'versus', 'gift'])
+    const picked = new Set(Array.from({ length: 20 }, (_, i) => pickHook([], () => i / 20)))
+    expect([...picked].sort()).toEqual(['confess', 'dad', 'fact', 'relate', 'spec', 'versus'])
+    for (let i = 0; i < 20; i++) expect(['relate', 'fact']).not.toContain(pickHook(['relate', 'fact', 'versus'], () => i / 20))
   })
 
-  it('flags plain, stock-phrase and question-less posts for one rewrite', () => {
-    expect(coupangTextProblems('우산 펴다 손 젖는 사람 나만 아니죠 ☔\n자동 장우산 😮‍💨\n다들 뭐 써요? 링크는 댓글에 👇')).toEqual([])
-    const problems = coupangTextProblems('비 와서 우산 있으면 좋겠다 싶어서 찾아봄 ☔\n자동 장우산 😮‍💨\n링크는 댓글에 둘게요 👇')
+  it('flags plain, stock-phrase, banmal and question-less posts for one rewrite', () => {
+    expect(coupangTextProblems('새벽 수유하고 나면 손목부터 시큰한 분 저만 아니죠 🍼\n수유쿠션 하나 장바구니에 담아 뒀어요 🥹\n다들 수유쿠션 뭐 쓰세요? 링크는 댓글에 👇')).toEqual([])
+    const problems = coupangTextProblems('기저귀 있으면 좋겠다 싶어서 찾아봄 🍼\n밴드형 기저귀 👶\n링크는 댓글에 둘게요 👇')
     expect(problems).toHaveLength(2)
     expect(problems[0]).toContain('있으면 좋겠다')
     expect(problems[1]).toContain('질문')
+    // 2026-12-13 대개편: 다정한 딸아빠 해요체 — 반말 문장은 고쳐 쓰게 한다
+    const banmal = coupangTextProblems('새벽 수유하고 나면 손목부터 시큰해 🍼\n수유쿠션 하나 장바구니에 담아 뒀어 🥹\n다들 뭐 써요? 링크는 댓글에 👇')
+    expect(banmal).toHaveLength(1)
+    expect(banmal[0]).toContain('해요체')
   })
 
   it('tells the writer which hook to open with, bans stock phrases, and shows recent openers to avoid', async () => {
     const old = createDraft({ type: 'post', text: '11월 들어서 아침에 목이 칼칼함\n둘째 줄', media_type: 'TEXT' }, { forceStatus: 'approved' })
     if (!old.ok) throw new Error(old.error)
-    db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, hook, title) VALUES (?, '가습기', 'crew', 'relate', '미니 가습기')").run(old.id)
+    db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, hook, title) VALUES (?, '가습기', 'baby', 'relate', '미니 가습기')").run(old.id)
     aiAnswers(0)
-    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '우산', angle: 'daily' })
+    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '곱창', angle: 'food' })
     const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
     expect(prompt).toContain(`첫 줄 (${COUPANG_HOOKS[pick.hook].label})`)
     expect(prompt).toContain('셋째 줄 이후')
@@ -254,9 +311,9 @@ describe('picking a product', () => {
   it('asks once more for emoji when the post came back too plain', async () => {
     mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { toolName?: string }) =>
       opts.toolName === 'coupang_emoji'
-        ? { text: '우산 펴다 손 다 젖는 사람 나만 아니죠 ☔\n버튼 하나로 펴지는 자동 장우산 😮‍💨\n다들 우산 뭐 써요? 링크는 댓글에 👇' }
-        : { pick: 0, reason: '이유', text: '우산 펴다 손 다 젖는 사람 나만 아니죠\n버튼 하나로 펴지는 자동 장우산\n다들 우산 뭐 써요? 링크는 댓글에 👇' })
-    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '우산', angle: 'daily' })
+        ? { text: POST_TEXT }
+        : written(0, { text: '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠\n데우기만 하면 되는 냉동 소곱창 구이 후기가 제일 많더라고요\n다들 야식 뭐 드세요? 링크는 댓글에 👇' }))
+    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '곱창', angle: 'snack' })
     expect(emojiCount(pick.text)).toBe(2)
     expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post', 'coupang_emoji'])
   })
@@ -273,17 +330,35 @@ describe('picking a product', () => {
           : [product(21, { ratingCount: 40 }), product(22, { ratingCount: 10 })]
       },
     }
-    await pickCoupangProduct(client, { angle: 'daily' })
-    // 일상 방향은 골드박스와 생활용품·뷰티·홈인테리어·스포츠 베스트 (2026-12-03 넓힘), 패션 베스트는 패션 방향에서만
-    expect(lists).toEqual(['goldbox', 'living', 'beauty', 'home', 'sports'])
+    await pickCoupangProduct(client, { angle: 'baby' })
+    // 육아 방향은 출산·유아동 베스트와 골드박스 (2026-12-13 대개편)
+    expect(lists).toEqual(['baby', 'goldbox'])
     const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
     // 리뷰 수가 없는 골드박스 상품은 통과, 판매 중이 아닌 것·리뷰 10개뿐인 베스트는 뺀다
     expect(prompt).toContain('[골드박스 특가 1위] 상품 11')
-    expect(prompt).toContain('[생활용품 베스트 1위] 상품 21')
+    expect(prompt).toContain('[출산·유아동 베스트 1위] 상품 21')
     expect(prompt).toContain('24시간 안에 산 물건 전부에서 나온다')
     expect(prompt).not.toContain('상품 12')
     expect(prompt).not.toContain('상품 22')
-    expect(prompt).toContain('[검색: 자동 장우산] 상품 1')
+    expect(prompt).toContain('[검색: 냉동 곱창] 상품 1')
+  })
+
+  it("does not search for today's deals — the goldbox list itself is the pool (2026-12-13)", async () => {
+    aiAnswers(0)
+    const lists: string[] = []
+    const client = { ...fakeClient([product(1)]), async discover(list: string) { lists.push(list); return [product(41, { ratingCount: undefined, discountRate: 40 })] } }
+    const pick = await pickCoupangProduct(client, { angle: 'deal' })
+    expect(lists).toEqual(['goldbox'])
+    expect(client.searched).toEqual([])
+    expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post'])
+    expect(pick).toMatchObject({ angle: 'deal', product: { productId: 41 } })
+  })
+
+  it('searches at most three keywords per post so ten posts a day stay under the search limit', async () => {
+    aiAnswers(0)
+    const client = fakeClient([product(1)])
+    await pickCoupangProduct(client, { angle: 'food' })
+    expect(client.searched).toEqual(['냉동 곱창', '마른안주', '감바스 밀키트'])
   })
 
   it('still picks from the best lists when it cannot plan search keywords (#543)', async () => {
@@ -294,7 +369,7 @@ describe('picking a product', () => {
       return answer(...args)
     })
     const client = { ...fakeClient([product(1)]), async discover() { return [product(31, { ratingCount: 3_000 })] } }
-    const pick = await pickCoupangProduct(client, { angle: 'daily' })
+    const pick = await pickCoupangProduct(client, { angle: 'food' })
     expect(client.searched).toEqual([])
     expect(pick.product.productId).toBe(31)
   })
@@ -302,37 +377,26 @@ describe('picking a product', () => {
   it('searches only the given keyword when a person types one', async () => {
     aiAnswers(0)
     const client = fakeClient([product(1)])
-    await pickCoupangProduct(client, { keyword: '목베개', angle: 'crew' })
-    expect(client.searched).toEqual(['목베개'])
+    await pickCoupangProduct(client, { keyword: '수유쿠션', angle: 'baby' })
+    expect(client.searched).toEqual(['수유쿠션'])
     expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post'])
   })
 
-  describe('women fashion (2026-11-22)', () => {
+  it('asks for a hook image idea in the same call and carries it on the pick (2026-12-13)', async () => {
+    aiAnswers(0)
+    const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '곱창', angle: 'snack' })
+    expect(pick.image).toEqual({ concept: written().image_concept, caption: '아기 재우고 한 잔' })
+    const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
+    expect(write[0]).toContain('## 후킹 이미지')
+    expect((write[1] as { required: string[] }).required).toContain('image_concept')
+    // 글자 없이 장면만으로 충분하면 문구는 비운다
+    mocks.structured.mockImplementation(async () => written(0, { image_caption: '  ' }))
+    expect((await pickCoupangProduct(fakeClient([product(2)]), { keyword: '곱창', angle: 'snack' })).image.caption).toBeNull()
+  })
+
+  describe('candidate photos (2026-11-22, every direction from 12-13)', () => {
     const jpeg = () => sharp({ create: { width: 600, height: 800, channels: 3, background: '#d8c8b8' } }).jpeg().toBuffer()
     const cdn = (id: number) => `https://thumbnail6.coupangcdn.com/thumbnails/remote/212x212ex/image/vendor_inventory/${id}.jpg`
-
-    it('takes turns instead of chance: fashion 3 of 5, then crew 3 of 10 among the rest (2026-11-28, 3/5 from 12-02)', () => {
-      expect(COUPANG_TURNS).toEqual({ fashion: { take: 3, of: 5 }, crew: { take: 3, of: 10 }, padding: { take: 3, of: 10 } })
-      const angles: string[] = []
-      for (let i = 0; i < 50; i++) angles.unshift(pickAngle({ angles }))
-      const count = (a: string) => angles.filter((x) => x === a).length
-      expect(count('fashion')).toBe(30)
-      expect(count('crew')).toBe(6)
-      // 패션 아닌 글이 두 번 연달아 나오지 않는다 (5개 중 3개)
-      expect(angles.some((a, i) => a !== 'fashion' && angles[i + 1] !== undefined && angles[i + 1] !== 'fashion')).toBe(false)
-      // 최근 4개 중 이미 3개가 패션이면 이번엔 아니고, 2개뿐이면 이번이 패션 차례
-      expect(pickAngle({ angles: ['fashion', 'daily', 'fashion', 'fashion'] })).not.toBe('fashion')
-      expect(pickAngle({ angles: ['daily', 'fashion', 'daily', 'fashion'] })).toBe('fashion')
-    })
-
-    it('accepts fashion items with fewer reviews but never underwear or swimwear', () => {
-      const knit = product(1, { title: '여성 골지 슬림 니트 원피스', ratingCount: 40 })
-      expect(eligible(knit, new Set())).toBe(false)
-      expect(eligible(knit, new Set(), false, true)).toBe(true)
-      for (const title of ['여성 레이스 란제리 세트', '여성 심리스 브라렛', '여성 원피스 수영복']) {
-        expect(eligible(product(2, { title, ratingCount: 5_000 }), new Set(), false, true)).toBe(false)
-      }
-    })
 
     it('fetches the larger coupang thumbnail, falls back to the original, and skips other hosts', async () => {
       const body = await jpeg()
@@ -352,77 +416,40 @@ describe('picking a product', () => {
       expect(asked).toEqual([cdn(1).replace('212x212', '492x492'), cdn(2).replace('212x212', '492x492'), cdn(2)])
     })
 
-    it('searches women clothing, looks only at the fashion best list, and shows the AI each candidate photo', async () => {
+    it('shows the AI each candidate photo — the hook image grows out of it', async () => {
       const body = await jpeg()
       vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(body))))
       try {
         aiAnswers(0)
         const lists: string[] = []
         const client = {
-          ...fakeClient([product(1, { title: '여성 골지 니트 원피스', ratingCount: 60, image: cdn(1) })]),
-          async discover(list: string) { lists.push(list); return [product(21, { title: '여성 크롭 가디건', ratingCount: 900, image: cdn(21) })] },
+          ...fakeClient([product(1, { title: '냉동 곱창전골 밀키트', image: cdn(1) })]),
+          async discover(list: string) { lists.push(list); return [product(21, { title: '한우 사골곰탕 500g', ratingCount: 900, image: cdn(21) })] },
         }
-        const pick = await pickCoupangProduct(client, { angle: 'fashion' })
-        expect(pick.angle).toBe('fashion')
-        expect(lists).toEqual(['fashion'])
-        const keywordPrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
-        expect(keywordPrompt).toContain('20~30대 여성 패션 의류')
-        expect(keywordPrompt).toContain('몸에 붙어 라인이 드러나는 핏을 먼저')
-        expect(keywordPrompt).toContain('"오버핏", "루즈핏" 은 검색어에 넣지 않는다')
-        expect(keywordPrompt).not.toContain('실용 생활용품')
+        const pick = await pickCoupangProduct(client, { angle: 'food' })
+        expect(pick.angle).toBe('food')
+        expect(lists).toEqual(['food', 'goldbox'])
         const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
-        expect(write[0]).toContain('## 패션 상품 고르는 법')
-        expect(write[0]).toContain('오버핏·박스핏으로 몸 라인이 가려지는 옷은 뒤로 미룬다')
         expect(write[0]).toContain('순서대로 #0, #1 의 사진이다')
-        expect(write[0]).toContain('"입어봤는데"')
+        expect(write[0]).toContain('"먹어봤는데"')
         expect(write[3].images).toHaveLength(2)
       } finally {
         vi.unstubAllGlobals()
       }
     })
 
-    it('mixes in women padding for some winter fashion posts only (2026-11-22)', async () => {
-      const at = (iso: string) => ({ postAt: new Date(iso), weather: null })
-      const due = { angles: [], winterFashionPadding: [false, false, false, false] }
-      const justDid = { angles: [], winterFashionPadding: [true, false, false, false] }
-      expect(wantsPadding(at('2026-11-22T03:00:00Z'), due)).toBe(true)
-      expect(wantsPadding(at('2026-11-22T03:00:00Z'), justDid)).toBe(false)
-      expect(wantsPadding(at('2027-02-10T03:00:00Z'), due)).toBe(true)
-      expect(wantsPadding(at('2027-03-01T03:00:00Z'), due)).toBe(false)
-      expect(wantsPadding(at('2026-07-01T03:00:00Z'), due)).toBe(false)
-
-      // 겨울 패션 쿠팡글 넷이 모두 패딩이 아니었으면 이번엔 패딩 차례
-      for (let i = 0; i < 4; i++) {
-        const draft = createDraft({ text: `겨울 니트 ${i}` }, { forceStatus: 'pending' })
-        if (!draft.ok) throw new Error(draft.error)
-        db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, title, created_at) VALUES (?, '여성 니트', 'fashion', '여성 골지 니트', ?)")
-          .run(draft.id, `2026-12-0${i + 1}T03:00:00Z`)
-      }
-      {
-        vi.setSystemTime(new Date('2026-12-05T03:00:00Z'))
-        aiAnswers(0)
-        await pickCoupangProduct(fakeClient([product(1, { title: '여성 슬림 숏패딩', ratingCount: 60 })]), { angle: 'fashion' })
-        const keywordPrompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
-        expect(keywordPrompt).toContain('검색어 하나를 여성 패딩으로 넣는다')
-        mocks.structured.mockClear()
-        aiAnswers(0)
-        await pickCoupangProduct(fakeClient([product(2)]), { angle: 'daily' })
-        expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0]).not.toContain('여성 패딩')
-      }
-    })
-
-    it('does not send photos for other directions', async () => {
+    it('says so and sends no images when no candidate photo could be fetched', async () => {
       aiAnswers(0)
-      await pickCoupangProduct(fakeClient([product(1, { image: cdn(1) })]), { keyword: '우산', angle: 'daily' })
+      await pickCoupangProduct(fakeClient([product(1)]), { keyword: '곱창', angle: 'snack' })
       const write = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')!
       expect(write[3].images).toBeUndefined()
-      expect(write[0]).not.toContain('패션 상품 고르는 법')
+      expect(write[0]).toContain('후보 사진을 받지 못했다')
     })
   })
 
   it('fails clearly when nothing passes the filters', async () => {
     aiAnswers(0)
-    await expect(pickCoupangProduct(fakeClient([product(1, { ratingCount: 3 })]), { keyword: '우산' })).rejects.toThrow('조건에 맞는 상품')
+    await expect(pickCoupangProduct(fakeClient([product(1, { ratingCount: 3 })]), { keyword: '곱창' })).rejects.toThrow('조건에 맞는 상품')
   })
 })
 
@@ -448,24 +475,24 @@ describe('coupang posts', () => {
     const make = (title: string, keyword: string, clicks: number) => {
       const r = createDraft({ type: 'post', text: title }, { forceStatus: 'pending' })
       if (!r.ok) throw new Error(r.error)
-      db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, title, sub_id, created_at) VALUES (?, ?, 'fashion', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
+      db.prepare("INSERT INTO coupang_posts(post_id, keyword, angle, title, sub_id, created_at) VALUES (?, ?, 'food', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
         .run(r.id, keyword, title, `th${r.id}`)
       db.prepare("INSERT INTO coupang_subid_report(day, sub_id, clicks, orders, gmv, commission, fetched_at) VALUES ('2026-01-14', ?, ?, 0, 0, 0, 'x')").run(`th${r.id}`, clicks)
     }
-    make('여성 골지 니트 원피스', '여성 니트 원피스', 12)
-    make('극세사 무릎담요', '무릎담요', 1)
+    make('곱창전골 밀키트 2인분', '곱창전골 밀키트', 12)
+    make('대용량 견과 믹스', '대용량 견과', 1)
     aiAnswers(0)
-    await pickCoupangProduct(fakeClient([product(1)]), { angle: 'daily' })
+    await pickCoupangProduct(fakeClient([product(1)]), { angle: 'food' })
     const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_keywords')![0] as string
     expect(prompt).toContain('## 최근 쿠팡글 링크가 눌린 수')
     expect(prompt.indexOf('클릭 12')).toBeLessThan(prompt.indexOf('클릭 1 ·'))
-    expect(prompt).toContain('검색어 여성 니트 원피스')
+    expect(prompt).toContain('검색어 곱창전골 밀키트')
   })
 
   it('keeps picking from the other keywords and best lists when one search fails (rate limit)', async () => {
     aiAnswers(0)
-    const client = { ...fakeClient([]), async search(keyword: string) { if (keyword === '자동 장우산') throw new Error('429'); return [product(5)] } }
-    const pick = await pickCoupangProduct(client, { angle: 'daily' })
+    const client = { ...fakeClient([]), async search(keyword: string) { if (keyword === '냉동 곱창') throw new Error('429'); return [product(5)] } }
+    const pick = await pickCoupangProduct(client, { angle: 'snack' })
     expect(pick.product.productId).toBe(5)
   })
 
@@ -492,7 +519,7 @@ describe('coupang posts', () => {
     expect(await posts.fillCoupangSlot(auto)).toEqual({ ok: true })
     expect(getPost(auto.id)).toMatchObject({ status: 'approved', kind: 'coupang' })
     setSettings({ auto_publish: false })
-    expect(getPost(slot.id)!.text).toContain('자동 장우산')
+    expect(getPost(slot.id)!.text).toContain('냉동 소곱창')
     expect(db.prepare('SELECT product_id, url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ product_id: 1, url: 'https://link.coupang.com/a/x1' })
     // 훅별 반응을 비교하려고 어떤 훅으로 썼는지 남긴다
     expect(COUPANG_HOOK_KEYS).toContain((db.prepare('SELECT hook FROM coupang_posts WHERE post_id=?').get(slot.id) as { hook: string }).hook)
@@ -514,7 +541,7 @@ describe('coupang posts', () => {
     // 다음 날 07:30 — 다시 써도 아직 못 올린다. 승인 상태로 기다린다
     vi.setSystemTime(new Date('2026-11-10T22:30:00Z'))
     expect(await refreshStaleAutoPosts()).toBeNull()
-    expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('자동 장우산') })
+    expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('냉동 소곱창') })
 
     // 08:10 — 지금 날씨에 맞는 상품으로 다시 골라 승인까지 한다. 오늘 쿠팡 자리 하나를 대신해 하루 글 수를 지킨다
     vi.setSystemTime(new Date('2026-11-10T23:10:00Z'))

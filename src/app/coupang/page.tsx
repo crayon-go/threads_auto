@@ -3,16 +3,17 @@ import { ArrowUpRight, BarChart3, ListChecks, ShoppingBag, Sparkles } from 'luci
 import { Alert, Badge, Card, CardTitle, EmptyState, PageHeader, Stat, StatusBadge } from '@/components/ui'
 import { isClaudeConfigured } from '@/lib/clients/claude'
 import { coupangReady, coupangWork, listCoupangPosts, type CoupangListItem } from '@/lib/coupang/posts'
-import { COUPANG_HOOKS, COUPANG_TURNS, type CoupangHook } from '@/lib/coupang/picker'
+import { ANGLE_LABELS, COUPANG_HOOKS, type CoupangHook } from '@/lib/coupang/picker'
 import { isMockMode } from '@/lib/env'
 import { getSettings, hasToken } from '@/lib/settings'
 import { formatSeoul, seoulDateKey, timeAgo } from '@/lib/time'
 import { CoupangCreateForm, CoupangRowActions, RefreshReportButton, RefreshWhileRunning } from './coupang-controls'
-import { adaptiveFashionTurn, coupangClickRates, coupangPerformance, type CoupangPerformance, type PostStats, type RateGroup } from '@/lib/coupang/report'
+import { coupangClickRates, coupangPerformance, type CoupangPerformance, type PostStats, type RateGroup } from '@/lib/coupang/report'
 
 export const dynamic = 'force-dynamic'
 
-const ANGLE_LABEL = { crew: '승무원 경험', daily: '일상', fashion: '패션' } as const
+/** 예전 글(12/13 대개편 전)의 방향도 이름을 보여 준다 */
+const ANGLE_LABEL: Record<string, string> = { ...ANGLE_LABELS, crew: '승무원 경험', daily: '일상', fashion: '패션' }
 
 function when(item: CoupangListItem): string {
   if (item.publishedAt) return `${formatSeoul(item.publishedAt)} 게시`
@@ -39,7 +40,7 @@ function Row({ item, running, canPublish, stats }: { item: CoupangListItem; runn
     <Card as="article">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <StatusBadge status={item.status} />
-        {item.angle ? <Badge>{ANGLE_LABEL[item.angle]}</Badge> : null}
+        {item.angle && ANGLE_LABEL[item.angle] ? <Badge>{ANGLE_LABEL[item.angle]}</Badge> : null}
         {item.hook && item.hook in COUPANG_HOOKS ? <Badge tone="neutral">{COUPANG_HOOKS[item.hook as CoupangHook].label}</Badge> : null}
         {item.keyword ? <span className="text-xs text-muted-foreground">검색어 {item.keyword}</span> : null}
         <LinkStatus item={item} />
@@ -101,7 +102,6 @@ const won = (n: number) => `${n.toLocaleString('ko-KR')}원`
 /** 조회 1,000회당 클릭 — 무엇이 잘 눌리는지 (2026-12-03). 꼬리표가 붙은 링크부터 쌓인다 */
 function ClickRates() {
   const rates = coupangClickRates()
-  const fashion = adaptiveFashionTurn(COUPANG_TURNS.fashion)
   const rows: RateGroup[] = [...rates.angles, ...rates.photo, ...(rates.related.posts ? [rates.related] : [])]
   if (!rows.length) return <p className="mt-3 text-xs text-muted-foreground">클릭률은 글 번호를 붙인 링크(12/3~)가 쌓이면 보입니다.</p>
   return (
@@ -115,9 +115,6 @@ function ClickRates() {
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-muted-foreground">
-        패션 쿠팡글 {fashion.turn.of}개 중 {fashion.turn.take}개{fashion.why ? ` — ${fashion.why}` : ' (기본, 클릭률이 쌓이면 자동 조정)'}
-      </p>
     </div>
   )
 }

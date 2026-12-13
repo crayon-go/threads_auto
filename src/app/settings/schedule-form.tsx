@@ -5,6 +5,7 @@ import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, Clock, Hand, 
 import { Alert, Card, CardTitle } from '@/components/ui'
 import { Checkbox, Field, Input, Select, Textarea } from '@/components/form'
 import { saveSchedule, type ActionResult } from './actions'
+import { coupangPerDay, MAX_COUPANG_PER_DAY } from '@/lib/feed-cap'
 
 /** 입력이 멈춘 뒤 이만큼 지나면 저장한다. 긴 글(프롬프트)은 조금 더 기다린다. */
 const SAVE_DELAY_MS = 700
@@ -70,10 +71,13 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
   const [end, setEnd] = useState(settings.active_hours_end)
   const [gap, setGap] = useState(settings.min_gap_minutes)
   const [max, setMax] = useState(settings.posts_per_day_max)
+  // 쿠팡글은 '하루 N개' 로 고른다 (2026-12-13 대개편 — 하루 10개). 저장은 예전 'N일에 M개' 칸으로 (1일에 N개, 0 이면 끔)
+  const [coupangDaily, setCoupangDaily] = useState(coupangPerDay(settings))
 
   const windowMinutes = Math.max(0, (end - start) * 60 - 1)
-  const feasibleMax = gap > 0 ? Math.floor(windowMinutes / gap) + 1 : max
-  const infeasible = end > start && max > feasibleMax
+  const total = max + coupangDaily
+  const feasibleMax = gap > 0 ? Math.floor(windowMinutes / gap) + 1 : total
+  const infeasible = end > start && total > feasibleMax
 
   const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
 
@@ -96,8 +100,16 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
         <div className="flex flex-col gap-3">
         <div className="grid gap-3 lg:grid-cols-2">
           <Section icon={Clock} title="게시 시간과 개수">
+            <Field label="하루 쿠팡글" htmlFor="coupang_daily">
+              <Select id="coupang_daily" value={coupangDaily} onChange={(e) => setCoupangDaily(Number(e.target.value))} className="max-w-[160px]">
+                <option value={0}>끔</option>
+                {Array.from({ length: MAX_COUPANG_PER_DAY }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}개</option>)}
+              </Select>
+            </Field>
+            <input type="hidden" name="coupang_every_days" value={coupangDaily > 0 ? 1 : 0} />
+            <input type="hidden" name="coupang_count" value={Math.max(1, coupangDaily)} />
             <div className="grid grid-cols-2 gap-3">
-              <Field label="하루 최소 글 수" htmlFor="posts_per_day_min" hint="0이면 쉬는 날이 생깁니다">
+              <Field label="하루 일상글 최소" htmlFor="posts_per_day_min" hint="0이면 쉬는 날이 생깁니다">
                 <Input
                   id="posts_per_day_min"
                   name="posts_per_day_min"
@@ -108,7 +120,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                   onChange={(e) => setMin(Number(e.target.value))}
                 />
               </Field>
-              <Field label="하루 최대 글 수" htmlFor="posts_per_day_max" hint="직접 올린 글 포함">
+              <Field label="하루 일상글 최대" htmlFor="posts_per_day_max" hint="직접 올린 글 포함">
                 <Input
                   id="posts_per_day_max"
                   name="posts_per_day_max"
@@ -159,7 +171,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
             </Field>
             {infeasible ? (
               <Alert tone="warn" title="이 조합으로는 다 올릴 수 없습니다">
-                {end - start}시간에 {gap}분 간격이면 최대 {feasibleMax}개입니다. 개수를 줄이거나 간격·시간대를 바꾸세요.
+                쿠팡글 {coupangDaily}개 + 일상글 최대 {max}개 = {total}개인데, {end - start}시간에 {gap}분 간격이면 최대 {feasibleMax}개입니다. 개수를 줄이거나 간격·시간대를 바꾸세요.
               </Alert>
             ) : null}
           </Section>
@@ -167,20 +179,18 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
           <div className="flex flex-col gap-3">
             <Section icon={PenLine} title="글 구성">
               <div className="grid grid-cols-2 gap-3">
-                {/* 사진·질문·승무원은 쿠팡글처럼 'N일에 M개' (2026-11-28 사용자 — 글마다 확률이면 며칠씩 안 나왔다) */}
-                <NDays label="사진·영상 글" name="media" hint="일반글 중. 계획 때 자리를 정하고, 쓸 사진이 없으면 글만"
+                {/* 사진·질문은 'N일에 M개' (2026-11-28 사용자 — 글마다 확률이면 며칠씩 안 나왔다) */}
+                <NDays label="사진 일상글" name="media" hint="사진 메뉴에 올린 인물없음 사진. 없으면 글만"
                   every={settings.media_every_days} count={settings.media_count} />
                 <NDays label="질문글" name="question" every={settings.question_every_days} count={settings.question_count} />
-                <NDays label="승무원 소재 글" name="crew" hint="일반글 중 승무원 시절 이야기. 반응이 가장 좋은 소재입니다"
-                  every={settings.crew_every_days} count={settings.crew_count} />
-                {/* 스하리·기내 TMI 도 'N일에 M개' (2026-12-06 사용자 — 'N일에 한 번' 드롭다운 하나였다) */}
-                <NDays label="스하리 프로젝트 글" name="shari" hint="팔로워 1000명 단위 목표로 '스하리 1000명 프로젝트' 태그를 달아 점심 전후·저녁에 올립니다"
-                  every={settings.shari_every_days} count={settings.shari_count} />
-                <NDays label="기내 TMI 시리즈" name="cabin" hint="손님은 잘 모르는 기내 디테일 하나를 글만으로 올립니다. 소재가 떨어지면 쉽니다"
-                  every={settings.cabin_every_days} count={settings.cabin_count} />
-                <NDays label="쿠팡글" name="coupang" hint="하루 글 수 안에서 날짜에 고르게 나눕니다. 시간대는 위 쿠팡 카드에"
-                  every={settings.coupang_every_days} count={settings.coupang_count} />
               </div>
+              {/* 승무원·스하리·기내 TMI 는 예전 페르소나 시리즈 — 2026-12-13 대개편으로 끄고 화면에서 뺐다. 저장값은 그대로 보낸다 */}
+              {(['crew', 'shari', 'cabin'] as const).map((name) => (
+                <span key={name} hidden>
+                  <input type="hidden" name={`${name}_every_days`} value={settings[`${name}_every_days`]} />
+                  <input type="hidden" name={`${name}_count`} value={settings[`${name}_count`]} />
+                </span>
+              ))}
             </Section>
 
             <Section icon={ShieldCheck} title="승인">

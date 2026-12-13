@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db'
+import { feedDailyMax } from '@/lib/feed-cap'
 import { getSettings } from '@/lib/settings'
 import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, seoulToUtc, sqlTime, toIso } from '@/lib/time'
 import type { PostRow } from '@/lib/services/queue'
@@ -45,9 +46,9 @@ export function publicationGate(post: PostRow, now = new Date(), opts: { manual?
   } catch {
     return { kind: 'wait', message: '게시 설정을 읽지 못해 게시를 보류합니다. 잠시 후 다시 확인하세요.' }
   }
-  const { active_hours_start: start, active_hours_end: end, posts_per_day_max: maximum, min_gap_minutes: gap } = settings
-  if (![start, end, maximum, gap].every(Number.isInteger) || start < 0 || end > 24 || start >= end ||
-      maximum < 0 || maximum > 10 || gap < 0 || gap > 720) {
+  const { active_hours_start: start, active_hours_end: end, posts_per_day_max: daily, min_gap_minutes: gap } = settings
+  if (![start, end, daily, gap].every(Number.isInteger) || start < 0 || end > 24 || start >= end ||
+      daily < 0 || daily > 10 || gap < 0 || gap > 720) {
     return { kind: 'wait', message: '게시 시간·하루 상한·최소 간격 설정을 확인하세요.' }
   }
   const local = seoulParts(now)
@@ -70,6 +71,8 @@ export function publicationGate(post: PostRow, now = new Date(), opts: { manual?
   const count = db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE id<>@id AND type='post' AND status='published'
     AND ${sqlTime('published_at')}>=julianday(@start) AND ${sqlTime('published_at')}<julianday(@end)`)
     .get({ id: post.id, start: toIso(seoulToUtc(local.date, 0, 0)), end: toIso(seoulToUtc(local.date, 24, 0)) }) as { n: number }
+  // 일상글 최대 + 쿠팡글 하루 몫 (2026-12-13 대개편 — 둘을 따로 센다)
+  const maximum = feedDailyMax(settings)
   if (count.n >= maximum) return { kind: 'wait', message: `오늘 본글 게시 상한(${maximum}개)에 도달했습니다. 오늘은 추가로 게시하지 않습니다.` }
   const last = db.prepare(`SELECT published_at FROM posts WHERE id<>? AND type='post' AND status='published'
     AND published_at IS NOT NULL ORDER BY ${sqlTime('published_at')} DESC LIMIT 1`).get(post.id) as { published_at: string } | undefined
