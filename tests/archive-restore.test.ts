@@ -1,18 +1,14 @@
 import { createHash } from 'node:crypto'
-import { revalidatePath } from 'next/cache'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, db, media } from './setup'
-import { purgeArchivedAssets, purgeBlockedAssets, restoreAsset, trashAsset, trashAssets, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
-import { purgeArchivedAction, restoreAssetAction } from '../src/app/media/actions'
+import { deletePhotos, purgeArchivedAssets, purgeBlockedAssets, restoreAsset, trashAsset, trashAssets, listAssets, listUsableAssets, type MediaAssetRow } from '../src/lib/services/media-manager'
 
 const mock = vi.hoisted(() => ({
   files: new Map<string, Buffer>(), forbidden: [] as string[],
   stat: vi.fn(), realpath: vi.fn(), lstat: vi.fn(), unlink: vi.fn(), digest: vi.fn(), image: vi.fn(),
-  recover: vi.fn(), actionRestore: vi.fn(),
+  recover: vi.fn(),
 }))
-vi.mock('@/lib/services/media-manager', async () => ({
-  ...await import('../src/lib/services/media-manager'), restoreAsset: mock.actionRestore,
-}))
+vi.mock('@/lib/services/media-manager', async () => import('../src/lib/services/media-manager'))
 vi.mock('@/lib/services/media-variants', () => ({
   recoverStuckVariations: mock.recover, variationPath: vi.fn(), ensureVariation: vi.fn(), MAX_VARIATION_ATTEMPTS: 2,
 }))
@@ -40,7 +36,7 @@ vi.mock('node:fs/promises', () => ({
     },
   }),
 }))
-vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logError: vi.fn() }))
+vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logError: vi.fn(), logWarn: vi.fn() }))
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 const asset = (id: number) => db.prepare('SELECT * FROM media_assets WHERE id=?').get(id) as MediaAssetRow
@@ -102,7 +98,6 @@ beforeEach(() => {
   mock.files.clear()
   mock.forbidden.length = 0
   mock.recover.mockReset().mockReturnValue(0)
-  mock.actionRestore.mockReset()
   mock.realpath.mockReset().mockImplementation(async (p: string) => {
     if (!mock.files.has(p)) throw new Error('ENOENT')
     return p
@@ -416,22 +411,6 @@ describe('restore lease and snapshot races', () => {
   })
 })
 
-describe('restore action boundary', () => {
-  it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects invalid ID %s without dispatch or cache work', async (id) => {
-    expect((await restoreAssetAction(id)).ok).toBe(false)
-    expect(mock.actionRestore).not.toHaveBeenCalled()
-    expect(revalidatePath).not.toHaveBeenCalled()
-  })
-
-  it.each([true, false])('returns the service result (ok: %s) and refreshes all affected views', async (ok) => {
-    const result = { ok, message: 'Synthetic restore feedback' }
-    mock.actionRestore.mockResolvedValueOnce(result)
-    expect(await restoreAssetAction(17)).toEqual(result)
-    expect(mock.actionRestore).toHaveBeenCalledExactlyOnceWith(17)
-    expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/media'], ['/queue'], ['/posts'], ['/']])
-  })
-})
-
 describe('archive purge', () => {
   function refined(id: number) {
     const base = variant(id)
@@ -530,11 +509,47 @@ describe('archive purge', () => {
     expect(mock.unlink).not.toHaveBeenCalledWith('/synthetic/other/x.png')
   })
 
-  it('refreshes media and studio views from the action', async () => {
-    archived()
-    vi.mocked(revalidatePath).mockClear()
-    expect(await purgeArchivedAction()).toEqual({ ok: true, message: '1개를 완전히 삭제했습니다.' })
-    expect(vi.mocked(revalidatePath).mock.calls.map(([route]) => route)).toEqual(['/media', '/studio'])
+  // 2026-12-13: 게시 확인한 인물 사진은 confirmed_variant_id 도 변형본을 가리켜 변형본 행을 못 지웠다 (FOREIGN KEY)
+  it('purges a confirmed person photo whose confirmation still points at its variant', async () => {
+    const id = archived()
+    const v = variant(id)
+    db.prepare("UPDATE media_assets SET subject='person', confirmed_variant_id=? WHERE id=?").run(v, id)
+    expect(await purgeArchivedAssets()).toMatchObject({ ok: true, purged: 1, kept: 0, failed: 0 })
+    expect(asset(id)).toBeUndefined()
+    expect(db.prepare('SELECT COUNT(*) AS n FROM media_variants').get()).toEqual({ n: 0 })
+    expect(mock.files.size).toBe(0)
+  })
+})
+
+// 2026-12-13 사용자: 삭제함 없이 바로 지운다
+describe('photo delete', () => {
+  function photo(name: string, status = 'inbox') {
+    const p = `/synthetic/media/inbox/${name}`
+    const bytes = Buffer.from(`photo ${name}`)
+    mock.files.set(p, bytes)
+    return Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,bytes,status,source_sha256,screen_state,subject)
+      VALUES (?,?,'image',?,?,?,'skipped','scene')`).run(name, p, bytes.length, status, digest(bytes)).lastInsertRowid)
+  }
+
+  it('removes an inbox photo, its copy and files for good, hides a used one but keeps its files, and keeps a reserved one', async () => {
+    const gone = photo('gone.png')
+    variant(gone)
+    const used = photo('used.png', 'used')
+    db.prepare('UPDATE media_assets SET used_by_post_id=? WHERE id=?').run(addPost('published'), used)
+    const held = photo('held.png', 'reserved')
+    db.prepare('UPDATE media_assets SET used_by_post_id=? WHERE id=?').run(addPost('pending'), held)
+    const other = photo('other.png')
+    expect(await deletePhotos([gone, used, held, gone])).toEqual({ deleted: 2, kept: 1 })
+    expect(asset(gone)).toBeUndefined()
+    expect(db.prepare('SELECT COUNT(*) AS n FROM media_variants').get()).toEqual({ n: 0 })
+    expect(asset(used)).toMatchObject({ status: 'used', deleted_at: expect.any(String) })
+    expect(asset(held)).toMatchObject({ status: 'reserved', deleted_at: null })
+    expect(asset(other).deleted_at).toBeNull()
+    expect([...mock.files.keys()].sort()).toEqual(['/synthetic/media/inbox/held.png', '/synthetic/media/inbox/other.png', '/synthetic/media/inbox/used.png'])
+    // 이미 지운 것과 쿠팡 상품 사진은 세지 않는다
+    db.prepare("UPDATE media_assets SET category='coupang' WHERE id=?").run(other)
+    expect(await deletePhotos([used, other])).toEqual({ deleted: 0, kept: 0 })
+    expect(asset(other).deleted_at).toBeNull()
   })
 })
 

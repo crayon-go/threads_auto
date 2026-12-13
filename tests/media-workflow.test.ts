@@ -10,7 +10,6 @@ import { MediaIntegrityError, verifyPostMedia } from '../src/lib/services/media-
 import { publishPost, setMediaUrlResolver } from '../src/lib/services/publisher'
 import { generateNewPost } from '../src/lib/services/content-generator'
 import { enqueueNextAutoVariation, enqueueVariation, variationProgress } from '../src/lib/services/variation-queue'
-import { queueVariation, refineVariation, selectVariant } from '../src/app/media/actions'
 import type { MediaAssetRow, VariationOutcome } from '../src/lib/services/media-manager'
 
 const fake = vi.hoisted(() => ({
@@ -392,7 +391,7 @@ describe('variation queue, binding and recovery', () => {
     expect(fake.ai).not.toHaveBeenCalled()
   })
 
-  it.each(['automatic', 'manual'] as const)('recovers an expired DB variation token through the %s entry point, leaving a fresh token blocked', async (entry) => {
+  it('recovers an expired DB variation token through the automatic entry point, leaving a fresh token blocked', async () => {
     // Put the fresh row first so automatic selection must actually skip it.
     const fresh = addAsset('fresh', false)
     const expired = addAsset('expired', false)
@@ -402,66 +401,14 @@ describe('variation queue, binding and recovery', () => {
       .run(new Date(Date.now() - 31 * 60_000).toISOString(), expired)
     const beforeFresh = asset(fresh)
     expect(variationProgress().jobs).toEqual([])
-    if (entry === 'automatic') expect(await enqueueNextAutoVariation()).toBe(asset(expired).filename)
-    else {
-      expect((await queueVariation(fresh)).ok).toBe(false)
-      expect((await queueVariation(expired)).ok).toBe(true)
-    }
+    expect(await enqueueNextAutoVariation()).toBe(asset(expired).filename)
     expect(asset(expired)).toMatchObject({ variation_token: null, variation_started_at: null })
     expect(asset(fresh)).toEqual(beforeFresh)
     expect(fake.ensure).not.toHaveBeenCalled()
     await vi.runAllTimersAsync()
     expect(fake.ensure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: expired, variation_token: null }),
-      expect.objectContaining({ force: entry === 'manual', signal: expect.any(AbortSignal) }))
+      expect.objectContaining({ force: false, signal: expect.any(AbortSignal) }))
     expect(asset(fresh)).toEqual(beforeFresh)
     expect(variationProgress().jobs).toEqual([])
-  })
-})
-
-describe('choosing and refining the registered variant', () => {
-  it('registers an earlier result, rebinding unpublished posts but leaving published history', async () => {
-    const owned = addAsset('choose')
-    const first = asset(owned).active_variant_id!
-    const second = addVariant(owned, 'second')
-    const pending = draft([owned])
-    const posted = draft([owned])
-    db.prepare("UPDATE posts SET status='published' WHERE id=?").run(posted)
-    const history = getPostMedia(posted)
-    expect(await selectVariant(owned, first)).toEqual({ ok: true, message: '이 결과를 변형본으로 등록했습니다.' })
-    expect(asset(owned).active_variant_id).toBe(first)
-    expect(getPostMedia(pending)[0]).toMatchObject({ variant_id: first, alt_text: null, r2_key: null })
-    expect(getPost(pending)?.error).toContain('최종 사진이 바뀌었습니다')
-    expect(getPostMedia(posted)).toEqual(history)
-    expect(getPostMedia(posted)[0].variant_id).toBe(second)
-    expect(await selectVariant(owned, first)).toEqual({ ok: true, message: '이미 등록된 변형본입니다.' })
-  })
-
-  it.each(['tampered', 'other-asset', 'stale-source', 'leased'] as const)('refuses to register a %s result', async (kind) => {
-    const owned = addAsset(`refuse-${kind}`)
-    const first = asset(owned).active_variant_id!
-    const second = addVariant(owned, 'second')
-    let target = first
-    if (kind === 'tampered') fake.bytes.set(db.prepare('SELECT path FROM media_variants WHERE id=?').pluck().get(first) as string, Buffer.from('changed'))
-    if (kind === 'other-asset') target = asset(addAsset('someone-else')).active_variant_id!
-    if (kind === 'stale-source') db.prepare("UPDATE media_variants SET source_sha256='old' WHERE id=?").run(first)
-    if (kind === 'leased') db.prepare("UPDATE media_assets SET variation_token='busy',variation_started_at=? WHERE id=?")
-      .run(new Date().toISOString(), owned)
-    expect((await selectVariant(owned, target)).ok).toBe(false)
-    expect(asset(owned).active_variant_id).toBe(second)
-  })
-
-  it('queues one guided refinement of the registered variant and rejects a stale or duplicate request', async () => {
-    const owned = addAsset('refine')
-    const active = asset(owned).active_variant_id!
-    const older = addVariant(owned, 'older')
-    db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(active, owned)
-    expect((await refineVariation(owned, active, '   ')).ok).toBe(false)
-    expect((await refineVariation(owned, older, '액자만 바꿔 주세요')).ok).toBe(false)
-    expect((await refineVariation(owned, active, '액자만 바꿔 주세요')).ok).toBe(true)
-    expect((await refineVariation(owned, active, '한 번 더')).ok).toBe(false)
-    expect((await selectVariant(owned, older)).ok).toBe(false)
-    await vi.runAllTimersAsync()
-    expect(fake.ensure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: owned }),
-      expect.objectContaining({ force: true, refine: { baseVariantId: active, guide: '액자만 바꿔 주세요' } }))
   })
 })

@@ -5,12 +5,13 @@ import * as React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { revalidatePath } from 'next/cache'
 import { db } from './setup'
+import { setSetting } from '../src/lib/settings'
 import { saveUpload, scanInbox, recheck, restoreAsset, trashAsset, type MediaAssetRow } from '../src/lib/services/media-manager'
 import { uploadMedia } from '../src/app/media/actions'
 import * as actions from '../src/app/media/actions'
 import { UploadForm } from '../src/app/media/upload-form'
 import { ScanButton } from '../src/app/media/scan-button'
-import { INBOX_DIR, INBOX_PERSON_DIR, UPLOAD_DIR } from '../src/lib/media/paths'
+import { INBOX_DIR, UPLOAD_DIR } from '../src/lib/media/paths'
 import { BROWSER_UPLOAD_MAX_FILE_BYTES as MAX, BROWSER_UPLOAD_MAX_TOTAL_BYTES, BROWSER_UPLOAD_MAX_FILES,
   SERVER_ACTION_BODY_SIZE, validateBrowserUploads } from '../src/lib/media/upload-rules'
 import nextConfig from '../next.config'
@@ -54,10 +55,12 @@ vi.mock('@/lib/media/upload-rules', async () => import('../src/lib/media/upload-
 vi.mock('@/lib/media/image-prep', async () => import('../src/lib/media/image-prep'))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: disk.digest }))
 vi.mock('@/lib/services/media-screener', () => ({ USABLE_SCREEN_SQL: "screen_state IN ('passed','skipped')" }))
+const copies = vi.hoisted(() => ({ apply: vi.fn() }))
 vi.mock('@/lib/services/media-variants', () => ({
   recoverStuckVariations: vi.fn(), variationPath: vi.fn(), ensureVariation: vi.fn(), MAX_VARIATION_ATTEMPTS: 2,
+  applyOriginalCopy: copies.apply,
 }))
-vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logError: vi.fn() }))
+vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logError: vi.fn(), logWarn: vi.fn() }))
 vi.mock('node:fs/promises', () => ({ default: disk }))
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -76,6 +79,7 @@ function request(files: File[], keys = files.map(() => randomUUID()), subject = 
 }
 
 beforeEach(() => {
+  copies.apply.mockReset().mockResolvedValue({ status: 'created', path: '/synthetic/copy.jpg' })
   vi.stubGlobal('React', React)
   hooks.slots.length = 0
   hooks.pending.length = 0
@@ -115,7 +119,8 @@ beforeEach(() => {
     return Buffer.from(bytes)
   })
   disk.readdir.mockReset().mockImplementation(async (dir: string) => {
-    expect([INBOX_DIR, INBOX_PERSON_DIR]).toContain(dir)
+    // 2026-12-13: 인물 폴더(inbox_person)는 더 보지 않는다
+    expect(dir).toBe(INBOX_DIR)
     return [...disk.files.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p))
   })
 })
@@ -167,7 +172,7 @@ describe('upload action', () => {
     expect(rows()).toEqual([])
   })
 
-  it.each(['missing', 'json', 'shape', 'count', 'duplicate', 'subject', 'string-file', 'empty-file'])('rejects %s input before reading', async (mode) => {
+  it.each(['missing', 'json', 'shape', 'count', 'duplicate', 'string-file', 'empty-file'])('rejects %s input before reading', async (mode) => {
     const file = new File(['synthetic'], 'test.png')
     const read = vi.spyOn(file, 'arrayBuffer')
     const data = request([file])
@@ -180,7 +185,6 @@ describe('upload action', () => {
       const key = randomUUID()
       data.set('upload_keys', JSON.stringify([key, key]))
     }
-    if (mode === 'subject') data.set('subject', 'invalid')
     if (mode === 'string-file') data.append('files', 'not a file')
     if (mode === 'empty-file') data.append('files', new File([], 'empty.png'))
     expect((await uploadMedia(null, data)).ok).toBe(false)
@@ -470,6 +474,50 @@ describe('exclusive, immutable upload storage', () => {
   })
 })
 
+// 2026-12-13 사용자: 사진은 변형·AI 분류·검사 없이 올린 그대로 쓴다 — 메타데이터만 지운 사본을 바로 만든다
+describe('posting copies right after a photo comes in', () => {
+  it('uploads every photo as a no-person photo with screening skipped and makes its copy at once', async () => {
+    const result = await uploadMedia(null, request([new File([await image()], 'photo.png')], undefined, 'person'))
+    expect(result.ok).toBe(true)
+    expect(rows()[0]).toMatchObject({ subject: 'scene', screen_state: 'skipped', status: 'inbox' })
+    expect(copies.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: rows()[0].id, subject: 'scene', status: 'inbox' }))
+  })
+
+  it('keeps the upload when the copy cannot be made, and makes no copy for a video', async () => {
+    copies.apply.mockResolvedValueOnce({ status: 'failed', reason: 'synthetic' })
+    expect((await saveUpload('photo.png', await image(), undefined, { importKey: randomUUID() })).ok).toBe(true)
+    expect(rows()).toHaveLength(1)
+    copies.apply.mockClear()
+    expect((await saveUpload('clip.mp4', Buffer.from('synthetic video'), undefined, { importKey: randomUUID() })).ok).toBe(true)
+    expect(copies.apply).not.toHaveBeenCalled()
+  })
+
+  it('registers folder photos the same way and retries missing copies of photos uploaded since the relaunch', async () => {
+    const file = path.join(INBOX_DIR, 'scan.png')
+    disk.files.set(file, await image())
+    setSetting('persona_since', '2026-12-13T00:00:00Z')
+    db.prepare(`INSERT INTO media_assets(filename,path,kind,status,subject,screen_state,created_at)
+      VALUES ('old.png','/synthetic/old.png','image','inbox','scene','passed','2026-12-01T00:00:00Z'),
+             ('late.png','/synthetic/late.png','image','inbox','scene','skipped','2026-12-14T00:00:00Z')`).run()
+    // 진짜 사본처럼 변형본 자리에 등록한다 — 등록된 사진은 다시 만들지 않아야 한다
+    copies.apply.mockImplementation(async (asset: MediaAssetRow) => {
+      const v = db.prepare(`INSERT INTO media_variants(asset_id,source_sha256,sha256,path,created_at,guide)
+        VALUES (?,?,?,?,?,?)`).run(asset.id, 'a'.repeat(64), 'b'.repeat(64), `/synthetic/copy-${asset.id}.jpg`, '2026-12-14T00:00:00Z', 'copy')
+      db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(v.lastInsertRowid, asset.id)
+      return { status: 'created', path: `/synthetic/copy-${asset.id}.jpg` }
+    })
+    expect((await scanInbox()).added).toBe(1)
+    const scanned = rows().find((r) => r.path === file)!
+    expect(scanned).toMatchObject({ subject: 'scene', screen_state: 'skipped' })
+    const tried = copies.apply.mock.calls.map(([a]) => (a as MediaAssetRow).filename)
+    // 새로 들어온 사진과 12/13 이후인데 사본이 없는 사진만 — 그 전 사진은 게시에 쓰지 않는다
+    expect(tried).toEqual(['scan.png', 'late.png'])
+    copies.apply.mockClear()
+    await scanInbox()
+    expect(copies.apply).not.toHaveBeenCalled()
+  })
+})
+
 type Element = React.ReactElement<Record<string, unknown>>
 function formElements(): Element[] {
   hooks.cursor = 0
@@ -514,14 +562,13 @@ describe('controlled upload form handlers', () => {
     } finally { send.mockRestore() }
   })
 
-  it('retains failed files, keys and subject after partial and thrown-network outcomes, removing only confirmed indices', async () => {
+  it('retains failed files and keys after partial and thrown-network outcomes, removing only confirmed indices, without a subject', async () => {
     const send = vi.spyOn(actions, 'uploadMedia')
     const first = new File(['one'], 'same.png')
     const failed = new File(['two'], 'same.png')
     try {
       choose([first, failed])
-      const person = formElements().find((element) => element.props.value === 'person')!
-      ;(person.props.onChange as () => void)()
+      expect(formElements().some((element) => element.props.type === 'radio')).toBe(false)
       send.mockResolvedValueOnce({ ok: false, message: 'partial', files: [
         { index: 0, name: 'same.png', ok: true, message: 'saved', assetId: 1 },
         { index: 1, name: 'same.png', ok: false, message: 'failed' },
@@ -530,10 +577,9 @@ describe('controlled upload form handlers', () => {
       const firstData = send.mock.calls[0][1]
       const originalKeys = JSON.parse(firstData.get('upload_keys') as string)
       expect(firstData.getAll('files')).toEqual([first, failed])
-      expect(firstData.get('subject')).toBe('person')
+      expect(firstData.get('subject')).toBeNull()
       const pending = formElements()
       expect(pending.find((element) => element.props.type === 'file')?.props.disabled).toBe(true)
-      expect(pending.find((element) => element.type === 'fieldset')?.props.disabled).toBe(true)
       expect(pending.filter((element) => element.props.type === 'button').every((element) => element.props.disabled)).toBe(true)
       await Promise.all(hooks.pending)
 
@@ -543,8 +589,7 @@ describe('controlled upload form handlers', () => {
       const retryData = send.mock.calls[1][1]
       expect(retryData.getAll('files')).toEqual([failed])
       expect(JSON.parse(retryData.get('upload_keys') as string)).toEqual([originalKeys[1]])
-      expect(retryData.get('subject')).toBe('person')
-      expect(formElements().find((element) => element.props.value === 'person')?.props.checked).toBe(true)
+      expect(retryData.get('subject')).toBeNull()
 
       send.mockResolvedValueOnce({ ok: true, message: 'saved', files: [{ index: 0, name: 'same.png', ok: true, message: 'saved', assetId: 2 }] })
       submit()

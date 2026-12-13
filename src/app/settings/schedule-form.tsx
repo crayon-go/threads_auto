@@ -1,9 +1,9 @@
 'use client'
 
 import { startTransition, useActionState, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, Clock, Hand, Image as ImageIcon, Inbox, Loader2, MessageSquare, PenLine, Send, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, Clock, Hand, Inbox, Loader2, MessageSquare, PenLine, Send, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { Alert, Card, CardTitle } from '@/components/ui'
-import { Checkbox, Field, Input, Select, Textarea } from '@/components/form'
+import { Checkbox, Field, Input, Select } from '@/components/form'
 import { saveSchedule, type ActionResult } from './actions'
 import { coupangPerDay, MAX_COUPANG_PER_DAY } from '@/lib/feed-cap'
 
@@ -208,21 +208,11 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
           </div>
         </div>
 
-        <Section icon={ImageIcon} title="사진 변형 프롬프트">
-          {/* 변형·사진 검사는 항상 켠다 (2026-11-02 사용자 결정 — 끄면 사진을 쓸 수 없거나 검사 없이 나간다).
-              화면에서 숨기고 저장값을 그대로 보낸다. 추가 차단 규칙도 쓰지 않아 숨긴다. */}
-          <input type="hidden" name="image_variation_enabled" value={settings.image_variation_enabled ? 'on' : 'off'} />
-          <input type="hidden" name="media_screen_enabled" value={settings.media_screen_enabled ? 'on' : 'off'} />
-          <input type="hidden" name="media_screen_extra_rules" value={settings.media_screen_extra_rules} />
-          <Textarea
-            id="image_variation_prompt"
-            name="image_variation_prompt"
-            aria-label="사진 변형 프롬프트"
-            rows={4}
-            defaultValue={settings.image_variation_prompt}
-            maxLength={4000}
-          />
-        </Section>
+        {/* 2026-12-13 사용자: 사진 변형·검사는 하지 않는다 — 화면에서 뺐다. 저장값은 그대로 보낸다 */}
+        <input type="hidden" name="image_variation_enabled" value={settings.image_variation_enabled ? 'on' : 'off'} />
+        <input type="hidden" name="media_screen_enabled" value={settings.media_screen_enabled ? 'on' : 'off'} />
+        <input type="hidden" name="media_screen_extra_rules" value={settings.media_screen_extra_rules} />
+        <input type="hidden" name="image_variation_prompt" value={settings.image_variation_prompt} />
 
         </div>
         </Card>

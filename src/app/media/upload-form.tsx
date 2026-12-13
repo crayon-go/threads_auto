@@ -13,8 +13,7 @@ export function UploadForm() {
   const [state, setState] = useState<UploadResult | null>(null)
   const [sending, startUpload] = useTransition()
   const [files, setFiles] = useState<File[]>([])
-  const [subject, setSubject] = useState<'scene' | 'person'>('scene')
-  const [retry, setRetry] = useState<{ subject: 'scene' | 'person'; unknown: boolean } | null>(null)
+  const [retry, setRetry] = useState<{ unknown: boolean } | null>(null)
   const keys = useRef(new Map<File, string>())
   const busy = useRef(false)
 
@@ -34,14 +33,12 @@ export function UploadForm() {
             return
           }
           const submitted = [...files]
-          const submittedSubject = retry?.subject ?? subject
-          setRetry({ subject: submittedSubject, unknown: retry?.unknown ?? false })
+          setRetry({ unknown: retry?.unknown ?? false })
           busy.current = true
           startUpload(async () => {
             try {
               const fd = new FormData()
               submitted.forEach((file) => fd.append('files', file))
-              fd.set('subject', submittedSubject)
               fd.set('upload_keys', JSON.stringify(submitted.map((file) => keys.current.get(file))))
               const result = await uploadMedia(null, fd)
               const succeeded = new Set(result.files.filter((file) => file.ok
@@ -54,8 +51,8 @@ export function UploadForm() {
               if (succeeded.size === submitted.length) setRetry(null)
               setState(result)
             } catch {
-              setRetry({ subject: submittedSubject, unknown: true })
-              setState({ ok: false, message: '업로드 결과를 확인하지 못했습니다. 선택한 파일과 분류는 유지됩니다. 그대로 재시도하면 중복 저장되지 않습니다.', files: [] })
+              setRetry({ unknown: true })
+              setState({ ok: false, message: '업로드 결과를 확인하지 못했습니다. 선택한 파일은 유지됩니다. 그대로 재시도하면 중복 저장되지 않습니다.', files: [] })
             } finally {
               busy.current = false
             }
@@ -64,7 +61,7 @@ export function UploadForm() {
         className="flex flex-col gap-2"
       >
         <Field
-          label="사진·비디오 추가"
+          label="사진 추가"
           htmlFor="files"
           hint="JPG·PNG / MP4·MOV · 파일당 20MB, 최대 20개. 큰 영상은 폴더에 직접 넣으세요."
         >
@@ -109,22 +106,9 @@ export function UploadForm() {
         {retry ? (
           <p className="text-xs text-muted-foreground">
             {retry.unknown ? '저장 여부가 확인되지 않은 업로드가 있습니다. ' : '재시도할 파일이 남아 있습니다. '}
-            중복 저장을 막기 위해 처음 제출한 분류로 재시도합니다. 분류는 업로드 확인 후 미디어 목록에서 변경하세요.
             선택 제거는 재시도를 포기할 뿐, 이미 저장된 파일을 삭제하지 않습니다.
           </p>
         ) : null}
-
-        <fieldset disabled={sending || retry !== null} className="flex flex-wrap items-center gap-3">
-          <legend className="sr-only">인물 유무</legend>
-          <label className="flex cursor-pointer items-center gap-1.5 text-sm">
-            <input type="radio" name="subject" value="scene" checked={subject === 'scene'} onChange={() => { if (!busy.current && !retry) setSubject('scene') }} className="accent-foreground" />
-            인물 없음 (사물·풍경 등)
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-sm">
-            <input type="radio" name="subject" value="person" checked={subject === 'person'} onChange={() => { if (!busy.current && !retry) setSubject('person') }} className="accent-foreground" />
-            인물 있음 (셀카 등)
-          </label>
-        </fieldset>
 
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="primary" icon={Upload} disabled={sending || files.length === 0}>

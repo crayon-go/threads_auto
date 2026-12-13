@@ -24,16 +24,18 @@ it.each(['persona', 'schedule'] as const)('keeps %s inputs and handles unsuccess
     ? <PersonaForm version="captured-version" persona={{ id: 1, name: 'Test', age: null, job: null, tone: null, interests: null,
         bio: null, system_prompt_extra: null, updated_at: '' }} />
     : <ScheduleForm version="captured-version" settings={DEFAULT_SETTINGS} />)
-  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '사진 변형 프롬프트') as HTMLTextAreaElement
-  fireEvent.input(input, { target: { value: 'Keep this unsaved input' } })
+  // 사진 변형 프롬프트는 화면에서 뺐다 (2026-12-13) — 일정 폼은 글 사이 간격으로 본다
+  const typed = kind === 'persona' ? 'Keep this unsaved input' : '75'
+  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '글 사이 최소 간격 (분)') as HTMLInputElement
+  fireEvent.input(input, { target: { value: typed } })
   const form = input.closest('form')!
   await act(async () => { fireEvent.submit(form) })
-  expect(input.value).toBe('Keep this unsaved input')
+  expect(input.value).toBe(typed)
   expect(screen.getByText('Synthetic validation error')).toBeDefined()
   await act(async () => { fireEvent.submit(form) })
-  expect(input.value).toBe('Keep this unsaved input')
+  expect(input.value).toBe(typed)
   expect(screen.getByText(/저장 응답을 확인하지 못했습니다/)).toBeDefined()
-  expect((save.mock.calls[1][1] as FormData).get(input.name)).toBe('Keep this unsaved input')
+  expect((save.mock.calls[1][1] as FormData).get(input.name)).toBe(typed)
   expect((save.mock.calls[1][1] as FormData).get('version')).toBe('captured-version')
 })
 
@@ -48,19 +50,20 @@ it.each(['persona', 'schedule'] as const)('pairs dirty %s inputs with their vers
     ? <PersonaForm version={refreshed ? 'newer-version' : 'captured-version'}
         persona={refreshed ? { ...persona, id: 2, name: 'Newer', bio: 'Newer bio' } : persona} />
     : <ScheduleForm version={refreshed ? 'newer-version' : 'captured-version'}
-        settings={refreshed ? { ...DEFAULT_SETTINGS, image_variation_prompt: 'Newer',
+        settings={refreshed ? { ...DEFAULT_SETTINGS, min_gap_minutes: 90,
           posts_per_day_max: 9, auto_publish: !DEFAULT_SETTINGS.auto_publish } : DEFAULT_SETTINGS} />
   const { rerender } = render(view(false))
-  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '사진 변형 프롬프트') as HTMLTextAreaElement
-  fireEvent.input(input, { target: { value: 'Dirty input' } })
+  const dirty = kind === 'persona' ? 'Dirty input' : '77'
+  const input = screen.getByLabelText(kind === 'persona' ? '배경 서사' : '글 사이 최소 간격 (분)') as HTMLInputElement
+  fireEvent.input(input, { target: { value: dirty } })
   if (kind === 'schedule') fireEvent.change(screen.getByLabelText('하루 일상글 최대'), { target: { value: '4' } })
   rerender(view(true))
-  expect(input.value).toBe('Dirty input')
+  expect(input.value).toBe(dirty)
   const form = input.closest('form')!
   await act(async () => { fireEvent.submit(form) })
   const submitted = save.mock.calls[0][1] as FormData
   expect(submitted.get('version')).toBe('captured-version')
-  expect(submitted.get(input.name)).toBe('Dirty input')
+  expect(submitted.get(input.name)).toBe(dirty)
   if (kind === 'persona') {
     expect(submitted.get('persona_id')).toBe('1')
     expect(submitted.get('name')).toBe('Original')
@@ -69,13 +72,16 @@ it.each(['persona', 'schedule'] as const)('pairs dirty %s inputs with their vers
     expect(submitted.get('auto_publish')).toBe(DEFAULT_SETTINGS.auto_publish ? 'on' : 'off')
     expect(submitted.get('image_variation_enabled')).toBe(DEFAULT_SETTINGS.image_variation_enabled ? 'on' : 'off')
     expect(submitted.get('media_screen_enabled')).toBe(DEFAULT_SETTINGS.media_screen_enabled ? 'on' : 'off')
+    // 화면에 없는 변형 프롬프트는 저장값 그대로 보낸다
+    expect(submitted.get('image_variation_prompt')).toBe(DEFAULT_SETTINGS.image_variation_prompt)
+    expect(screen.queryByText('사진 변형 프롬프트')).toBeNull()
   }
   await act(async () => { fireEvent.submit(form) })
   expect((save.mock.calls[1][1] as FormData).get('version')).toBe('captured-version')
   rerender(view(true))
   await act(async () => { fireEvent.submit(form) })
   expect((save.mock.calls[2][1] as FormData).get('version')).toBe('committed-version')
-  expect(input.value).toBe('Dirty input')
+  expect(input.value).toBe(dirty)
   expect((form.elements.namedItem('version') as HTMLInputElement).value).toBe('committed-version')
 })
 

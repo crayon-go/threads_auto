@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from './setup'
 import * as manager from '../src/lib/services/media-manager'
 import * as screener from '../src/lib/services/media-screener'
-import { deleteAsset, discardVariation } from '../src/app/media/actions'
 import { reacquirePostAssets } from '../src/lib/services/media-bindings'
 import { readImageInfo } from '@/lib/media/image-prep'
 
@@ -34,6 +33,7 @@ vi.mock('@/lib/services/media-variants', () => ({
   variationPath: mock.variationPath,
   ensureVariation: vi.fn(),
   MAX_VARIATION_ATTEMPTS: 2,
+  applyOriginalCopy: vi.fn(async () => ({ status: 'created', path: '/synthetic/copy.jpg' })),
 }))
 vi.mock('@/lib/services/media-integrity', () => ({ captureAssetSnapshot: mock.snapshot }))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: mock.digest }))
@@ -337,7 +337,7 @@ describe('logical archive', () => {
       container_fingerprint: null, publish_checked_at: null, text: 'original caption' })
   })
 
-  it.each(['generation', 'publishing', 'uncertain', 'legacy-container', 'variation'])('refuses archive, recheck and discard under %s protection', async (protection) => {
+  it.each(['generation', 'publishing', 'uncertain', 'legacy-container', 'variation'])('refuses archive and recheck under %s protection', async (protection) => {
     const id = addAsset()
     addVariant(id)
     const owner = addPost(protection === 'publishing' ? 'publishing' : 'approved')
@@ -350,7 +350,7 @@ describe('logical archive', () => {
     const media = attachments(owner)
     expect((await manager.trashAsset(id)).ok).toBe(false)
     expect((await manager.recheck(id)).ok).toBe(false)
-    expect((await discardVariation(id)).ok).toBe(false)
+    expect((await manager.deletePhotos([id]))).toEqual({ deleted: 0, kept: 1 })
     expect(manager.setSubject(id, 'person').ok).toBe(false)
     expect(asset(id)).toEqual(before)
     expect(attachments(owner)).toEqual(media)
@@ -367,36 +367,15 @@ describe('logical archive', () => {
     expect((await manager.trashAsset(unrelated)).ok).toBe(true)
   })
 
-  it('waits after cancellation while the variation token is still held', async () => {
+  it('refuses to delete while the variation token is still held', async () => {
     const id = addAsset()
     db.prepare("UPDATE media_assets SET variation_token='running' WHERE id=?").run(id)
-    expect(await deleteAsset(id)).toMatchObject({ ok: false, message: expect.stringContaining('기다려') })
-    expect(mock.cancel).toHaveBeenCalledWith(id)
+    expect(await manager.trashAsset(id)).toMatchObject({ ok: false, message: expect.stringContaining('기다려') })
     expect(asset(id).deleted_at).toBeNull()
   })
 })
 
-describe('variant discard and ownership', () => {
-  it('clears only mutable variant bindings and stale alt/hosting data, retaining all history and bytes', async () => {
-    const id = addAsset()
-    addVariant(id)
-    const mutable = addPost()
-    const published = addPost('published')
-    attach(mutable, id)
-    attach(published, id)
-    const history = attachments(published)
-    const files = new Map(mock.files)
-    const registry = db.prepare('SELECT * FROM media_variants').all()
-    expect((await discardVariation(id)).ok).toBe(true)
-    expect(asset(id).active_variant_id).toBeNull()
-    expect(attachments(mutable)[0]).toMatchObject({ variant_id: null, generated_path: null,
-      alt_text: null, r2_key: null, r2_url: null, source_sha256: asset(id).source_sha256, media_sha256: asset(id).source_sha256 })
-    expect(post(mutable)).toMatchObject({ status: 'pending', content_revision: 4, threads_container_id: null })
-    expect(attachments(published)).toEqual(history)
-    expect(mock.files).toEqual(files)
-    expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(registry)
-  })
-
+describe('variant ownership', () => {
   it('markUsed requires asset identity and matching owner; no path or history rewriting', async () => {
     const id = addAsset()
     const duplicate = addAsset('photo.png', 'inbox_person')
@@ -489,11 +468,13 @@ describe('source identity and screening CAS', () => {
     db.prepare("UPDATE media_assets SET status='inbox',used_by_post_id=NULL WHERE id=?").run(second)
     expect(manager.reserveSelectedAssets(owner, snapshots).map(row => row.id)).toEqual([first, second])
   })
-  it('reports unreadable inbox folders while continuing to scan the other folder', async () => {
+  it('reports an unreadable inbox folder, and no longer reads the person folder (2026-12-13)', async () => {
     mock.readdir.mockRejectedValueOnce(new Error('Synthetic directory access failure'))
     mock.files.set('/synthetic/media/inbox_person/ready.png', Buffer.from('synthetic ready image'))
-    expect(await manager.scanInbox()).toMatchObject({ added: 1, errors: [expect.stringContaining('폴더를 읽지 못했습니다')] })
-    expect(manager.listAssets()).toMatchObject([{ filename: 'ready.png' }])
+    expect(await manager.scanInbox()).toMatchObject({ added: 0, errors: [expect.stringContaining('폴더를 읽지 못했습니다')] })
+    expect(await manager.scanInbox()).toMatchObject({ added: 0 })
+    expect(manager.listAssets()).toEqual([])
+    expect(mock.readdir.mock.calls.map(([dir]) => dir)).toEqual(['/synthetic/media/inbox', '/synthetic/media/inbox'])
   })
 
   it('reports unreadable new files instead of silently treating the folder as unchanged', async () => {
@@ -569,7 +550,7 @@ describe('source identity and screening CAS', () => {
     expect(uploaded.asset.id).not.toBe(original)
     expect(path.dirname(uploaded.asset.path)).toBe('/synthetic/media/uploads')
     expect(uploaded.asset).toMatchObject({ filename: 'downloaded.png', import_key: importKey,
-      source_sha256: hash(bytes), status: 'inbox', screen_state: 'pending', active_variant_id: null,
+      source_sha256: hash(bytes), status: 'inbox', screen_state: 'skipped', active_variant_id: null,
       used_by_post_id: null, used_at: null, deleted_at: null })
     expect(mock.files.get(uploaded.asset.path)).toEqual(bytes)
     expect(await manager.saveUpload('downloaded.png', bytes, 'scene', { importKey }))
@@ -611,8 +592,9 @@ describe('source identity and screening CAS', () => {
     const uploaded = await manager.saveUpload('display.png', Buffer.from('private upload'))
     expect(uploaded.ok).toBe(true)
     expect(manager.listAssets()).toHaveLength(1)
-    expect(manager.listAssets()[0]).toMatchObject({ filename: 'display.png', subject: null, screen_state: 'pending' })
-    expect(mock.readdir.mock.calls.map(([dir]) => dir)).toEqual(['/synthetic/media/inbox', '/synthetic/media/inbox_person'])
+    // 올린 사진은 모두 인물 없는 사진이고 검사를 거치지 않는다 (2026-12-13)
+    expect(manager.listAssets()[0]).toMatchObject({ filename: 'display.png', subject: 'scene', screen_state: 'skipped' })
+    expect(mock.readdir.mock.calls.map(([dir]) => dir)).toEqual(['/synthetic/media/inbox'])
   })
 
   it('does not adopt, overwrite or delete a human record on a forced DB path collision', async () => {
@@ -968,7 +950,7 @@ describe('set aside', () => {
     const id = addAsset()
     expect(manager.setAside(id, false).ok).toBe(true)
     const mark = asset(id).set_aside_at
-    expect((await deleteAsset(id)).ok).toBe(true)
+    expect((await manager.trashAsset(id)).ok).toBe(true)
     expect(asset(id)).toMatchObject({ set_aside_at: mark, status: 'inbox' })
     expect(asset(id).deleted_at).not.toBeNull()
     expect(manager.unsetAside(id).ok).toBe(false)

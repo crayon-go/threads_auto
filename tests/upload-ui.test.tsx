@@ -27,7 +27,7 @@ function deferred() {
 }
 
 function choose(files: File[]) {
-  const input = screen.getByLabelText('사진·비디오 추가') as HTMLInputElement
+  const input = screen.getByLabelText('사진 추가') as HTMLInputElement
   fireEvent.change(input, { target: { files } })
   return input
 }
@@ -45,22 +45,21 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('mounted upload retries', () => {
-  it('locks the submitted subject after a lost response and retries the exact files and keys until confirmed', async () => {
+  // 2026-12-13: 인물 유무를 고르지 않는다 — 모두 인물 없는 사진으로 받는다
+  it('sends no subject and has no person choice, retrying the exact files and keys after a lost response until confirmed', async () => {
     const first = deferred()
     const retry = deferred()
     actions.uploadMedia.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
     screen = render(<UploadForm />)
     const file = new File(['synthetic image'], 'photo.png', { type: 'image/png' })
     const input = choose([file])
-    const person = screen.getByRole('radio', { name: /인물 있음/ }) as HTMLInputElement
-    const scene = screen.getByRole('radio', { name: /인물 없음/ }) as HTMLInputElement
-    fireEvent.click(person)
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    expect(screen.queryByText(/인물/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '업로드' }))
     const original = sent(0)
-    expect(original).toMatchObject({ files: [file], subject: 'person' })
+    expect(original).toMatchObject({ files: [file], subject: null })
     expect(original.keys[0]).toMatch(/^[0-9a-f-]{36}$/)
     expect(input.disabled).toBe(true)
-    expect(scene.matches(':disabled')).toBe(true)
     expect((screen.getByRole('button', { name: 'photo.png 선택 제거' }) as HTMLButtonElement).disabled).toBe(true)
 
     await act(async () => first.reject(new Error('Lost response after registration')))
@@ -68,9 +67,6 @@ describe('mounted upload retries', () => {
     expect(screen.getByRole('button', { name: 'photo.png 선택 제거' })).toBeDefined()
     expect(screen.getByText(/저장 여부가 확인되지 않은 업로드/)).toBeDefined()
     expect(input.disabled).toBe(false)
-    expect(scene.matches(':disabled')).toBe(true)
-    fireEvent.click(scene)
-    expect(person.checked).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: '업로드' }))
     expect(sent(1)).toEqual(original)
@@ -78,9 +74,7 @@ describe('mounted upload retries', () => {
       { index: 0, name: file.name, ok: true, message: 'already saved', assetId: 17 },
     ] }))
     expect(screen.queryByRole('button', { name: 'photo.png 선택 제거' })).toBeNull()
-    expect(scene.matches(':disabled')).toBe(false)
-    fireEvent.click(scene)
-    expect(scene.checked).toBe(true)
+    expect(screen.queryByText(/저장 여부가 확인되지 않은 업로드/)).toBeNull()
     expect(actions.uploadMedia).toHaveBeenCalledTimes(2)
   })
 
@@ -100,17 +94,13 @@ describe('mounted upload retries', () => {
     expect(screen.getAllByRole('button', { name: 'same.png 선택 제거' })).toHaveLength(1)
     expect(screen.getByText(/재시도할 파일이 남아 있습니다/)).toBeDefined()
     expect(screen.queryByText(/저장 여부가 확인되지 않은 업로드/)).toBeNull()
-    const person = screen.getByRole('radio', { name: /인물 있음/ }) as HTMLInputElement
-    expect(person.matches(':disabled')).toBe(true)
-    fireEvent.click(person)
-    expect(person.checked).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: '업로드' }))
-    expect(sent(1)).toEqual({ files: [files[1]], keys: [original.keys[1]], subject: 'scene' })
+    expect(sent(1)).toEqual({ files: [files[1]], keys: [original.keys[1]], subject: null })
     await act(async () => retry.resolve({ ok: true, message: 'confirmed', files: [
       { index: 0, name: 'same.png', ok: true, message: 'saved', assetId: 2 },
     ] }))
     expect(screen.queryByRole('button', { name: 'same.png 선택 제거' })).toBeNull()
-    expect(person.matches(':disabled')).toBe(false)
+    expect(screen.queryByText(/재시도할 파일이 남아 있습니다/)).toBeNull()
   })
 
   it('does not unlock an uncertain request merely because a later retry returns a structured failure', async () => {
@@ -126,7 +116,6 @@ describe('mounted upload retries', () => {
       { index: 0, name: 'photo.png', ok: false, message: 'legacy receipt unavailable' },
     ] }))
     expect(sent(1)).toEqual(sent(0))
-    expect(screen.getByRole('radio', { name: /인물 있음/ }).matches(':disabled')).toBe(true)
     expect(screen.getByText(/저장 여부가 확인되지 않은 업로드/)).toBeDefined()
     expect(screen.getByRole('button', { name: 'photo.png 선택 제거' })).toBeDefined()
   })
@@ -141,7 +130,7 @@ describe('mounted upload retries', () => {
     expect(screen.getByText(/선택 제거는 재시도를 포기할 뿐, 이미 저장된 파일을 삭제하지 않습니다/)).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: 'photo.png 선택 제거' }))
     expect(screen.queryByRole('button', { name: 'photo.png 선택 제거' })).toBeNull()
-    expect(screen.getByRole('radio', { name: /인물 있음/ }).matches(':disabled')).toBe(false)
+    expect(screen.queryByText(/저장 여부가 확인되지 않은 업로드/)).toBeNull()
     expect(actions.uploadMedia).toHaveBeenCalledTimes(1)
     expect(actions.scanNow).not.toHaveBeenCalled()
   })

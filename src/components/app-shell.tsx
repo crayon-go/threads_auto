@@ -79,20 +79,8 @@ const NAV_SECTIONS: { title?: string; color?: string; items: NavItem[] }[] = [
     title: '미디어',
     color: 'var(--chart-2)',
     items: [
-      {
-        href: '/media',
-        label: '사진·영상',
-        icon: Images,
-        count: 'total',
-        // 인물 유무는 게시할 때 갈라 쓰는 기준이라 카테고리보다 한 단계 위에 둔다
-        children: [
-          { view: 'scene', label: '인물 없음', count: 'scene' },
-          { view: 'person', label: '인물', count: 'person' },
-          { view: 'blocked', label: '격리', count: 'blocked' },
-          { view: 'aside', label: '보관한 사진', count: 'aside' },
-          { view: 'archived', label: '삭제함', count: 'archived' },
-        ],
-      },
+      // 2026-12-13 사용자: 하위 메뉴 없이 사진 하나 — 인물·격리·보관·삭제함은 없앴다
+      { href: '/media', label: '사진', icon: Images, count: 'total' },
       { href: '/studio', label: '이미지 생성', icon: Wand2 },
     ],
   },

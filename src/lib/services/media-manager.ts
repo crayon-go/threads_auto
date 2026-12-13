@@ -2,18 +2,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { logError, logInfo } from '@/lib/activity-log'
+import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, readImageInfo } from '@/lib/media/image-prep'
-import { INBOX_DIR, INBOX_PERSON_DIR, UPLOAD_DIR, ensureMediaDirs, relativeToProject, isInsideMedia } from '@/lib/media/paths'
+import { INBOX_DIR, UPLOAD_DIR, ensureMediaDirs, relativeToProject, isInsideMedia } from '@/lib/media/paths'
 import { detectKind, validateSize, type MediaKind } from '@/lib/media/spec'
 import { isUploadKey, validateBrowserUploads } from '../media/upload-rules'
 import { assetMutationBlocked, invalidateMediaPost, releasePostAssets } from '@/lib/services/media-bindings'
 import { captureAssetSnapshot, type MediaSnapshot } from '@/lib/services/media-integrity'
 import { USABLE_SCREEN_SQL, type ScreenState } from '@/lib/services/media-screener'
 import { personConfirmedSql } from './person-confirm'
-import { variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
+import { applyOriginalCopy, variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
+import { getSettings } from '@/lib/settings'
 import { SQL_NOW } from '@/lib/time'
 import { priorityFirst } from '@/lib/services/media-priority'
 import { freshScene } from '@/lib/services/media-freshness'
@@ -151,8 +152,9 @@ export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<Scan
   const db = getDb()
   const result: ScanResult = { added: 0, missing: 0, skipped: [], rejected: [] }
   // 먼저 새 파일만 추려 몇 개인지 알린다 — 대량으로 넣었을 때 얼마나 남았는지 보여야 한다
-  const fresh: { subject: 'scene' | 'person'; name: string; abs: string }[] = []
-  for (const [dir, subject] of [[INBOX_DIR, 'scene'], [INBOX_PERSON_DIR, 'person']] as const) {
+  const fresh: { subject: 'scene'; name: string; abs: string }[] = []
+  // 2026-12-13 사용자: 인물 사진은 쓰지 않는다 — 인물 폴더(inbox_person)는 더 보지 않는다
+  for (const [dir, subject] of [[INBOX_DIR, 'scene']] as const) {
     let entries: string[]
     try {
       entries = await fs.readdir(dir)
@@ -195,14 +197,17 @@ export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<Scan
     }
     if (await fileDigest(abs).catch(() => null) !== hash) continue
     const inserted = db.prepare(`INSERT INTO media_assets
-      (filename, path, kind, bytes, status, note, subject, source_sha256, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${SQL_NOW}) ON CONFLICT(path) DO NOTHING`)
-      .run(name, abs, kind, stat.size, reason ? 'rejected' : 'inbox', reason, subject, hash)
-    if (inserted.changes) {
+      (filename, path, kind, bytes, status, note, subject, source_sha256, screen_state, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'skipped', ${SQL_NOW}) ON CONFLICT(path) DO NOTHING RETURNING *`)
+      .get(name, abs, kind, stat.size, reason ? 'rejected' : 'inbox', reason, subject, hash) as MediaAssetRow | undefined
+    if (inserted) {
       result.added++
       if (reason) result.rejected.push({ filename: name, reason })
+      else await readyForPosting(inserted)
     }
   }
+  // 사본을 못 만든 사진은 다음 스캔(10분마다)에서 다시 만든다
+  for (const asset of missingPostingCopies()) await readyForPosting(asset)
   const tracked = listAssets()
   let checked = 0
   for (const asset of tracked) {
@@ -216,7 +221,28 @@ export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<Scan
   return result
 }
 
-export async function saveUpload(originalName: string, bytes: Buffer, subject: AssetSubject = null, opts: { importKey?: string } = {})
+/**
+ * 게시용 사본 — 2026-12-13 사용자: 사진은 변형·AI 분류·검사 없이 올린 그대로 쓴다.
+ * 위치·기기 메타데이터만 지운 사본(applyOriginalCopy, 몇 초·비용 없음)을 바로 만든다. 게시는 사본이 있어야 쓴다.
+ */
+async function readyForPosting(asset: MediaAssetRow): Promise<void> {
+  if (asset.kind !== 'image' || asset.subject !== 'scene' || asset.status !== 'inbox') return
+  const outcome = await applyOriginalCopy(asset).catch((error: unknown) => ({ status: 'failed' as const, reason: error instanceof Error ? error.message : String(error) }))
+  if (outcome.status !== 'created') {
+    logWarn('media', `게시용 사본을 만들지 못했습니다: ${asset.filename}. 다음 폴더 스캔 때 다시 만듭니다.`, { outcome: outcome.status, ...('reason' in outcome ? { reason: outcome.reason } : {}) })
+  }
+}
+
+/** 12/13 이후 올렸는데 게시용 사본이 없는 사진 (그 전 사진은 게시에 쓰지 않는다 — media-freshness) */
+function missingPostingCopies(): MediaAssetRow[] {
+  const since = getSettings().persona_since
+  if (!since) return []
+  return getDb().prepare(`SELECT * FROM media_assets WHERE kind='image' AND subject='scene' AND status='inbox'
+    AND deleted_at IS NULL AND active_variant_id IS NULL AND variation_token IS NULL AND ${NOT_COUPANG}
+    AND julianday(created_at) >= julianday(?) ORDER BY id LIMIT 50`).all(since) as MediaAssetRow[]
+}
+
+export async function saveUpload(originalName: string, bytes: Buffer, subject: AssetSubject = 'scene', opts: { importKey?: string } = {})
   : Promise<{ ok: true; asset: MediaAssetRow; reused?: true } | { ok: false; error: string }> {
   if (opts.importKey !== undefined && !isUploadKey(opts.importKey)) return { ok: false, error: '업로드 요청 키가 올바르지 않습니다.' }
   if (subject !== null && subject !== 'person' && subject !== 'scene') return { ok: false, error: '인물 분류가 올바르지 않습니다.' }
@@ -256,12 +282,13 @@ export async function saveUpload(originalName: string, bytes: Buffer, subject: A
     }
     if (await fileDigest(dest) !== hash) return { ok: false, error: `${originalName}: 검증 중 저장된 파일이 변경됐습니다. 같은 선택으로 다시 업로드하세요.` }
     const uploaded = db.prepare(`INSERT INTO media_assets
-      (filename, path, kind, bytes, status, subject, source_sha256, import_key, import_fingerprint, created_at)
-      VALUES (?, ?, ?, ?, 'inbox', ?, ?, ?, ?, ${SQL_NOW})
+      (filename, path, kind, bytes, status, subject, source_sha256, import_key, import_fingerprint, screen_state, created_at)
+      VALUES (?, ?, ?, ?, 'inbox', ?, ?, ?, ?, 'skipped', ${SQL_NOW})
       ON CONFLICT(import_key) WHERE import_key IS NOT NULL DO NOTHING RETURNING *`)
       .get(originalName, dest, kind, bytes.byteLength, subject, hash, opts.importKey ?? null, fingerprint) as MediaAssetRow | undefined
     if (uploaded) {
       registered = true
+      await readyForPosting(uploaded)
       return { ok: true, asset: uploaded }
     }
     // Another request won the unique key while this copy was being decoded.
@@ -556,7 +583,8 @@ async function purgeOne(assetId: number): Promise<'purged' | 'kept' | 'failed'> 
   const done = db.transaction(() => {
     const asset = db.prepare('SELECT * FROM media_assets WHERE id=? AND variation_token=?').get(assetId, token) as MediaAssetRow | undefined
     if (!asset || purgeKeepReason(asset)) return false
-    db.prepare('UPDATE media_assets SET active_variant_id=NULL WHERE id=?').run(assetId)
+    // 게시 확인한 인물 사진은 confirmed_variant_id 도 변형본을 가리킨다 — 같이 풀어야 변형본 행을 지울 수 있다 (2026-12-13)
+    db.prepare('UPDATE media_assets SET active_variant_id=NULL, confirmed_variant_id=NULL WHERE id=?').run(assetId)
     db.prepare('UPDATE media_variants SET parent_variant_id=NULL WHERE asset_id=?').run(assetId)
     db.prepare('DELETE FROM media_variants WHERE asset_id=?').run(assetId)
     db.prepare('DELETE FROM media_assets WHERE id=?').run(assetId)
@@ -581,6 +609,30 @@ export async function purgeArchivedAssets(): Promise<PurgeResult> {
     count.failed ? `${count.failed}개는 파일을 지우지 못해 남겼습니다. 활동 로그를 확인하세요.` : '',
   ].filter(Boolean).join(' ')
   return { ok: count.failed === 0, message: `${count.purged}개를 완전히 삭제했습니다.${notes ? ` ${notes}` : ''}`, ...count }
+}
+
+/**
+ * 사진 메뉴의 삭제 — 삭제함 없이 파일까지 바로 지운다 (2026-12-13 사용자: 보관·격리·삭제함 필요 없음). 되돌릴 수 없다.
+ * 게시에 쓴 사진은 게시 기록이라 파일은 남기고 목록에서만 뺀다. 게시 예정 글에 붙어 있는 사진은 남긴다.
+ */
+export async function deletePhotos(ids: number[]): Promise<{ deleted: number; kept: number }> {
+  recoverStuckVariations()
+  const db = getDb()
+  const out = { deleted: 0, kept: 0 }
+  for (const id of new Set(ids)) {
+    const row = db.prepare(`SELECT status, deleted_at FROM media_assets WHERE id=? AND ${NOT_COUPANG}`).get(id) as { status: string; deleted_at: string | null } | undefined
+    if (!row || row.deleted_at) continue
+    if (row.status === 'used') {
+      out[db.prepare(`UPDATE media_assets SET deleted_at=${SQL_NOW} WHERE id=? AND status='used' AND deleted_at IS NULL`).run(id).changes ? 'deleted' : 'kept']++
+      continue
+    }
+    if (row.status === 'reserved' || !(await trashAsset(id)).ok) { out.kept++; continue }
+    // 지우지 못하고 남으면(글이 가리키는 파일) 목록에서는 빠진 채로 둔다
+    await purgeOne(id)
+    out.deleted++
+  }
+  if (out.deleted) logInfo('media', `사진 ${out.deleted}장 삭제 (파일까지)`, out)
+  return out
 }
 
 /**
