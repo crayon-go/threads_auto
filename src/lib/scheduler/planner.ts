@@ -2,8 +2,7 @@ import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { createDraft } from '@/lib/services/composer'
-import { pickCoupangMinutes, shariWindows } from '@/lib/coupang/timing'
-import { cabinTopicsLeft } from '@/lib/services/cabin-series'
+import { pickCoupangMinutes } from '@/lib/coupang/timing'
 import { MAX_COUPANG_PER_DAY } from '@/lib/feed-cap'
 import { getSettings, setSetting } from '@/lib/settings'
 import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/time'
@@ -60,7 +59,7 @@ function pickSlotMinutes(opts: {
  * 일반글을 하루에 고르게 놓는다 (2026-11-22 사용자: 일반글 세 자리가 모두 18시 뒤에 몰렸다).
  *
  * [startMin, endMin] 을 (그 안에 이미 놓인 글 + 새로 놓을 글) 수만큼 같은 너비로 나누고, 비어 있는 구간마다
- * 하나씩 그 안에서 무작위로 고른다. 이미 놓인 쿠팡글·스하리·저녁 자리가 구간 하나씩을 차지하므로 새 글은 그 사이 빈 시간으로 간다.
+ * 하나씩 그 안에서 무작위로 고른다. 이미 놓인 쿠팡글·저녁 자리가 구간 하나씩을 차지하므로 새 글은 그 사이 빈 시간으로 간다.
  * 구간 안에 간격을 지킬 자리가 없으면 남은 수는 [startMin, endMin] 전체에서, 그래도 모자라면 lateEndMin 까지 넓혀서 놓는다.
  */
 function pickSpreadMinutes(opts: {
@@ -111,7 +110,7 @@ function pickSpreadMinutes(opts: {
 }
 
 /**
- * 'N일에 M개' 에서 오늘 놓을 수 — 쿠팡글·사진 글·질문글·승무원 글이 같이 쓴다.
+ * 'N일에 M개' 에서 오늘 놓을 수 — 쿠팡글·사진 글·질문글이 같이 쓴다.
  *
  * 오늘로 끝나는 최근 j일(j = 1..N)마다 그 종류가 ceil(j·M/N) 개를 넘지 않는 한에서 최대한 놓는다.
  * 그래서 M개가 N일에 고르게 퍼지고(7일에 3개 → 1·0·1·0·1·0·0, 2일에 3개 → 2·1·2·1),
@@ -157,12 +156,11 @@ export function coupangShare(opts: { everyDays: number; count: number; dayStart:
 
 /**
  * 일반글 자리의 표시 (2026-11-28 사용자: 비율을 글마다 확률로 정하니 사진 글이 며칠 안 나왔다 — 'N일에 M개' 로).
- * 사진·영상(photo), 승무원 소재(crew), 질문글(question). 계획 때 오늘 몫을 정해 자리에 고르게 나눠 둔다.
- * 센 글은 이미 쓴 일반글에서 — 사진은 첨부가 붙은 글, 승무원은 theme, 질문은 angle.
+ * 사진·영상(photo), 질문글(question). 계획 때 오늘 몫을 정해 자리에 고르게 나눠 둔다.
+ * 센 글은 이미 쓴 일반글에서 — 사진은 첨부가 붙은 글, 질문은 angle.
  */
 export const SLOT_FLAGS = {
   photo: { where: "kind IS NULL AND media_type<>'TEXT'", every: 'media_every_days', count: 'media_count' },
-  crew: { where: "kind IS NULL AND theme='crew'", every: 'crew_every_days', count: 'crew_count' },
   question: { where: "kind IS NULL AND angle='question'", every: 'question_every_days', count: 'question_count' },
 } as const
 export type SlotFlag = keyof typeof SLOT_FLAGS
@@ -215,8 +213,6 @@ export async function planToday(): Promise<void> {
     let count = 0
     let normalToday = 0
     let coupangToday = 0
-    let shariToday = 0
-    let cabinToday = 0
     const taken: number[] = []
     for (const row of rows) {
       const scheduled = parseDbTime(row.scheduled_at)?.getTime()
@@ -229,8 +225,6 @@ export async function planToday(): Promise<void> {
         count++
         if (row.kind === 'coupang') coupangToday++
         else normalToday++
-        if (row.kind === 'shari') shariToday++
-        if (row.kind === 'cabin') cabinToday++
       }
       const effective = published ?? scheduled
       if (effective !== undefined) {
@@ -258,36 +252,22 @@ export async function planToday(): Promise<void> {
     })
     const coupangMinutes = [...peakCoupang, ...pickSpreadMinutes({ startMin, endMin: Math.min(endMin, EVENING_SLOT.to), lateEndMin: endMin,
       count: coupangWanted - peakCoupang.length, gapMin, taken: [...taken, ...peakCoupang] })].sort((a, b) => a - b)
-    // 스하리 프로젝트 글 — N일에 M개, 점심 전후·저녁에 (2026-11-10. 2026-12-06 'N일에 한 번' 에서 'N일에 M개' 로)
-    const weekend = isWeekend(dayKey)
-    const shariCount = nDayShare({ everyDays: settings.shari_every_days, count: settings.shari_count, today: shariToday,
-      max: need, pastByDay: pastByDay("kind='shari'", settings.shari_every_days, dayStart) })
-    const shariMinutes = shariCount > 0
-      ? pickCoupangMinutes({
-        count: shariCount,
-        weekend,
-        windows: shariWindows(weekend),
-        earliest: startMin,
-        latest: endMin,
-        fits: (minute, chosen) => [...taken, ...coupangMinutes, ...chosen].every((t) => Math.abs(t - minute) >= gap),
-      })
-      : []
-    // 저녁 고정 자리 (2026-11-19 사용자) — 20~24시 글이 댓글이 가장 많았다(평균 26개). 일반글·스하리 글이 저녁 창에
+    // 저녁 고정 자리 (2026-11-19 사용자) — 20~24시 글이 댓글이 가장 많았다. 일반글이 저녁 창에
     // 하나도 없으면 일반글 한 자리를 먼저 거기에 놓는다. 쿠팡글은 반응이 적어 세지 않는다
-    const normalCount = need - shariMinutes.length
+    const normalCount = need
     const inEvening = (m: number) => m >= EVENING_SLOT.from && m <= EVENING_SLOT.to
     const eveningTaken = rows.some((row) => {
       if (row.kind === 'coupang') return false
       const at = parseDbTime(row.published_at)?.getTime() ?? parseDbTime(row.scheduled_at)?.getTime()
       return at !== undefined && at >= dayStart && inEvening((at - dayStart) / 60_000)
-    }) || shariMinutes.some(inEvening)
+    })
     const eveningMinutes = settings.evening_slot && normalCount > 0 && !eveningTaken
       ? pickSlotMinutes({
         startMin: Math.max(startMin, EVENING_SLOT.from),
         endMin: Math.min(endMin, EVENING_SLOT.to),
         count: 1,
         gapMin,
-        taken: [...taken, ...coupangMinutes, ...shariMinutes],
+        taken: [...taken, ...coupangMinutes],
       })
       : []
     // 나머지 일반글은 하루에 고르게, 22:30 까지 (저녁 고정 자리와 같은 이유 — 그 뒤 글은 답글이 아침까지 밀린다)
@@ -295,21 +275,13 @@ export async function planToday(): Promise<void> {
       startMin,
       count: normalCount - eveningMinutes.length,
       gapMin,
-      taken: [...taken, ...coupangMinutes, ...shariMinutes, ...eveningMinutes],
+      taken: [...taken, ...coupangMinutes, ...eveningMinutes],
     }
     const normalMinutes = [...eveningMinutes, ...(settings.spread_slots
       ? pickSpreadMinutes({ ...rest, endMin: Math.min(endMin, EVENING_SLOT.to), lateEndMin: endMin })
       : pickSlotMinutes({ ...rest, endMin }))]
-    // 기내 TMI 시리즈 — N일에 M개, 일반글 자리를 시리즈로 쓴다. 저녁 고정 자리가 있으면 그 자리(댓글이 가장 많은 시간)부터,
-    // 나머지는 하루에 고르게. 소재가 남은 만큼만
-    const cabinCount = nDayShare({ everyDays: settings.cabin_every_days, count: settings.cabin_count, today: cabinToday,
-      max: normalMinutes.length, pastByDay: pastByDay("kind='cabin'", settings.cabin_every_days, dayStart) })
-    const cabinLeft = cabinCount > 0 ? Math.min(cabinCount, cabinTopicsLeft()) : 0
-    const others = normalMinutes.filter((m) => !eveningMinutes.includes(m)).sort((a, b) => a - b)
-    const cabinMinutes = new Set([...eveningMinutes, ...spreadPick(others.length, cabinLeft).map((i) => others[i])].slice(0, cabinLeft))
-    // 일반글 자리마다 사진·승무원·질문 표시 — 'N일에 M개' 몫을 고르게 나눈다. 승무원 글은 글만이라 사진 자리와 겹치지 않고,
-    // 질문글은 승무원 글과 겹치지 않는다 (승무원 글은 정보형, content-generator)
-    const plain = normalMinutes.filter((m) => !cabinMinutes.has(m)).sort((a, b) => a - b)
+    // 일반글 자리마다 사진·질문 표시 — 'N일에 M개' 몫을 고르게 나눈다
+    const plain = [...normalMinutes].sort((a, b) => a - b)
     const todayCount = (flag: SlotFlag) => (db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE type='post' AND status<>'rejected' AND text<>''
       AND (${SLOT_FLAGS[flag].where}) AND julianday(COALESCE(published_at, scheduled_at, created_at)) >= julianday(?)
       AND julianday(COALESCE(published_at, scheduled_at, created_at)) < julianday(?)`).get(toIso(new Date(dayStart)), toIso(new Date(dayEnd))) as { n: number }).n
@@ -322,11 +294,9 @@ export async function planToday(): Promise<void> {
       for (const i of spreadPick(among.length, share(flag, among.length))) flags.get(among[i])!.push(flag)
     }
     mark('photo', plain)
-    mark('crew', plain.filter((m) => !flags.get(m)!.includes('photo')))
-    mark('question', plain.filter((m) => !flags.get(m)!.includes('crew')))
+    mark('question', plain)
     const coupangSet = new Set(coupangMinutes)
-    const shariSet = new Set(shariMinutes)
-    const minutes = [...coupangMinutes, ...shariMinutes, ...normalMinutes].sort((a, b) => a - b)
+    const minutes = [...coupangMinutes, ...normalMinutes].sort((a, b) => a - b)
     const times: string[] = []
     for (const minute of minutes) {
       const scheduledAt = toIso(seoulToUtc(dayKey, 0, minute))
@@ -336,18 +306,15 @@ export async function planToday(): Promise<void> {
       )
       if (!result.ok) throw new Error(`예약 슬롯 생성 실패: ${result.error}`)
       if (coupangSet.has(minute)) db.prepare("UPDATE posts SET kind='coupang' WHERE id=?").run(result.id)
-      else if (shariSet.has(minute)) db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(result.id)
-      else if (cabinMinutes.has(minute)) db.prepare("UPDATE posts SET kind='cabin' WHERE id=?").run(result.id)
       else db.prepare('UPDATE posts SET slot_plan=? WHERE id=?').run(JSON.stringify(flags.get(minute) ?? []), result.id)
       times.push(scheduledAt)
     }
     const coupang = coupangMinutes.length
-    const shari = shariMinutes.length
 
     if (times.length < need + coupangWanted) {
       logWarn('scheduler', `오늘(${dayKey}) 예약 ${need + coupangWanted}개 중 ${times.length}개만 배치했습니다. 남은 시간대에 최소 ${gapMin}분 간격을 확보할 수 없습니다.`)
     }
-    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 일상글 ${target}개 + 쿠팡글 ${coupangWanted + coupangToday}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}${shari ? ` (스하리 프로젝트 ${shari}개)` : ''}${cabinMinutes.size ? ` (기내 TMI ${cabinMinutes.size}개)` : ''}`, { times })
+    logInfo('scheduler', `오늘(${dayKey}) 게시 계획 일상글 ${target}개 + 쿠팡글 ${coupangWanted + coupangToday}개: 기존 ${count}개, 새 예약 ${times.length}개${coupang ? ` (쿠팡글 ${coupang}개)` : ''}`, { times })
     setSetting('last_planned_date', dayKey)
     setSetting('last_planned_target', target)
   }).immediate()

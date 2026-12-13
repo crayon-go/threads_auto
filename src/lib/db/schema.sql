@@ -65,9 +65,9 @@ CREATE TABLE IF NOT EXISTS posts (
   content_checked_at   TEXT,              -- 본문 작성·재생성·사용자 재확인 시각
   publish_checked_at   TEXT,              -- 대기열에서 마지막으로 확인한 시각
   publish_dispatched_at TEXT,             -- 실제 전송 직전 기록. 대기열 확인 시각과 구분
-  theme                TEXT,              -- 'crew' 면 승무원 시절 소재로 쓰게 한 글 (승무원 소재 비율·성과 비교용)
+  theme                TEXT,              -- 예전 글의 소재 표시 (지금은 쓰지 않는다)
   kind                 TEXT,              -- 'coupang' 이면 쿠팡파트너스 상품글 (본글). 대가성 문구와 링크는 이어쓰기로 따로 단다
-  slot_plan            TEXT,              -- 일반글 예약 자리의 표시 JSON 배열 — photo·crew·question (2026-11-28). 예전 자리는 NULL
+  slot_plan            TEXT,              -- 일반글 예약 자리의 표시 JSON 배열 — photo·question (2026-11-28). 예전 자리는 NULL
   created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   updated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
@@ -79,7 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_posts_media_id     ON posts(threads_media_id);
 CREATE TABLE IF NOT EXISTS coupang_posts (
   post_id        INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
   keyword        TEXT,                  -- 쿠팡 검색어
-  angle          TEXT,                  -- crew(승무원 경험) | daily(일상)
+  angle          TEXT,                  -- baby | food | snack | chef | deal (coupang/angles.ts)
   hook           TEXT,                  -- 첫 줄 훅 (picker.ts COUPANG_HOOKS). 훅별 반응을 비교한다
   product_id     INTEGER,
   item_id        INTEGER,
@@ -327,7 +327,7 @@ CREATE TABLE IF NOT EXISTS incoming_replies (
   declined_at          TEXT,              -- 답글 초안을 사람이 거절한 시각. 이 댓글에는 답하지 않는다 (status='ignored')
   decline_reason       TEXT,              -- 거절 사유. 있으면 다음 답글 초안에 '이런 답글은 피한다' 로 넘긴다
   skip_reason          TEXT,              -- 앱(AI 판단·댓글 수정)이 답하지 않기로 한 이유. 사람이 고른 응답 안 함에는 없다 (status='ignored')
-  banhari_done_at      TEXT,              -- 스하리 댓글을 단 사람에게 반하리를 갔다고 사람이 표시한 시각
+  banhari_done_at      TEXT,              -- 예전 맞팔 인사 표시 (지금은 쓰지 않는다)
   media_type          TEXT,              -- API 의 media_type (TEXT_POST|IMAGE|VIDEO|CAROUSEL_ALBUM …)
   media_url            TEXT,              -- 사진이면 사진, 영상이면 썸네일 주소. Threads CDN 주소라 시간이 지나면 만료된다
   draft_requested_at   TEXT,              -- 답글 초안 대기열에 있다 (버튼은 요청만 남기고 서버가 뒤에서 만든다)

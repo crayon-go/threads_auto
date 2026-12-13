@@ -23,12 +23,12 @@ vi.mock('@/lib/media/paths', async () => {
   return actual
 })
 
-const { organizeAsset, organizeMediaFolders } = await import('@/lib/services/media-folders')
+const { organizeAsset } = await import('@/lib/services/media-folders')
 const M = (...p: string[]) => path.join(ROOT, 'media', ...p)
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }))
 
 let seq = 0
-function photo(folder: 'inbox' | 'inbox_person', opts: { post?: 'published' | 'approved' } = {}) {
+function photo(folder: 'inbox', opts: { post?: 'published' | 'approved' } = {}) {
   const n = ++seq
   const src = M(folder, `photo-${n}.jpg`)
   const variant = M('generated', `asset-${n}-legacy.jpg`)
@@ -66,13 +66,6 @@ describe('사진 폴더 정리', () => {
     expect(db.prepare('SELECT local_path, generated_path FROM post_media WHERE post_id=?').get(p.postId))
       .toEqual({ local_path: assetPath(p.id), generated_path: variantPath(p.vid) })
     expect(await organizeAsset(p.id)).toBe('nothing')
-  })
-
-  it('keeps person photos in the inbox_person folders', async () => {
-    const p = photo('inbox_person')
-    await organizeMediaFolders()
-    expect(assetPath(p.id)).toBe(M('origin', 'inbox_person', `photo-${p.n}.jpg`))
-    expect(variantPath(p.vid)).toBe(M('generated', 'inbox_person', `asset-${p.n}-legacy.jpg`))
   })
 
   it('does not move a photo attached to a post that has not gone up yet, or one being worked on', async () => {

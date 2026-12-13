@@ -12,17 +12,15 @@ export type Settings = {
   min_gap_minutes: number
   reply_check_interval_min: number
   /**
-   * 일반글의 사진·영상 글, 질문글, 승무원 소재 글 — 각각 `*_every_days` 일에 `*_count` 개 (일수 0 이면 끈다).
+   * 일반글의 사진·영상 글, 질문글 — 각각 `*_every_days` 일에 `*_count` 개 (일수 0 이면 끈다).
    * 2026-11-28 사용자: 비율(글마다 확률)로 정하니 사진 글이 며칠씩 안 나왔다 — 쿠팡글처럼 'N일에 M개' 로.
    * 계획 때 일반글 자리에 고르게 나눠 표시하고(planner.ts SLOT_FLAGS), 글을 쓸 때 그 표시를 따른다.
-   * 사진 자리에 쓸 사진이 없으면 글만. 질문글이 답글을 가장 많이 끌어오고, 승무원 글이 반응이 가장 좋다 (2026-11-09 검토).
+   * 사진 자리에 쓸 사진이 없으면 글만. 질문글이 답글을 가장 많이 끌어온다 (2026-11-09 검토).
    */
   media_every_days: number
   media_count: number
   question_every_days: number
   question_count: number
-  crew_every_days: number
-  crew_count: number
   /**
    * 쿠팡파트너스 상품글 — `coupang_every_days` 일에 `coupang_count` 개 (일수 0 이면 끈다). 하루 글 수 안에서 놓고,
    * 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts). 2026-11-17 사용자: 글 비율(N개 중 1개)은 바꾼 개수가 바로
@@ -30,14 +28,6 @@ export type Settings = {
    */
   coupang_every_days: number
   coupang_count: number
-  /**
-   * '승무원만 아는 기내 TMI' 시리즈 — `cabin_every_days` 일에 `cabin_count` 개 (일수 0 이면 끈다). 소재는 cabin-series.ts 의 목록에서
-   * 고른다 (2026-11-19 사용자: 2일에 한 번. 2026-12-06 사용자: 질문글처럼 'N일에 M개' 로)
-   */
-  cabin_every_days: number
-  cabin_count: number
-  /** 기내 TMI 시리즈가 어느 글에 어느 소재를 썼는지 (JSON). 같은 소재를 다시 쓰지 않게 한다 */
-  cabin_series_log: string
   /** 하루 계획에서 일반글 한 자리를 저녁(20:00~22:30)에 먼저 놓는다 (2026-11-19 사용자 — 저녁 글이 댓글이 가장 많았다) */
   evening_slot: boolean
   /**
@@ -45,12 +35,6 @@ export type Settings = {
    * (2026-11-22 사용자: 일반글 세 자리가 모두 18시 뒤에 몰렸다). 끄면 07~24시 전체에서 무작위로 뽑던 예전 동작이다
    */
   spread_slots: boolean
-  /**
-   * '스하리 N명 프로젝트' 글 — `shari_every_days` 일에 `shari_count` 개 (일수 0 이면 끈다). 점심 전후·저녁에 놓는다
-   * (2026-11-10 사용자: 1~2일에 한 번. 2026-12-06 사용자: 질문글처럼 'N일에 M개' 로)
-   */
-  shari_every_days: number
-  shari_count: number
   image_variation_prompt: string
   image_variation_enabled: boolean
   /**
@@ -112,7 +96,7 @@ export type Settings = {
   variation_continuous: boolean
   /**
    * 페르소나를 바꾼 시각 (ISO UTC). 이보다 앞의 글·답글은 최근 글·반응 좋은 글·최근 답글로 프롬프트에 넣지 않는다
-   * (2026-12-13 대개편 — 승무원 시절 글이 새 아빠 페르소나 글의 본보기로 들어갔다). 비어 있으면 거르지 않는다.
+   * (2026-12-13 — 예전 페르소나 글이 새 글의 본보기로 들어가지 않게). 비어 있으면 거르지 않는다.
    */
   persona_since: string
   /** 글 생성기가 최근에 고른 소재 영역 (JSON 배열, 최근 것이 앞). 같은 영역이 연달아 나오지 않게 쉰다 */
@@ -202,22 +186,15 @@ export const DEFAULT_SETTINGS: Settings = {
   active_hours_end: 23, // 23:00
   min_gap_minutes: 90, // 게시 간 최소 간격 — 연달아 올려 스팸처럼 보이는 것을 막는다
   reply_check_interval_min: 60,
-  // 하루 일반글이 3개 안팎일 때 예전 비율(사진 50%, 질문 25%, 승무원 25%)과 비슷하게 (2026-11-28 바꿀 때 값)
+  // 하루 일반글이 3개 안팎일 때 사진 50%, 질문 25% 안팎 (2026-11-28 바꿀 때 값)
   media_every_days: 3, // 3일에
   media_count: 4, // 4개
   question_every_days: 3,
   question_count: 2,
-  crew_every_days: 3,
-  crew_count: 2,
   coupang_every_days: 1, // 1일에
   coupang_count: 1, // 1개
-  shari_every_days: 2,
-  shari_count: 1,
   evening_slot: true,
   spread_slots: true,
-  cabin_every_days: 2,
-  cabin_count: 1,
-  cabin_series_log: '',
 
   image_variation_prompt:
     '이 사진의 인물, 구도, 배경을 그대로 유지하면서 색감과 빛만 자연스럽게 다듬어 주세요. ' +

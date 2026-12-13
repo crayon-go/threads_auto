@@ -697,9 +697,9 @@ describe('source identity and screening CAS', () => {
   it('records how many people a person photo shows, and never for scene photos (2026-11-18)', async () => {
     const person = addAsset('person.png', 'inbox_person')
     const scene = addAsset('scene.png')
-    db.prepare("UPDATE media_assets SET screen_state='pending', subject='person', category='crew_group' WHERE id=?").run(person)
+    db.prepare("UPDATE media_assets SET screen_state='pending', subject='person', category='person_etc' WHERE id=?").run(person)
     db.prepare("UPDATE media_assets SET screen_state='pending' WHERE id=?").run(scene)
-    mock.ai.mockResolvedValueOnce({ verdict: 'pass', flags: [], reason: '동료 둘', category: 'crew_group', people: 'multi', has_text: 'overlay' })
+    mock.ai.mockResolvedValueOnce({ verdict: 'pass', flags: [], reason: '두 사람', category: 'person_etc', people: 'multi', has_text: 'overlay' })
     await screener.screenAsset(asset(person))
     mock.ai.mockResolvedValueOnce({ verdict: 'pass', flags: [], reason: '음식', category: 'food_korean', people: 'one' })
     await screener.screenAsset(asset(scene))
@@ -754,17 +754,17 @@ describe('source identity and screening CAS', () => {
   })
 
   it('gives person photos a person category even when a scene key was left on them, and keeps a set one', async () => {
-    const leftover = addAsset('crew1.png', 'inbox_person')
-    const set = addAsset('crew2.png', 'inbox_person')
+    const leftover = addAsset('person1.png', 'inbox_person')
+    const set = addAsset('person2.png', 'inbox_person')
     db.prepare("UPDATE media_assets SET subject='person', screen_state='pending', category='fashion' WHERE id=?").run(leftover)
-    db.prepare("UPDATE media_assets SET subject='person', screen_state='pending', category='layover_hotel' WHERE id=?").run(set)
-    mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'crew_cabin', region: 'unknown' })
+    db.prepare("UPDATE media_assets SET subject='person', screen_state='pending', category='person_etc' WHERE id=?").run(set)
+    mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'selfie', region: 'unknown' })
     await screener.screenAsset(asset(leftover))
     await screener.screenAsset(asset(set))
     const [prompt] = mock.ai.mock.calls.at(-1) as [string]
     expect(prompt).toContain('인물 사진이다')
-    expect(asset(leftover).category).toBe('crew_cabin')
-    expect(asset(set).category).toBe('layover_hotel')
+    expect(asset(leftover).category).toBe('selfie')
+    expect(asset(set).category).toBe('person_etc')
     // 인물 사진에 풍경용 키가 오면 기타로 둔다
     db.prepare("UPDATE media_assets SET screen_state='pending', category=NULL WHERE id=?").run(leftover)
     mock.ai.mockResolvedValue({ verdict: 'pass', flags: [], reason: '', category: 'fashion', region: 'unknown' })
@@ -773,13 +773,13 @@ describe('source identity and screening CAS', () => {
     mock.ai.mockReset()
   })
 
-  it('does not judge AI look on a person original — the face variant is screened later', async () => {
-    const id = addAsset('crew.png', 'inbox_person')
+  it('does not judge AI look on a person original', async () => {
+    const id = addAsset('person.png', 'inbox_person')
     db.prepare("UPDATE media_assets SET subject='person', screen_state='pending' WHERE id=?").run(id)
     mock.ai.mockResolvedValueOnce({ verdict: 'block', flags: ['ai_look'], reason: '명찰 글자가 뭉개져 있다', category: 'etc' })
     const result = await screener.screenAsset(asset(id))
     const [prompt] = mock.ai.mock.calls.at(-1) as [string]
-    expect(prompt).toContain('3번(AI 티)은 보지 않는다')
+    expect(prompt).toContain('2번(AI 티)은 보지 않는다')
     expect(result).toMatchObject({ state: 'passed', flags: [] })
     expect(asset(id)).toMatchObject({ screen_state: 'passed', ai_look_state: null })
     // 이름은 원본에서도 그대로 본다

@@ -21,7 +21,7 @@ export function validateBrowserUploads(
     if (!allowed.test(file.name)) return `${file.name}: ${opts.imagesOnly ? 'JPG/PNG' : 'JPG/PNG/MP4/MOV'} 만 올릴 수 있습니다.`
     if (!Number.isSafeInteger(file.size) || file.size <= 0) return `${file.name}: 비어 있거나 크기가 올바르지 않은 파일입니다.`
     if (file.size > BROWSER_UPLOAD_MAX_FILE_BYTES) {
-      return `${file.name}: 브라우저에서는 파일당 20MB까지 가능합니다. 큰 비디오는 Finder로 media/inbox 또는 media/inbox_person에 넣고 스캔하세요.`
+      return `${file.name}: 브라우저에서는 파일당 20MB까지 가능합니다. 큰 비디오는 Finder로 media/inbox에 넣고 스캔하세요.`
     }
     total += file.size
   }

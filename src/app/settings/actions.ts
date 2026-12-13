@@ -22,21 +22,14 @@ const scheduleSchema = z
     active_hours_end: integer(1, 24),
     min_gap_minutes: integer(0, 720),
     reply_check_interval_min: integer(10, 1440),
-    // 사진·영상 글, 질문글, 승무원 소재 — N일에 M개 (2026-11-28 비율에서 바꿈). 일수 0 = 끔
+    // 사진·영상 글, 질문글 — N일에 M개 (2026-11-28 비율에서 바꿈). 일수 0 = 끔
     media_every_days: integer(0, 7),
     media_count: integer(1, 5),
     question_every_days: integer(0, 7),
     question_count: integer(1, 5),
-    crew_every_days: integer(0, 7),
-    crew_count: integer(1, 5),
     // 쿠팡글 — N일에 M개. 일수 0 = 끔. 화면은 '하루 N개' 로 고른다 (2026-12-13 대개편 — 하루 10개)
     coupang_every_days: integer(0, 7),
     coupang_count: integer(1, MAX_COUPANG_PER_DAY),
-    // 스하리 프로젝트·기내 TMI 시리즈 — N일에 M개 (2026-12-06 'N일에 한 번' 에서 바꿈). 일수 0 = 끔
-    shari_every_days: integer(0, 7),
-    shari_count: integer(1, 5),
-    cabin_every_days: integer(0, 7),
-    cabin_count: integer(1, 5),
     auto_publish: checkbox,
     image_variation_enabled: checkbox,
     image_variation_prompt: z.string().trim().max(4000),

@@ -41,13 +41,9 @@ import { getPersona, personaPrompt, type Persona } from '@/lib/services/persona'
 import { getSettings, setSetting, type Settings } from '@/lib/settings'
 import { TEXT_LIMIT, validateTopicTag, type MediaType } from '@/lib/status'
 import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
-import { hasSharariVariant, isSharari } from '@/lib/comment-tags'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
-import { isUniformPhoto, SERIES_KIND, SHARI_UNIFORM_TURN, shariSeries } from '@/lib/services/shari-series'
-import { takeTurn } from '@/lib/services/turns'
-import { CABIN_KIND, cabinSeries } from '@/lib/services/cabin-series'
-import { claimsPetOwnership, dwellsOnPast, BANMAL_REASON, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine, usesBanmal } from '@/lib/services/content-quality'
+import { claimsPetOwnership, BANMAL_REASON, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine, usesBanmal } from '@/lib/services/content-quality'
 import { recentPostTopics } from './recent-post-topics'
 import { topicCalendar, type TopicBrief } from './topic-context'
 import { needsCalculationReview, reviewCalculations } from './calculation-review'
@@ -110,15 +106,12 @@ export type PostAngle = keyof typeof ANGLES
 
 /**
  * 'N일에 M개' 를 글 하나의 확률로 — 계획이 자리를 정해 두지 않은 글(직접 만든 글, 예전 예약 자리)에 쓴다.
- * 하루에 M/N 개를, 하루 일반글 수(하루 일상글 수에서 스하리·기내 TMI 를 뺀 것)로 나눈다.
- * 2026-12-13 대개편: 쿠팡글은 하루 일상글 수와 따로 센다 (feed-cap.ts) — 빼지 않는다.
+ * 하루에 M/N 개를 하루 일상글 수로 나눈다. 쿠팡글은 하루 일상글 수와 따로 센다 (feed-cap.ts) — 빼지 않는다.
  */
-export function perPostChance(settings: Pick<Settings, 'posts_per_day_min' | 'posts_per_day_max' | 'coupang_every_days' | 'coupang_count' | 'shari_every_days' | 'shari_count' | 'cabin_every_days' | 'cabin_count'>,
+export function perPostChance(settings: Pick<Settings, 'posts_per_day_min' | 'posts_per_day_max'>,
   everyDays: number, count: number): number {
   if (!(everyDays >= 1) || !(count >= 1)) return 0
-  const per = (every: number, n = 1) => every >= 1 ? n / every : 0
   const normal = (settings.posts_per_day_min + settings.posts_per_day_max) / 2
-    - per(settings.shari_every_days, settings.shari_count) - per(settings.cabin_every_days, settings.cabin_count)
   return Math.min(1, Math.max(0, (count / everyDays) / Math.max(1, normal)))
 }
 
@@ -165,10 +158,10 @@ export function pickLength(random: () => number = Math.random): PostLength {
 
 /* ── 소재 영역 ─────────────────────────────────────────────
  * 열린 소재로 두면 집·마트·카페에서 혼자 겪은 작은 일만 나왔다 (2026-11-17 점검). 영역을 코드가 고르고,
- * 최근에 고른 영역은 쉬게 해서 사람들이 실제로 올리는 범위로 넓힌다. 사진·지정 소재·승무원 차례에는 쓰지 않는다.
+ * 최근에 고른 영역은 쉬게 해서 사람들이 실제로 올리는 범위로 넓힌다. 사진·지정 소재에는 쓰지 않는다.
  */
 export const TOPIC_AREAS = {
-  // 2026-12-13 대개편: 승무원 퇴사자에서 생후 50일 딸을 둔 IT 직장인 아빠로. 영역도 그 하루에 맞춘다
+  // 생후 50일 딸을 둔 IT 직장인 아빠의 하루 (2026-12-13)
   baby: '딸 육아의 순간 — 수유, 트림, 목욕, 재우기, 배냇짓, 처음 눈 맞춘 순간, 손가락 잡힌 일. 아기 건강·발달은 단정하지 않는다',
   wife: '와이프 챙기기 — 산후 회복, 몰래 쉬게 해 주기, 밥 챙기기, 고마운 순간, 둘이 나눈 짧은 대화. 와이프를 깎아내리지 않는다',
   work: '회사와 육아 병행 — 재택날 회의 중 아기 울음, 수면 부족으로 출근, 동료의 육아 조언, 개발자 직업병(뭐든 표로 정리하기)',
@@ -375,24 +368,6 @@ const LAUGH_RULES = [
   '  - 아무 표기 없이 담백하게 끝나도 자연스럽다. 같은 표기를 한 글에서 두 번 넘게 쓰지 않는다.',
 ]
 
-/**
- * 스하리 댓글에 답하는 법. 팔로우·하트는 사람이 직접 하고 리포스트는 골라서 한다 (사용자가 정한 것).
- * 답글은 사람이 하기 전에 올라갈 수 있으니, 아직 안 한 일을 했다고 쓰거나 리포스트를 약속하지 않는다.
- */
-const SHARARI_RULES = [
-  '- 이 댓글은 스하리 댓글이다. 스하리는 상대가 내 계정을 팔로우하고 내 글에 하트와 리포스트를 했다는 인사이고, 나도 돌려주길(반하리) 바라는 뜻이 담겨 있다.',
-  '- 고마움을 전하고, 나도 놀러 가거나 팔로우하러 간다는 친근한 말로 받는다. 친목이 목적이라 이런 말은 매번 들어가도 된다.',
-  '- 다만 같은 문장을 되풀이하지 않는다. myRecentReplies 와 다른 말로, 상대 말투·댓글에 붙은 이모지나 한마디에 맞춰 그때그때 다르게 쓴다. ' +
-    '예: "와줘서 고마워요! 저도 구경 갈게요", "오 반가워요ㅎㅎ 피드 놀러 갈게요", "스하리 감동… 이따 꼭 들를게요", "헉 3종 세트 고마워요 저도 바로 갈게요", ' +
-    '"반가워요! 앞으로 자주 봐요", "들러줘서 고마워요 🙌 저도 슬쩍 가볼게요". 예문을 그대로 베끼지 않는다.',
-  '- 스하리 말고 다른 말이 없으면 한두 줄로 끝낸다. 상대가 한 말이 더 있으면 그 말에 한마디 얹는다.',
-  '- 아직 하지 않은 일을 했다고 쓰지 않는다. "반하리 완료", "팔로우했어요"는 쓰지 않는다.',
-  // 2026-11-19: 답글이 상대의 "스와리" 를 그대로 받아 "스와리 확인했어요!" 라고 썼다
-  '- 상대가 "스와리", "슽하링", "스하뤼", "Su하ri" 처럼 비틀어 써도 그 표기를 따라 쓰지 않는다. 나는 "스하리" 라고만 쓰거나 그 말을 아예 쓰지 않는다.',
-  '- 리포스트하겠다고 약속하지 않는다. "반하리 갈게요"도 리포스트까지 뜻하니 쓰지 않는다.',
-  '- 스하리와 함께 글 내용에 대한 말이 있으면 그 말에 답하는 것이 먼저다.',
-]
-
 /** 답글에 걸리는 최소 규칙. 게시물 요건(사건·숫자·덩어리)을 답글에 걸면 답글이 길어진다. */
 const REPLY_CONTENT_RULES = [
   '## 평소 대화처럼 쓰기',
@@ -483,21 +458,6 @@ function excerpt(text: string, head = 90, tail = 60): string {
   return `${chars.slice(0, head).join('')} … ${chars.slice(-tail).join('')}`
 }
 
-/**
- * 승무원 소재 차례에 넣는 지시 (2026-11-09 검토). 반응이 가장 좋았던 두 글(점프싯 설명 조회 72,000, 자기소개 댓글 71)이
- * 모두 승무원 정체성 글이었고, 11월 일반글 6개에는 승무원 소재가 하나도 없었다.
- */
-const CREW_TURN = [
-  '## 이번 소재 방향: 승무원 시절',
-  '4년 동안 객실 승무원으로 일하며 알게 된, 승무원이 아니면 잘 모르는 것 하나를 골라 구체적으로 풀어 쓴다.',
-  '예: 기내 장비나 좌석(점프싯처럼), 비행 전후 루틴, 손님은 모르는 기내의 작은 규칙과 이유, 체류지에서 보낸 시간, 그만둔 뒤에도 남은 습관.',
-  '예전에 반응이 가장 좋았던 글은 점프싯이 뭔지 설명한 글이었다 — 사람들이 궁금했지만 몰랐던 디테일 하나가 핵심이다. 회상·감상보다 정보와 장면 하나.',
-  // 2026-11-17 점검: 기내 침대 2,555·갤리 1,427 조회는 정보가 앞에 있었고, 고민으로 끝난 픽업 글은 345·댓글 0이었다.
-  '지금의 고민이나 "요즘의 나"와 비교해 끝내지 않는다. 그 디테일 자체가 재밌으면 된다. 짧게(250자 이하) 쓴다.',
-  '인물 지침의 "모든 소재를 과거 직업이나 루틴에 연결하지 않는다" 는 이번 글에 적용하지 않는다.',
-  '실제 항공사의 보안 절차나 내부 규정을 단정해 공개하지 않는다. 특정 승객이나 동료를 깎아내리지 않는다.',
-]
-
 function userPrompt(opts: {
   angle: PostAngle
   recent: string[]
@@ -508,12 +468,8 @@ function userPrompt(opts: {
   publicationAt: Date
   topic: string | null
   topicBrief?: TopicBrief
-  /** 최근 글이 승무원 시절·퇴사에 머물러 있어 이번엔 막는다 */
-  avoidPast?: boolean
   /** 사람이 지운 AI 글의 소재 (한 줄 요약) */
   discarded?: string[]
-  /** 이번 글은 승무원 시절 소재로 쓴다 (승무원 소재 비율, 2026-11-09) */
-  crewTurn?: boolean
   /** 반응이 좋았던 내 글 — 무엇이 먹혔는지 참고 */
   winners?: { text: string; views: number; replies: number | null }[]
   /** 이번 글의 길이 (코드가 굴린다). 없으면 형식 규칙만 따른다 */
@@ -532,7 +488,6 @@ function userPrompt(opts: {
     '기획이나 이번 사용자 요청에 직접 없는 직업·육아 배경 설명을 덧붙이지 않는다. 인물 배경은 사실의 모순을 확인하기 위한 정보이지 모든 글에 끼워 넣는 에피소드가 아니다. 기획한 소재 자체의 생각과 감정으로 쓴다.',
     '기획은 실제 경험일 수도, 해봤을 법한 일이나 상상일 수도 있다. 경험 근거가 없다는 이유로 버리지 않는다. 사진·인물 고정 사실과 모순되면 조정하고, 관심사로 억지로 되돌리지 않는다.')
   else if (opts.topic) parts.push(`## 이번 소재: ${opts.topic}`, '이 소재를 중심으로 이야기를 고른다. 사진이 있으면 사진과 자연스럽게 이어지는 범위에서 고른다.')
-  else if (opts.crewTurn) parts.push(...CREW_TURN)
   else if (opts.area) parts.push('## 이번 소재 영역', TOPIC_AREAS[opts.area],
     '이 영역 안에서 소재 하나를 고른다. 최근 글과 다른 대상·논점으로 나가며, 시간·장소·말투만 바꾸는 식으로 반복하지 않는다.')
   else parts.push('## 열린 소재 선택', '관심사 목록 밖에서도 소재를 고른다. 최근 글과 다른 대상·논점으로 나가며, 시간·장소·말투만 바꾸는 식으로 반복하지 않는다.')
@@ -614,10 +569,8 @@ function userPrompt(opts: {
       '태그를 달 때는 마침표(.)·앰퍼샌드(&) 없이 50자 이하, 해시 기호(#) 없이 쓴다.',
     '4. 인물 고정 사실과의 충돌, 사진과의 불일치, 시간 모순, 몸 수치·건강 효과, 본문에 쓴 실명·상호가 남아 있으면 needs_review=true와 짧은 review_reason을 반환한다. ' +
       '지어낸 일상 이야기라는 이유만으로는 true 로 하지 않는다. ' +
-      // 2026-12-05 사용자: 스하리 글 #1258 이 "사진에 항공기 등록번호·항공사 로고·명찰이 보인다" 로 검토에 걸려 하루를 놓쳤다.
-      // 사진은 사진 검사(media-screener)가 다른 항공사 승무복·본인 아닌 이름·AI 티만 보고 이미 통과시켰다 — 사진 판단은 그쪽 한 곳에서 한다
-      '사진 속에 보이는 것(로고, 브랜드, 비행기 등록번호, 번호판, 간판, 명찰, 배경)은 사진 검사가 이미 본 것이라 검토 사유가 아니다. ' +
-      '시리즈 지시가 권한 자기소개(직업병, 자주 하는 말, 특이사항 같은 것)를 쓴 것도 검토 사유가 아니다.',
+      // 사진은 사용자가 직접 골라 올린 것이다 (2026-12-13) — 사진 속 로고·간판 같은 것으로 글을 막지 않는다
+      '사진 속에 보이는 것(로고, 브랜드, 번호판, 간판, 명찰, 배경)은 검토 사유가 아니다.',
   )
   return parts.join('\n')
 }
@@ -787,8 +740,6 @@ export type GenerateTextResult = {
   reviewReasons?: string[]
   /** 스타일을 바꿔 여러 개 썼을 때 — 첫째가 text 와 같다 */
   variants?: StyledVariant[]
-  /** 'crew' 면 승무원 시절 소재 차례로 쓴 글 */
-  theme?: string | null
 }
 
 /** 같은 주제·사실을 스타일만 바꿔 쓴 글 하나 */
@@ -862,8 +813,6 @@ export async function generateDraftText(opts: {
   /** 명시한 소재가 없으면 관심사 목록에 제한하지 않는다. */
   topic?: string | null
   topicBrief?: TopicBrief
-  /** 승무원 소재로 쓰기로 이미 정한 글 (기내 TMI 시리즈) — 확률로 정하지 않고 승무원 차례로 쓴다 */
-  crewTurn?: boolean
   /** 계획이 질문글 자리인지 정해 둔 글 (planner.ts SLOT_FLAGS). 안 주면 확률로 정한다 */
   questionTurn?: boolean
 }): Promise<GenerateTextResult> {
@@ -876,18 +825,13 @@ export async function generateDraftText(opts: {
   const hasMedia = assets.length > 0 || opts.mediaKind === 'video'
   const topic = opts.topic ?? null
   const recent = isClaudeConfigured() ? recentTexts(20, opts.excludePostId) : []
-  const avoidPast = dwellsOnPast(recent)
-  // 승무원 소재 차례 — 정한 소재·사진이 없는 글에서, 바로 앞 두 글이 모두 승무원 이야기가 아닐 때 비율만큼.
-  // 결보다 먼저 정한다 — 승무원 글은 정보형이라 고민·질문 결과 섞지 않는다 (2026-11-17 점검)
-  const crewTurn = opts.crewTurn ?? (!topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !avoidPast &&
-    Math.random() < perPostChance(settings, settings.crew_every_days, settings.crew_count))
   const questionChance = opts.questionTurn === undefined
     ? perPostChance(settings, settings.question_every_days, settings.question_count) : opts.questionTurn ? 1 : 0
-  const angle = opts.angle ?? (crewTurn ? 'free' : pickAngle(questionChance))
+  const angle = opts.angle ?? pickAngle(questionChance)
   const voice = opts.voice ?? pickVoice(angle, assets.some((a) => a.kind === 'image'))
-  // 길이는 사용자 요청·시리즈 지시가 없을 때만 굴린다 (스하리 글은 진행 상황을 말해야 한다)
+  // 길이는 사용자 요청이 없을 때만 굴린다
   const length = opts.extraInstruction ? undefined : pickLength()
-  const area = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia && !crewTurn
+  const area = !topic && !opts.topicBrief && !opts.extraInstruction && !hasMedia
     ? pickTopicArea(recentTopicAreas()) : undefined
 
   if (!isClaudeConfigured()) {
@@ -914,7 +858,7 @@ export async function generateDraftText(opts: {
   const winners = winningPosts(4)
   if (opts.styles) {
     return generateStyledText({ ...opts, styles: opts.styles }, {
-      angle, voice, images, recent, rejected, persona, publicationAt, scheduled, topic, hasMedia, assets, assertCurrent, avoidPast, discarded,
+      angle, voice, images, recent, rejected, persona, publicationAt, scheduled, topic, hasMedia, assets, assertCurrent, discarded,
     })
   }
   // 이모지 빈도는 최근 글을 보고 코드가 정한다 — 모델에게 맡기면 전부 넣거나 전부 뺀다
@@ -934,9 +878,7 @@ export async function generateDraftText(opts: {
           publicationAt,
           topic,
           topicBrief: opts.topicBrief,
-          avoidPast,
           discarded,
-          crewTurn,
           winners,
           length,
           area,
@@ -1013,7 +955,6 @@ export async function generateDraftText(opts: {
     voice,
     mocked: false,
     reviewReasons,
-    theme: crewTurn ? 'crew' : null,
   }
 }
 
@@ -1026,7 +967,7 @@ async function generateStyledText(
   ctx: {
     angle: PostAngle; voice: VoiceKey; images: ImageInput[]; recent: string[]; rejected: Rejection[]; persona: Persona
     publicationAt: Date; scheduled: Date | null; topic: string | null; hasMedia: boolean
-    assets: { path: string; kind: string }[]; assertCurrent: () => void; avoidPast: boolean; discarded: string[]
+    assets: { path: string; kind: string }[]; assertCurrent: () => void; discarded: string[]
   },
 ): Promise<GenerateTextResult> {
   const { count, catalog } = opts.styles
@@ -1041,7 +982,6 @@ async function generateStyledText(
       publicationAt: ctx.publicationAt,
       topic: ctx.topic,
       topicBrief: opts.topicBrief,
-      avoidPast: ctx.avoidPast,
       discarded: ctx.discarded,
     }),
     '',
@@ -1148,18 +1088,6 @@ export function resolveMediaPlan(plan: MediaPlan, opts: { photo?: boolean } = {}
   return 1
 }
 
-/**
- * 스하리 글의 사진 — 차례(SHARI_UNIFORM_TURN)가 되면 승무원 유니폼 사진 한 장 (2026-11-27 사용자, 11/28 확률에서 차례로).
- * 쓸 수 있는 유니폼 사진(게시 확인된 인물 사진)이 없으면 글만. 일반글의 사진 몫과는 따로 센다.
- */
-export function resolveUniformPlan(): 'none' | 1 {
-  // 최근 스하리 글에 사진이 붙었는지 (최근 것부터) — 붙은 다음 글은 글만, 글만이었던 다음 글은 사진
-  const recent = (getDb().prepare(`SELECT media_type FROM posts WHERE type='post' AND kind='shari' AND status<>'rejected' AND text<>''
-    ORDER BY COALESCE(published_at, scheduled_at, created_at) DESC LIMIT 10`).all() as { media_type: string }[]).map((r) => r.media_type !== 'TEXT')
-  if (!takeTurn(recent, SHARI_UNIFORM_TURN)) return 'none'
-  return listUsableAssets('image').some(isUniformPhoto) ? 1 : 'none'
-}
-
 /* ── 게시물 단위 생성 ───────────────────────────────────── */
 
 export type GenerateOutcome =
@@ -1243,11 +1171,8 @@ async function generateNewPostImpl(
     angle?: PostAngle
     /** 안 주면 결과 사진 유무를 보고 자동으로 고른다. */
     voice?: VoiceKey
-    /**
-     * 기본 'none' (텍스트 전용). 스케줄러는 'auto' 를 쓴다.
-     * 'uniform' 은 스하리 글 — 차례(SHARI_UNIFORM_TURN, 2개 중 1개)가 되면 승무원 유니폼 사진 한 장, 아니면 글만 (2026-11-27)
-     */
-    media?: MediaPlan | 'uniform'
+    /** 기본 'none' (텍스트 전용). 스케줄러는 'auto' 를 쓴다. */
+    media?: MediaPlan
     extraInstruction?: string
     scheduledAt?: string | null
     forceStatus?: 'pending' | 'approved' | 'draft'
@@ -1270,11 +1195,9 @@ async function generateNewPostImpl(
   } = {},
   startDeadline: (postId: number) => void,
 ): Promise<GenerateOutcome> {
-  const uniformOnly = opts.media === 'uniform'
-  // 계획이 정해 둔 자리 표시 — 사진·승무원·질문 (2026-11-28 'N일에 M개'). 예전 자리·직접 만든 글은 null 이라 확률로 정한다
+  // 계획이 정해 둔 자리 표시 — 사진·질문 (2026-11-28 'N일에 M개'). 예전 자리·직접 만든 글은 null 이라 확률로 정한다
   const slotFlags = opts.slotPostId !== undefined ? slotFlagsOf(getPost(opts.slotPostId)) : null
-  const plan = opts.media === 'uniform' ? resolveUniformPlan()
-    : resolveMediaPlan(opts.media ?? 'none', slotFlags && opts.media === 'auto' ? { photo: slotFlags.includes('photo') } : {})
+  const plan = resolveMediaPlan(opts.media ?? 'none', slotFlags && opts.media === 'auto' ? { photo: slotFlags.includes('photo') } : {})
   if (opts.plannedMedia && (opts.plannedMedia.length > 3 ||
       opts.plannedMedia.length !== (plan === 'none' ? 0 : plan === 'video' ? 1 : plan) ||
       opts.plannedMedia.some(snapshot => snapshot.kind !== (plan === 'video' ? 'video' : 'image')))) {
@@ -1331,7 +1254,7 @@ async function generateNewPostImpl(
     // 2) 미디어 예약
     if (opts.plannedMedia) assets = reserveSelectedAssets(postId, opts.plannedMedia, generationGuard)
     else if (wantVideo) assets = await reserveAssets(postId, 1, 'video', generationGuard)
-    else if (wantImages > 0) assets = await reserveAssets(postId, wantImages, 'image', generationGuard, uniformOnly ? isUniformPhoto : undefined)
+    else if (wantImages > 0) assets = await reserveAssets(postId, wantImages, 'image', generationGuard)
     if (!generationIsCurrent(postId, token, revision)) return stale
 
     if (assets.length !== (wantVideo ? 1 : wantImages)) {
@@ -1349,17 +1272,14 @@ async function generateNewPostImpl(
       throw new MediaIntegrityError('기획 때 본 사진이 변경됐습니다. 최신 사진으로 다시 기획하세요.')
     }
 
-    // 3) 본문 생성 — 스하리 프로젝트·기내 TMI 자리면 시리즈 지시와 태그를 붙인다
-    const slotKind = getPost(postId)?.kind
-    const series = slotKind === SERIES_KIND ? shariSeries({ photo: snapshots.length > 0 }) : slotKind === CABIN_KIND ? cabinSeries(postId) : null
+    // 3) 본문 생성
     const gen = await withAiContext({ postId }, async () => generateDraftText({
-      ...(slotKind === CABIN_KIND ? { crewTurn: true }
-        : slotFlags ? { crewTurn: slotFlags.includes('crew'), questionTurn: slotFlags.includes('question') } : {}),
+      ...(slotFlags ? { questionTurn: slotFlags.includes('question') } : {}),
       angle: opts.angle,
       voice: opts.voice,
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
       mediaKind: wantVideo ? 'video' : undefined,
-      extraInstruction: [opts.extraInstruction, series?.instruction].filter(Boolean).join('\n\n') || undefined,
+      extraInstruction: opts.extraInstruction || undefined,
       generationGuard,
       scheduledAt: getPost(postId)?.scheduled_at,
       excludePostId: postId,
@@ -1398,7 +1318,7 @@ async function generateNewPostImpl(
         .prepare(
           `UPDATE posts
             SET text=@text, topic_tag=@topic_tag, media_type=@media_type,
-                angle=@angle, voice=@voice, point=@point, theme=@theme,
+                angle=@angle, voice=@voice, point=@point,
                 generated_by=@generated_by, status=@status, attempt_count=0, content_revision=content_revision+1,
                 threads_container_id=NULL, container_fingerprint=NULL,
                 generation_token=NULL, generation_started_at=NULL,
@@ -1414,11 +1334,10 @@ async function generateNewPostImpl(
           checked_at: nowIso(),
           review: reviewReasons.length ? `검토 필요: ${reviewReasons.join(' / ')}` : null,
           text: gen.text,
-          topic_tag: series?.tag ?? gen.topic_tag,
+          topic_tag: gen.topic_tag,
           media_type: mediaType,
           angle: gen.angle,
           voice: gen.voice,
-          theme: gen.theme ?? null,
           point: gen.point,
           generated_by: gen.mocked ? 'mock' : 'ai',
           status,
@@ -1601,9 +1520,7 @@ async function regeneratePostImpl(
     }
     snapshots.forEach((s) => assertMediaSnapshotCurrent(s, postId))
     const selectedStyle = opts.preserveTopic && post.style_id ? getDb().prepare('SELECT name,description FROM writing_styles WHERE id=?').get(post.style_id) as StyleOption | undefined : undefined
-    const series = post.kind === SERIES_KIND ? shariSeries({ photo: snapshots.length > 0 }) : post.kind === CABIN_KIND ? cabinSeries(postId) : null
     const gen = await withAiContext({ postId, batchId: post.candidate_batch }, () => generateDraftText({
-      ...(post.kind === CABIN_KIND ? { crewTurn: true } : {}),
       angle: opts.angle ?? (post.angle as PostAngle | null) ?? undefined,
       // 말투를 바꾸려고 "다시 생성" 을 누르는 경우가 있으니, 새로 지정한 값이 있으면
       // 그것을 쓰고 없을 때만 기존 글의 말투를 유지한다.
@@ -1611,8 +1528,8 @@ async function regeneratePostImpl(
       assets: snapshots.map((s) => ({ path: s.mediaPath, kind: s.kind })),
       mediaKind: media[0]?.kind,
       extraInstruction: opts.preserveTopic ? [opts.extraInstruction, '아래 원문의 소재·핵심 생각·사건은 유지하고 표현만 고친다. 다른 주제로 바꾸지 않는다.',
-        selectedStyle ? `현재 선택한 스타일을 바탕으로 고친다: ${JSON.stringify(selectedStyle)}` : null, JSON.stringify({ original: post.text }), series?.instruction].filter(Boolean).join('\n')
-        : [opts.extraInstruction, series?.instruction].filter(Boolean).join('\n\n') || undefined,
+        selectedStyle ? `현재 선택한 스타일을 바탕으로 고친다: ${JSON.stringify(selectedStyle)}` : null, JSON.stringify({ original: post.text })].filter(Boolean).join('\n')
+        : opts.extraInstruction || undefined,
       ...(opts.preserveTopic ? { topicBrief: { subject: post.topic_tag ?? '기존 소재', premise: post.point || post.text, approach: '소재와 핵심 내용은 유지하고 표현만 개선' } } : {}),
       ...(selectedStyle ? { styles: { count: 1, catalog: [selectedStyle] } } : {}),
       generationGuard,
@@ -1653,10 +1570,9 @@ async function regeneratePostImpl(
           checked_at: nowIso(),
           review: reviewReasons.length ? `검토 필요: ${reviewReasons.join(' / ')}` : null,
           text: gen.text,
-          topic_tag: series?.tag ?? gen.topic_tag,
+          topic_tag: gen.topic_tag,
           angle: gen.angle,
           voice: gen.voice,
-          theme: gen.theme ?? null,
           point: gen.point,
           generated_by: gen.mocked ? 'mock' : 'ai',
         })
@@ -1925,7 +1841,7 @@ export async function generateReplyText(
     '- 상대 아이디나 이름을 부르지 않는다. 답글은 이미 그 사람에게 다는 것이라 "○○님", "○○ 계정" 처럼 짚지 않아도 된다. "저도 놀러 갈게요" 처럼 쓴다.',
     '- 반환 전에 소리 내어 말하듯 읽고, 일상 대화에서 잘 쓰지 않는 비유·번역투·억지 농담은 쉬운 말로 고친다. 어색함을 감추려고 ㅋㅋ·ㅎㅎ·이모지를 붙이지 않는다. 자연스럽게 고치기 어려우면 needs_review=true로 표시한다.',
     // 2026-12-02 사용자: 지어내지 않고 잘 넘긴 답글까지 "확인 필요" 로 넘겨 하루 넘게 늦어졌다 (#968 #973 #1061 #1080 #1123).
-    // 무엇을 검토로 보낼지 좁힌다 — 반말·반려동물·반하리 약속·쿠팡 같은 것은 코드가 따로 본다
+    // 무엇을 검토로 보낼지 좁힌다 — 반말·반려동물·쿠팡 같은 것은 코드가 따로 본다
     '- needs_review=true 는 이럴 때만 쓰고, reason 에 사유를 짧게 쓴다: ' +
       '(1) 원글·인물 사실에 없는 숫자·장소·날짜·사건·사람을 단정해 말했다 ' +
       '(2) 상대가 사는 곳·나이·직업·관계처럼 댓글에 없는 것을 짐작해 말했다 ' +
@@ -1948,9 +1864,8 @@ export async function generateReplyText(
   } else if (input.media) {
     parts.push(`- 댓글에 ${input.media.label}이 있지만 볼 수 없다. 사진 내용을 짐작해 말하지 않고, 글만으로 답하기 어려우면 action="skip" 을 고른다.`)
   }
-  if (isSharari(reply)) parts.push(...SHARARI_RULES)
   if (input.turn === 'ask') {
-    parts.push('- **이번 답글은 가벼운 되물음 하나로 끝낸다.** 상대가 한 말에서 이어지는, 한두 마디로 답하기 쉬운 질문 하나 (예: "어디서 샀어?", "그럼 넌 어느 쪽이야?"). ' +
+    parts.push('- **이번 답글은 가벼운 되물음 하나로 끝낸다.** 상대가 한 말에서 이어지는, 한두 마디로 답하기 쉬운 질문 하나 (예: "어디서 사셨어요?", "그럼 어느 쪽이세요?"). ' +
       '신상을 캐묻거나 숙제 같은 질문은 하지 않는다. 물을 게 정말 없으면 묻지 않고 asked=false 로 둔다. 물었으면 asked=true.')
   } else if (input.turn === 'close') {
     parts.push('- **상대가 내 질문에 답해 준 것이다.** history 의 내 질문과 이어지게 그 답을 받아 한두 마디로 마무리한다. 다시 묻지 않는다 (물음표로 끝내지 않는다). asked=false.')
@@ -2020,10 +1935,6 @@ export async function generateReplyText(
     if (res.needs_review) reviewReasons.push(res.reason?.trim().slice(0, 200) || '모델이 답글 검토를 요청했습니다.')
     if ([...res.text.trim()].length > 120 || [...fitted.text].length > 120 || fitted.trimmed) {
       reviewReasons.push('답글이 120자를 초과합니다. 내용을 확인하고 줄여 주세요.')
-    }
-    if (hasSharariVariant(fitted.text)) reviewReasons.push('스하리를 비틀어 쓴 표기(스와리·슽하링 등)가 답글에 들어 있습니다. 따라 쓰지 않습니다.')
-    if (isSharari(reply) && /반\s*하\s*리|리포스트|팔로우\s*했|완료/.test(fitted.text)) {
-      reviewReasons.push('스하리 답글에 아직 하지 않은 반하리나 리포스트를 약속하거나 했다고 썼습니다.')
     }
     if (input.media && !input.media.image) reviewReasons.push(`댓글의 ${input.media.label}을 보지 못하고 글만 보고 썼습니다.`)
     if (claimsPetOwnership(fitted.text)) reviewReasons.push(PET_OWNERSHIP_REASON)

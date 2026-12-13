@@ -4,7 +4,7 @@ import { freshScene } from '../src/lib/services/media-freshness'
 import { babyAgeLine } from '../src/lib/services/persona'
 import { cautionRule } from '../src/lib/services/reply-monitor'
 
-// 2026-12-13 대개편 — 승무원 퇴사자에서 생후 50일 딸을 둔 IT 직장인 아빠로
+// 2026-12-13 대개편 — 생후 50일 딸을 둔 IT 직장인 아빠로
 
 it('counts the daughter\'s age from the birthday in the bio, the birth day being day 1', () => {
   const bio = '- 딸 생일: 2026-10-24 (첫째)'
@@ -21,13 +21,10 @@ it('sends 반말 replies to review and lets 해요체 through', () => {
   }
 })
 
-it('auto-picks only scene photos uploaded after the persona change', () => {
-  const since = '2026-12-13T09:00:00Z'
-  expect(freshScene({ subject: 'scene', created_at: '2026-12-13T10:00:00Z' }, since)).toBe(true)
-  expect(freshScene({ subject: 'scene', created_at: '2026-12-01T10:00:00Z' }, since)).toBe(false)
-  expect(freshScene({ subject: 'person', created_at: '2026-12-13T10:00:00Z' }, since)).toBe(false)
-  // 바꾼 시각이 없으면 예전처럼 거르지 않는다
-  expect(freshScene({ subject: null, created_at: '2020-01-01T00:00:00Z' }, '')).toBe(true)
+it('auto-picks any photo except person photos, whenever it was uploaded', () => {
+  expect(freshScene({ subject: 'scene' })).toBe(true)
+  expect(freshScene({ subject: null })).toBe(true)
+  expect(freshScene({ subject: 'person' })).toBe(false)
 })
 
 it('flags account-change and bot suspicion as caution, not everyday talk', () => {

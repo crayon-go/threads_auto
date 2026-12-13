@@ -71,7 +71,7 @@ export type CoupangPick = {
 /**
  * 첫 줄 훅 (2026-11-16 사용자). 같은 틀로 시작하고 끝나면 피드에서 첫 줄만 보고 넘긴다.
  * 글마다 하나를 돌려 쓰고, 최근에 쓴 훅은 피한다. 써 봤다고 단정하지 않는 규칙은 어떤 훅에서도 그대로다.
- * 2026-12-13 대개편: 승무원 시절 팁을 빼고 딸아빠 순간·비교표 아빠를 넣었다.
+ * 딸아빠 순간·비교표 아빠 훅은 2026-12-13 페르소나에 맞춘 것이다.
  */
 export const COUPANG_HOOKS = {
   relate: {
@@ -218,7 +218,7 @@ function recentPicks(): Recent {
     WHERE julianday(created_at) >= julianday('now', ?) ORDER BY created_at DESC`)
     .all(`-${PICK_RULES.repeatDays} days`) as { keyword: string | null; title: string | null; product_id: number | null }[]
   // 훅·첫 줄은 기간과 상관없이 최근 글 몇 개만 본다 — 같은 틀이 되풀이되지 않게
-  // 페르소나를 바꾸기 전 글(예전 승무원 말투)의 첫 줄·끝 줄은 본보기로 넣지 않는다 (2026-12-13 대개편)
+  // 페르소나를 정한 뒤(persona_since) 글의 첫 줄·끝 줄만 본보기로 넣는다
   const lastPosts = getDb().prepare(`SELECT c.hook, p.text FROM coupang_posts c JOIN posts p ON p.id=c.post_id
     WHERE julianday(c.created_at) >= julianday(?) ORDER BY c.created_at DESC LIMIT 10`).all(personaSince()) as { hook: string | null; text: string | null }[]
   return {

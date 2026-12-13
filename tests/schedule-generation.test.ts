@@ -177,7 +177,7 @@ it('preserves a fixed compact-offset reservation when filling the daily plan', a
   const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
   try { await planToday() } finally { random.mockRestore() }
   expect(getPost(existing)).toEqual(before)
-  expect(db.prepare('SELECT scheduled_at FROM posts WHERE id<>?').all(existing)).toEqual([{ scheduled_at: '2026-01-15T00:00:00Z' }])
+  expect(db.prepare('SELECT scheduled_at FROM posts WHERE id<>?').all(existing)).toEqual([{ scheduled_at: '2026-01-15T00:30:00Z' }])
 })
 
 it('preserves a valid future compact-offset reservation through approval and timeline lookup', () => {
@@ -190,29 +190,3 @@ it('preserves a valid future compact-offset reservation through approval and tim
   expect(todaysSchedule('2026-01-15T15:00:00Z', '2026-01-16T15:00:00Z').map((post) => post.id)).toEqual([id])
 })
 
-it('asks a shari slot for a uniform photo and leaves other slots on the normal photo ratio (2026-11-27)', async () => {
-  fake.usable.mockReturnValue([{ id: 1, kind: 'image', subject: 'person', category: 'crew_cabin' }])
-  fake.reserve.mockResolvedValue([])
-  // 바로 앞 스하리 글이 글만이었으니 이번엔 사진 차례
-  db.prepare("INSERT INTO posts(type,status,text,kind,media_type,published_at) VALUES ('post','published','지난 스하리','shari','TEXT','2026-01-13T03:00:00Z')").run()
-  const random = vi.spyOn(Math, 'random').mockReturnValue(0)
-  try {
-    const shari = slot('2026-01-15T12:10:00Z')
-    db.prepare("UPDATE posts SET kind='shari' WHERE id=?").run(shari)
-    await generateDueSlots()
-    // 유니폼 사진만 고르라는 조건을 넘긴다 (일반글 사진 몫이 꺼져 있어도 스하리는 따로 센다)
-    expect(fake.reserve).toHaveBeenCalledOnce()
-    const only = fake.reserve.mock.calls[0][4] as (a: { subject: string; category: string }) => boolean
-    expect(only({ subject: 'person', category: 'crew_cabin' })).toBe(true)
-    expect(only({ subject: 'scene', category: 'food_korean' })).toBe(false)
-
-    // 사진을 못 받은 스하리 자리는 다음 회차에 다시 시도된다 — 여기서는 치워 두고 일반 자리만 본다
-    db.prepare("UPDATE posts SET status='rejected' WHERE id=?").run(shari)
-    fake.reserve.mockClear()
-    slot('2026-01-15T12:20:00Z')
-    await generateDueSlots()
-    expect(fake.reserve).not.toHaveBeenCalled()
-  } finally {
-    random.mockRestore()
-  }
-})

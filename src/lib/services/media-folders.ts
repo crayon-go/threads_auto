@@ -17,7 +17,7 @@ import path from 'node:path'
 import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
-import { GENERATED_DIR, INBOX_DIR, INBOX_PERSON_DIR, generatedDir, mediaFolderOf, originDir, uniquePath, type MediaFolder } from '@/lib/media/paths'
+import { GENERATED_DIR, INBOX_DIR, generatedDir, originDir, uniquePath, type MediaFolder } from '@/lib/media/paths'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
 import { nowIso } from '@/lib/time'
 
@@ -26,7 +26,7 @@ type VariantRow = { id: number; path: string; sha256: string }
 type Move = { kind: 'source' | 'variant'; id: number; from: string; to: string }
 
 const directChild = (file: string, dir: string) => path.dirname(path.resolve(file)) === path.resolve(dir)
-const inInbox = (file: string) => directChild(file, INBOX_DIR) || directChild(file, INBOX_PERSON_DIR)
+const inInbox = (file: string) => directChild(file, INBOX_DIR)
 /** 예전 변형본 — generated 바로 아래의 asset-… (studio-… 는 이미지 생성 결과라 그대로 둔다) */
 const legacyVariant = (file: string) => directChild(file, GENERATED_DIR) && path.basename(file).startsWith('asset-')
 const exists = (file: string) => fs.access(file).then(() => true, () => false)
@@ -67,7 +67,7 @@ export async function organizeAsset(assetId: number): Promise<'moved' | 'skipped
   if (!asset || asset.kind !== 'image') return 'nothing'
   const variants = db.prepare('SELECT id, path, sha256 FROM media_variants WHERE asset_id=? ORDER BY id').all(assetId) as VariantRow[]
   if (!variants.length) return 'nothing'
-  const folder: MediaFolder = mediaFolderOf(asset)
+  const folder: MediaFolder = 'inbox'
 
   // 1) 지난번에 옮기다 꺼진 것 — 파일은 새 폴더에 있는데 DB 가 예전 경로
   const repaired: Move[] = []
@@ -133,9 +133,9 @@ export async function organizeAsset(assetId: number): Promise<'moved' | 'skipped
 export async function organizeMediaFolders(limit = 500): Promise<{ moved: number; skipped: number }> {
   const db = getDb()
   const ids = (db.prepare(`SELECT DISTINCT a.id FROM media_assets a JOIN media_variants v ON v.asset_id=a.id
-      WHERE a.kind='image' AND (a.path LIKE @inbox OR a.path LIKE @person OR v.path LIKE @generated)
+      WHERE a.kind='image' AND (a.path LIKE @inbox OR v.path LIKE @generated)
       ORDER BY a.id LIMIT @limit`)
-    .all({ inbox: `${INBOX_DIR}${path.sep}%`, person: `${INBOX_PERSON_DIR}${path.sep}%`, generated: `${GENERATED_DIR}${path.sep}asset-%`, limit }) as { id: number }[])
+    .all({ inbox: `${INBOX_DIR}${path.sep}%`, generated: `${GENERATED_DIR}${path.sep}asset-%`, limit }) as { id: number }[])
     .map((r) => r.id)
   let moved = 0
   let skipped = 0

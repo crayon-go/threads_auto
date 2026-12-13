@@ -170,7 +170,7 @@ function group(rows: Tagged[], key: string, label: string): RateGroup {
   return { key, label, posts: rows.length, views, clicks, perK: views > 0 ? Math.round((clicks * 10_000) / views) / 10 : null }
 }
 
-const ANGLE_NAMES: Record<string, string> = { ...ANGLE_LABELS, fashion: '패션', daily: '일상', crew: '승무원 경험' }
+const ANGLE_NAMES: Record<string, string> = { ...ANGLE_LABELS, fashion: '패션', daily: '일상' }
 
 export function coupangClickRates(): { angles: RateGroup[]; photo: RateGroup[]; related: RateGroup } {
   const rows = taggedPosts()

@@ -72,8 +72,8 @@ async function rewriteAndApprove(post: PostRow): Promise<{ ok: true } | { ok: fa
 }
 
 /**
- * 전날에서 넘어온 글이 오늘 아직 안 쓴 자리 하나를 대신한다 — 같은 종류(쿠팡·스하리·일반) 중 가장 가까운 자리,
- * 없으면 가장 가까운 일반글 자리. 쿠팡·스하리 자리는 다른 종류 글에 내주지 않는다.
+ * 전날에서 넘어온 글이 오늘 아직 안 쓴 자리 하나를 대신한다 — 같은 종류(쿠팡·일반) 중 가장 가까운 자리,
+ * 없으면 가장 가까운 일반글 자리. 쿠팡 자리는 다른 종류 글에 내주지 않는다.
  * (2026-11-13: 하루 상한에 걸린 글이 다음 날 자리를 밀어내 날마다 하나씩 넘어갈 뻔했다)
  */
 export function absorbTodaySlot(post: Pick<PostRow, 'id' | 'kind'>, now = new Date()): number | null {

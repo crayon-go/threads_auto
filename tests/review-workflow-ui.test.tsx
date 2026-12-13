@@ -242,7 +242,7 @@ it('shows where a card is in the server queues without blocking other cards', ()
   expect(screen.getByRole('button', { name: '승인하고 게시' }).hasAttribute('disabled')).toBe(false)
 })
 
-it('marks a 스하리 comment and links to the person\'s profile to follow back by hand', () => {
+it('marks a follow greeting and links to the person\'s profile to follow back by hand', () => {
   const props: ReplyCardProps = {
     id: 61, author: 'agoodday_seoul', text: '스하리 완료요!', permalink: 'https://threads.example/c61', status: 'new',
     isSpam: false, spamScore: 0, spamReason: null, hidden: false, timeLabel: 'now', rootText: null, rootPostId: 7,
@@ -250,7 +250,7 @@ it('marks a 스하리 comment and links to the person\'s profile to follow back 
     own: false, claudeReady: true, canCallApi: true,
   }
   const { rerender } = render(<Frame><ReplyCard {...props} /></Frame>)
-  expect(screen.getByText('스하리')).toBeDefined()
+  expect(screen.getByText('맞팔 인사')).toBeDefined()
   const link = screen.getByRole('link', { name: '프로필 가기' })
   expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual(['https://www.threads.com/@agoodday_seoul', '_blank'])
   rerender(<Frame><ReplyCard {...props} text="좋은 글이에요" /></Frame>)

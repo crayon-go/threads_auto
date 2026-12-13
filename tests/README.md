@@ -33,9 +33,7 @@ The final pass passes **2,228 tests in 84 files**, lint and typecheck, plus an i
 production build and twelve HTTP page checks. New coverage exercises separate main-model
 topic editing, persona-change guards, exclusion of career anchoring, calculation edits,
 retention of existing review requirements and reviewer-failure preservation.
-Actual Sonnet/Opus comparisons and their quality limits are documented in the
-[model comparison](../docs/TOPIC_MODEL_COMPARISON_2026-10-13.md). Paid evaluation ran outside
-the operating database and did not publish posts.
+Paid Sonnet/Opus comparisons ran outside the operating database and did not publish posts.
 
 ## Open-Ended Topic Planning · 2026-10-13
 

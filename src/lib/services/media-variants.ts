@@ -5,8 +5,7 @@ import { ContentFilterError, editImage, isAbortError, isAzureImageConfigured } f
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
-import { GENERATED_DIR, GENERATED_DIRS, generatedDir, isInsideMedia, mediaFolderOf } from '@/lib/media/paths'
-import { PERSONA_FACE_REFS, TONE_ONLY_CATEGORIES, personaFacePrompt } from '@/lib/media/persona-face'
+import { GENERATED_DIR, GENERATED_DIRS, generatedDir, isInsideMedia } from '@/lib/media/paths'
 import { refinePrompt, withRealismGuard } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
@@ -226,22 +225,8 @@ export async function ensureVariation(
       // Preparation can be slow. Recheck the original immediately before the paid request.
       if (await fileDigest(snapshot.path) !== sourceHash) throw new DOMException('원본 파일이 변경됐습니다.', 'AbortError')
       assertCurrent()
-      // 인물 사진은 페르소나 기준 얼굴로 바꾼다 (persona-face). 추가 변형은 이미 바꾼 변형본에서 고치므로 얼굴을 유지한다
-      const personaFace = snapshot.subject === 'person' && !refine
-      const references: string[] = []
-      if (personaFace) {
-        for (const [i, ref] of PERSONA_FACE_REFS.entries()) {
-          const copy = path.join(staging, `face-${i}${path.extname(ref)}`)
-          await fs.copyFile(ref, copy)
-          assertCurrent()
-          references.push((await prepareForImageEdit(copy, staging)).path)
-          assertCurrent()
-        }
-      }
       const edited = await editImage({ imagePath: prepped.path,
-        prompt: withRealismGuard(refine ? refinePrompt(refine.guide)
-          : personaFace ? personaFacePrompt(snapshot.category) : settings.image_variation_prompt, opts.fix?.aiLook),
-        ...(references.length ? { referencePaths: references } : {}),
+        prompt: withRealismGuard(refine ? refinePrompt(refine.guide) : settings.image_variation_prompt, opts.fix?.aiLook),
         outDir: staging, outBasename: 'result', signal,
         onWorkSettled: (work) => { azureWork = work.catch(() => {}) },
       })
@@ -250,16 +235,13 @@ export async function ensureVariation(
       assertCurrent()
       // 휴대폰 사진처럼 마감한다 — C2PA(AI 생성 표시) 같은 메타데이터도 여기서 지워진다 (image-prep phoneFinish)
       // 원본에서 새로 만든 결과만 구도를 바꾼다 — 추가 변형은 이미 바꾼 변형본에서 고치므로 또 자르지 않는다
-      // 기내처럼 배경을 고정한 사진은 톤만 아주 조금 바꾼다
-      const tone = !refine && snapshot.subject === 'person' && TONE_ONLY_CATEGORIES.has(snapshot.category ?? '')
-      const fitted = await prepareImage(edited.path, staging, { phone: true, reframe: !refine, tone })
+      const fitted = await prepareImage(edited.path, staging, { phone: true, reframe: !refine })
       assertCurrent()
       await checkFile(fitted.path, assertCurrent, staging)
       assertCurrent()
       const { ext, sha256: hash } = await verifyImage(fitted.path)
       assertCurrent()
-      // 변형본은 원본이 들어온 폴더 이름의 하위 폴더에 (generated/inbox · generated/inbox_person)
-      const outDir = generatedDir(mediaFolderOf(snapshot))
+      const outDir = generatedDir('inbox')
       await fs.mkdir(outDir, { recursive: true })
       const finalPath = path.join(outDir, `asset-${snapshot.id}-${sourceHash}-${hash}-${randomUUID()}.${ext}`)
       await fs.rename(fitted.path, finalPath)
@@ -275,8 +257,7 @@ export async function ensureVariation(
           parent_variant_id, guide) VALUES (?, ?, ?, ?, ?, ?, ?)`)
           .run(snapshot.id, sourceHash, hash, finalPath, nowIso(), refine?.baseVariantId ?? null, refine?.guide ?? null)
         const activated = db.prepare(`UPDATE media_assets SET active_variant_id=?, source_sha256=?,
-          variation_attempts=0, note=NULL, variation_token=NULL, variation_started_at=NULL,
-          persona_remake=${personaFace ? 0 : 'persona_remake'}
+          variation_attempts=0, note=NULL, variation_token=NULL, variation_started_at=NULL
           WHERE id=? AND variation_token=? AND path=? AND status=? AND deleted_at IS NULL
             AND active_variant_id IS ? AND source_sha256 IS ?`)
           .run(variant.lastInsertRowid, sourceHash, snapshot.id, token, snapshot.path, snapshot.status,
@@ -392,7 +373,7 @@ export async function applyOriginalCopy(asset: MediaAssetRow): Promise<Variation
     const fitted = await prepareImage(input, staging, { reencode: true })
     await checkFile(fitted.path, assertCurrent, staging)
     const { ext, sha256: hash } = await verifyImage(fitted.path)
-    const outDir = generatedDir(mediaFolderOf(snapshot))
+    const outDir = generatedDir('inbox')
     await fs.mkdir(outDir, { recursive: true })
     const finalPath = path.join(outDir, `asset-${snapshot.id}-${sourceHash}-${hash}-original-${randomUUID()}.${ext}`)
     await fs.rename(fitted.path, finalPath)

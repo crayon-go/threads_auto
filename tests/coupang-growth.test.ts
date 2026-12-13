@@ -193,8 +193,8 @@ describe('① a related coupang link under a well-read normal post', () => {
     expect(db.prepare('SELECT 1 FROM coupang_related WHERE post_id=?').get(fresh)).toBeUndefined()
   })
 
-  it('never touches cabin TMI, shari or coupang posts', async () => {
-    for (const kind of ['cabin', 'shari', 'coupang']) {
+  it('never touches coupang posts', async () => {
+    for (const kind of ['coupang']) {
       const id = published(`${kind} 글`, 60)
       db.prepare('UPDATE posts SET kind=? WHERE id=?').run(kind, id)
     }
@@ -225,8 +225,7 @@ describe('③ click rates', () => {
 
   it('keeps naming the directions of posts written before the 2026-12-13 overhaul', () => {
     tagged('fashion', 300, 3)
-    tagged('crew', 300, 3)
-    expect(report.coupangClickRates().angles.map((g) => [g.key, g.label])).toEqual([['fashion', '패션'], ['crew', '승무원 경험']])
+    expect(report.coupangClickRates().angles.map((g) => [g.key, g.label])).toEqual([['fashion', '패션']])
   })
 })
 
@@ -234,7 +233,9 @@ describe('④ the gift season', () => {
   it('knows the year-end party and winter trip seasons', () => {
     const notes = seasonalNotes('2026-12-05')
     expect(notes.some((n) => n.startsWith('연말 모임·송년회'))).toBe(true)
-    expect(seasonalNotes('2027-01-20').some((n) => n.startsWith('겨울방학·연말연시 여행'))).toBe(true)
+    expect(seasonalNotes('2027-01-20').some((n) => n.startsWith('겨울방학·연말연시'))).toBe(true)
+    // 12/13 개편: 의류는 고르지 않으니 시기 힌트에도 옷차림을 넣지 않는다
+    expect(seasonalNotes('2026-12-05').some((n) => /룩|니트|원피스|겨울옷/.test(n))).toBe(false)
     expect(seasonalNotes('2026-07-01').some((n) => n.includes('선물'))).toBe(false)
   })
 

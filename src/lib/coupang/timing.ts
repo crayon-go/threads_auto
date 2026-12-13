@@ -28,23 +28,6 @@ export function peakWindows(weekend: boolean): PeakWindow[] {
   return weekend ? WEEKEND : WEEKDAY
 }
 
-/**
- * 스하리 프로젝트 글 시간 — 사용자 캡처의 반응 좋은 글이 "출근 완료", "점심시간 오기 전에 스하리 한 줄만",
- * "야간반 스치니들" 처럼 점심 전후와 저녁에 몰려 있다 (2026-11-10). 댓글로 인사가 몰리는 시간이라 답글도 바로 붙는다.
- */
-export function shariWindows(weekend: boolean): PeakWindow[] {
-  return weekend
-    ? [
-      { start: h(11), end: h(12, 30), weight: 1, label: '주말 늦은 아침 — 스하리 인사가 몰리는 때' },
-      { start: h(20), end: h(22), weight: 0.9, label: '주말 밤' },
-    ]
-    : [
-      { start: h(11, 30), end: h(12, 40), weight: 1, label: '점심 전후 — 스하리 인사가 몰리는 때' },
-      { start: h(19, 30), end: h(21, 30), weight: 0.9, label: '퇴근 뒤 저녁' },
-      { start: h(8, 10), end: h(9, 10), weight: 0.6, label: '출근길' },
-    ]
-}
-
 /** 이 시각(그날 0시부터 분)이 어느 창에 드는지 — 화면에 '왜 이 시간' 을 보여 줄 때 쓴다 */
 export function peakLabel(minuteOfDay: number, weekend: boolean): string | null {
   return peakWindows(weekend).find((w) => minuteOfDay >= w.start && minuteOfDay < w.end)?.label ?? null

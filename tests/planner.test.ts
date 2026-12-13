@@ -41,8 +41,6 @@ beforeEach(() => {
     min_gap_minutes: 60,
     // 이 파일은 일반글 배치를 본다. 쿠팡글 시간대 배치는 tests/coupang.test.ts 에서 본다
     coupang_every_days: 0,
-    shari_every_days: 0,
-    cabin_every_days: 0,
     // 저녁 고정 자리는 아래 전용 테스트에서 본다 — 나머지는 슬롯이 놓이는 정확한 시각을 본다
     evening_slot: false,
     // 일반글 펼치기도 아래 전용 테스트에서 본다
@@ -537,7 +535,7 @@ describe('spread normal slots (2026-11-22)', () => {
   })
 })
 
-describe("photo, crew and question posts as 'N days, M posts' (2026-11-28)", () => {
+describe("photo and question posts as 'N days, M posts' (2026-11-28)", () => {
   const plans = () => (db.prepare("SELECT kind, slot_plan FROM posts WHERE type='post' AND text='' ORDER BY scheduled_at").all() as { kind: string | null; slot_plan: string | null }[])
   const published = (fields: Record<string, unknown>, daysAgo: number) => {
     const at = new Date(seoulToUtc(day, 12, 0).getTime() - daysAgo * 86_400_000).toISOString()
@@ -562,28 +560,26 @@ describe("photo, crew and question posts as 'N days, M posts' (2026-11-28)", () 
     expect(nDayShare({ everyDays: 0, count: 3, pastByDay: [], today: 0, max: 2 })).toBe(0)
   })
 
-  it('marks photo, crew and question slots at planning time without overlapping crew with photo or question', async () => {
-    setSettings({ media_every_days: 2, media_count: 3, crew_every_days: 1, crew_count: 1, question_every_days: 1, question_count: 1 })
+  it('marks photo and question slots at planning time', async () => {
+    setSettings({ media_every_days: 2, media_count: 3, question_every_days: 1, question_count: 1 })
     await planToday()
     const flags = plans().map((p) => JSON.parse(p.slot_plan ?? 'null') as string[])
-    // 3자리 중 사진 2개는 [0, 2], 승무원은 사진 아닌 자리, 질문은 승무원 아닌 자리
+    // 3자리 중 사진 2개는 [0, 2]
     expect(flags.map((f) => f.includes('photo'))).toEqual([true, false, true])
-    expect(flags.map((f) => f.includes('crew'))).toEqual([false, true, false])
     expect(flags.filter((f) => f.includes('question'))).toHaveLength(1)
-    expect(flags.every((f) => !(f.includes('crew') && f.includes('question')))).toBe(true)
   })
 
   it('counts the photo posts of the last days, so a day after two gets only one', async () => {
-    setSettings({ media_every_days: 2, media_count: 3, crew_every_days: 0, question_every_days: 0 })
+    setSettings({ media_every_days: 2, media_count: 3, question_every_days: 0 })
     published({ media_type: 'IMAGE' }, 1)
     published({ media_type: 'IMAGE' }, 1)
-    published({ media_type: 'IMAGE', kind: 'shari' }, 1) // 스하리 사진은 세지 않는다
+    published({ media_type: 'IMAGE', kind: 'coupang' }, 1) // 쿠팡글 사진은 세지 않는다
     await planToday()
     expect(plans().filter((p) => p.slot_plan?.includes('photo'))).toHaveLength(1)
   })
 
-  it('leaves every flag off when switched off, and does not mark coupang, shari or cabin slots', async () => {
-    setSettings({ media_every_days: 0, crew_every_days: 0, question_every_days: 0, coupang_every_days: 1, coupang_count: 1 })
+  it('leaves every flag off when switched off, and does not mark coupang slots', async () => {
+    setSettings({ media_every_days: 0, question_every_days: 0, coupang_every_days: 1, coupang_count: 1 })
     await planToday()
     const rows = plans()
     expect(rows.filter((r) => r.kind === 'coupang')).toEqual([{ kind: 'coupang', slot_plan: null }])

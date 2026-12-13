@@ -34,8 +34,6 @@ export const CATEGORIES = {
   hotel_view: '창밖 뷰',
   travel_kr: '국내여행',
   travel_abroad: '해외여행',
-  inflight: '기내·창밖',
-  airport: '공항·비행기',
   // 일상과 취향
   dog: '강아지',
   cat: '고양이',
@@ -84,7 +82,6 @@ export const CATEGORY_GROUPS: { key: string; label: string; children: CategoryKe
   { key: 'hotel', label: '숙소·리조트', children: ['hotel_room', 'hotel_pool', 'hotel_view'] },
   { key: 'travel_kr', label: '국내여행', children: ['travel_kr'] },
   { key: 'travel_abroad', label: '해외여행', children: ['travel_abroad'] },
-  { key: 'transport', label: '비행기·교통', children: ['inflight', 'airport'] },
   { key: 'animal', label: '동물', children: ['dog', 'cat', 'animal_etc'] },
   { key: 'fitness', label: '운동', children: ['fitness'] },
   { key: 'home', label: '집·인테리어', children: ['home'] },
@@ -163,17 +160,8 @@ export function regionLabel(key: string | null): string | null {
  * 인물 없는 사진에도 이 키가 매겨지므로 따로 둔다.
  */
 export const PERSON_CATEGORIES = {
-  // 거의 모든 인물 사진이 승무복이라(604장 중 583장) '스튜어디스' 한 칸은 나누는 기준이 못 됐다 —
-  // 어디서 무엇을 하는 사진인지로 나눈다 (2026-11-15 사용자)
-  crew_cabin: '기내 근무',
-  crew_lavatory: '기내 화장실 셀카',
-  crew_airport: '공항·출근길',
-  crew_group: '동료와 함께',
-  layover_hotel: '호텔',
-  uniform_mirror: '거울 셀카',
-  uniform_portrait: '상반신·얼굴',
-  casual_selfie: '사복 셀카',
-  person_etc: '기념일·기타',
+  selfie: '셀카',
+  person_etc: '기타',
 } as const
 
 export type PersonCategoryKey = keyof typeof PERSON_CATEGORIES
@@ -184,12 +172,9 @@ export function isPersonCategoryKey(v: unknown): v is PersonCategoryKey {
 
 export const PERSON_CATEGORY_KEYS = Object.keys(PERSON_CATEGORIES) as PersonCategoryKey[]
 
-/** 인물 화면의 2단 구조. 상위 키는 하위 키와 겹치지 않는다 (하위가 하나뿐인 기타는 상위가 곧 하위) */
+/** 인물 화면의 2단 구조. 하위가 하나뿐이라 상위가 곧 하위다 */
 export const PERSON_GROUPS: { key: string; label: string; children: PersonCategoryKey[] }[] = [
-  { key: 'work', label: '근무 중', children: ['crew_cabin', 'crew_lavatory', 'crew_airport', 'crew_group'] },
-  { key: 'layover', label: '레이오버', children: ['layover_hotel'] },
-  { key: 'uniform', label: '유니폼 셀카', children: ['uniform_mirror', 'uniform_portrait'] },
-  { key: 'casual', label: '사복', children: ['casual_selfie'] },
+  { key: 'selfie', label: '셀카', children: ['selfie'] },
   { key: 'person_etc', label: '기타', children: ['person_etc'] },
 ]
 

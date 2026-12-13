@@ -222,12 +222,3 @@ export async function setCautionAction(replyId: number, caution: boolean): Promi
   revalidateAll()
   return r
 }
-
-/** 스하리 칸 — 그 사람에게 반하리를 갔다고(또는 취소) 표시한다 */
-export async function markBanhariAction(replyIds: number[], done: boolean): Promise<ActionResult> {
-  if (!Array.isArray(replyIds) || !replyIds.length) return { ok: false, message: '댓글을 찾을 수 없습니다.' }
-  const { markBanhari } = await import('@/lib/services/shari-comments')
-  const r = markBanhari(replyIds, done)
-  revalidatePath('/replies')
-  return r
-}

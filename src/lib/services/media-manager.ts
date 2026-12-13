@@ -14,7 +14,6 @@ import { captureAssetSnapshot, type MediaSnapshot } from '@/lib/services/media-i
 import { USABLE_SCREEN_SQL, type ScreenState } from '@/lib/services/media-screener'
 import { personConfirmedSql } from './person-confirm'
 import { applyOriginalCopy, variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
-import { getSettings } from '@/lib/settings'
 import { SQL_NOW } from '@/lib/time'
 import { priorityFirst } from '@/lib/services/media-priority'
 import { freshScene } from '@/lib/services/media-freshness'
@@ -33,8 +32,6 @@ export type MediaAssetRow = {
   note: string | null
   used_by_post_id: number | null
   variation_attempts: number
-  /** 1 이면 페르소나 얼굴로 다시 만들 차례 — 기존 변형본은 그대로 보이되 확인·게시에 쓰지 않는다 */
-  persona_remake?: number
   screen_state: ScreenState
   screen_reason: string | null
   screen_flags: string | null
@@ -153,7 +150,7 @@ export async function scanInbox(onStep?: (step: ScanStep) => void): Promise<Scan
   const result: ScanResult = { added: 0, missing: 0, skipped: [], rejected: [] }
   // 먼저 새 파일만 추려 몇 개인지 알린다 — 대량으로 넣었을 때 얼마나 남았는지 보여야 한다
   const fresh: { subject: 'scene'; name: string; abs: string }[] = []
-  // 2026-12-13 사용자: 인물 사진은 쓰지 않는다 — 인물 폴더(inbox_person)는 더 보지 않는다
+  // 2026-12-13 사용자: 인물 사진은 쓰지 않는다 — inbox 만 본다
   for (const [dir, subject] of [[INBOX_DIR, 'scene']] as const) {
     let entries: string[]
     try {
@@ -233,13 +230,11 @@ async function readyForPosting(asset: MediaAssetRow): Promise<void> {
   }
 }
 
-/** 12/13 이후 올렸는데 게시용 사본이 없는 사진 (그 전 사진은 게시에 쓰지 않는다 — media-freshness) */
+/** 게시용 사본이 없는 인물없음 사진 */
 function missingPostingCopies(): MediaAssetRow[] {
-  const since = getSettings().persona_since
-  if (!since) return []
   return getDb().prepare(`SELECT * FROM media_assets WHERE kind='image' AND subject='scene' AND status='inbox'
     AND deleted_at IS NULL AND active_variant_id IS NULL AND variation_token IS NULL AND ${NOT_COUPANG}
-    AND julianday(created_at) >= julianday(?) ORDER BY id LIMIT 50`).all(since) as MediaAssetRow[]
+    ORDER BY id LIMIT 50`).all() as MediaAssetRow[]
 }
 
 export async function saveUpload(originalName: string, bytes: Buffer, subject: AssetSubject = 'scene', opts: { importKey?: string } = {})
@@ -657,12 +652,10 @@ export async function purgeBlockedAssets(ids: number[]): Promise<{ purged: numbe
   return out
 }
 
-export async function reserveAssets(postId: number, count: number, kind: MediaKind, generationGuard?: () => boolean,
-  only?: (asset: MediaAssetRow) => boolean): Promise<MediaAssetRow[]> {
+export async function reserveAssets(postId: number, count: number, kind: MediaKind, generationGuard?: () => boolean): Promise<MediaAssetRow[]> {
   recoverStuckVariations()
   const db = getDb()
-  // only: 이 조건에 맞는 사진만 (스하리 글의 유니폼 사진)
-  const candidates = listUsableAssets(kind).filter((a) => freshScene(a) && (!only || only(a)))
+  const candidates = listUsableAssets(kind).filter(freshScene)
   const ready = await Promise.all(candidates.map((a) => kind === 'image' ? variationPath(a.path) : Promise.resolve(null)))
   const ordered = priorityFirst([...candidates.filter((_, i) => ready[i]), ...candidates.filter((_, i) => !ready[i])])
   return db.transaction(() => {

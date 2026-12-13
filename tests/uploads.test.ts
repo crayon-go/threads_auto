@@ -5,7 +5,6 @@ import * as React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { revalidatePath } from 'next/cache'
 import { db } from './setup'
-import { setSetting } from '../src/lib/settings'
 import { saveUpload, scanInbox, recheck, restoreAsset, trashAsset, type MediaAssetRow } from '../src/lib/services/media-manager'
 import { uploadMedia } from '../src/app/media/actions'
 import * as actions from '../src/app/media/actions'
@@ -492,10 +491,9 @@ describe('posting copies right after a photo comes in', () => {
     expect(copies.apply).not.toHaveBeenCalled()
   })
 
-  it('registers folder photos the same way and retries missing copies of photos uploaded since the relaunch', async () => {
+  it('registers folder photos the same way and retries missing copies of older photos too', async () => {
     const file = path.join(INBOX_DIR, 'scan.png')
     disk.files.set(file, await image())
-    setSetting('persona_since', '2026-12-13T00:00:00Z')
     db.prepare(`INSERT INTO media_assets(filename,path,kind,status,subject,screen_state,created_at)
       VALUES ('old.png','/synthetic/old.png','image','inbox','scene','passed','2026-12-01T00:00:00Z'),
              ('late.png','/synthetic/late.png','image','inbox','scene','skipped','2026-12-14T00:00:00Z')`).run()
@@ -510,8 +508,8 @@ describe('posting copies right after a photo comes in', () => {
     const scanned = rows().find((r) => r.path === file)!
     expect(scanned).toMatchObject({ subject: 'scene', screen_state: 'skipped' })
     const tried = copies.apply.mock.calls.map(([a]) => (a as MediaAssetRow).filename)
-    // 새로 들어온 사진과 12/13 이후인데 사본이 없는 사진만 — 그 전 사진은 게시에 쓰지 않는다
-    expect(tried).toEqual(['scan.png', 'late.png'])
+    // 새로 들어온 사진과 사본이 없는 사진 — 올린 날짜와 상관없이 (2026-12-13 사용자: 남은 사진도 쓴다)
+    expect(tried).toEqual(['scan.png', 'old.png', 'late.png'])
     copies.apply.mockClear()
     await scanInbox()
     expect(copies.apply).not.toHaveBeenCalled()

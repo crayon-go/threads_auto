@@ -55,11 +55,11 @@ export type PostRow = {
   content_checked_at: string | null
   publish_checked_at: string | null
   publish_dispatched_at: string | null
-  /** 'crew' 면 승무원 시절 소재로 쓰게 한 글 */
+  /** 예전 글의 소재 표시 (지금은 쓰지 않는다) */
   theme?: string | null
   /** 'coupang' 이면 쿠팡파트너스 상품글 (본글) */
   kind?: string | null
-  /** 일반글 예약 자리의 표시 JSON 배열 — photo·crew·question (planner.ts SLOT_FLAGS). 예전 자리는 NULL */
+  /** 일반글 예약 자리의 표시 JSON 배열 — photo·question (planner.ts SLOT_FLAGS). 예전 자리는 NULL */
   slot_plan?: string | null
   created_at: string
   updated_at: string

@@ -24,9 +24,8 @@ vi.mock('@/lib/settings', () => ({ getSettings: state.settings }))
 vi.mock('@/lib/media/file-hash', () => ({ fileDigest: state.digest }))
 vi.mock('@/lib/media/paths', () => ({
   GENERATED_DIR: '/synthetic/generated',
-  GENERATED_DIRS: ['/synthetic/generated', '/synthetic/generated/inbox', '/synthetic/generated/inbox_person'],
+  GENERATED_DIRS: ['/synthetic/generated', '/synthetic/generated/inbox'],
   generatedDir: (folder: string) => `/synthetic/generated/${folder}`,
-  mediaFolderOf: (asset: { path: string }) => asset.path.includes('/inbox_person/') ? 'inbox_person' : 'inbox',
   isInsideMedia: (file: string) => {
     const resolved = path.resolve(file)
     return resolved.startsWith('/synthetic/')
@@ -34,7 +33,6 @@ vi.mock('@/lib/media/paths', () => ({
 }))
 vi.mock('@/lib/media/spec', () => ({ IMAGE_MAX_WIDTH: 1440, IMAGE_MAX_BYTES: 8 * 1024 * 1024 }))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
-vi.mock('@/lib/media/persona-face', () => ({ TONE_ONLY_CATEGORIES: new Set(['crew_cabin']), PERSONA_FACE_REFS: ['/synthetic/studio/persona/face-a.png'], personaFacePrompt: (c: string | null) => `PERSONA FACE ${c}` }))
 vi.mock('@/lib/media/image-prep', () => ({
   prepareImage: state.prepare, prepareForImageEdit: state.prepareEdit, readImageInfoWithDigest: state.info,
   checkImage: (info: { width: number }) => info.width < 320 ? '이미지 폭이 너무 작습니다.' : null,
@@ -162,21 +160,12 @@ describe('registered immutable media variants', () => {
     expect(state.edit).toHaveBeenCalledTimes(1)
   })
 
-  it('sends person photos with the persona reference faces and the face prompt, scene photos without (2026-11-17)', async () => {
-    state.files.set('/synthetic/studio/persona/face-a.png', Buffer.from('png:face'))
-    change("subject='person', category='crew_cabin'")
+  it('sends person photos with the same prompt as scene photos and no reference faces', async () => {
+    change("subject='person', category='selfie'")
     expect((await ensureVariation(getAsset())).status).toBe('created')
     const personCall = state.edit.mock.calls[0][0] as { prompt: string; referencePaths?: string[] }
-    expect(personCall.prompt).toContain('PERSONA FACE crew_cabin')
-    expect(personCall.prompt).not.toContain('Synthetic prompt')
-    expect(personCall.referencePaths).toHaveLength(1)
-    expect(personCall.referencePaths![0]).toMatch(/face-0\.png$/)
-
-    change("subject='scene', category=NULL")
-    expect((await ensureVariation(getAsset(), { force: true })).status).toBe('created')
-    const sceneCall = state.edit.mock.calls[1][0] as { prompt: string; referencePaths?: string[] }
-    expect(sceneCall.prompt).toContain('Synthetic prompt')
-    expect(sceneCall.referencePaths).toBeUndefined()
+    expect(personCall.prompt).toContain('Synthetic prompt')
+    expect(personCall.referencePaths).toBeUndefined()
   })
 
   it('never falls back to a basename, even with a legacy file or another same-named asset', async () => {

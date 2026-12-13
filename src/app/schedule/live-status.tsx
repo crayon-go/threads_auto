@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ArrowUpRight, CalendarCheck2, CircleDot, Clock, Film, ImageIcon, MessageCircle, Plane, ShoppingBag, Sparkles } from 'lucide-react'
+import { ArrowUpRight, CalendarCheck2, CircleDot, Clock, Film, ImageIcon, MessageCircle, ShoppingBag } from 'lucide-react'
 import { Card } from '@/components/ui'
 import { postStage, type ScheduleOverview } from '@/lib/services/schedule-overview'
 import { formatSeoul, parseDbTime, seoulDateKey, seoulParts, timeAgo } from '@/lib/time'
@@ -96,7 +96,7 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
       : null,
     posts: o.posts.map((p) => {
       const stage = stageOf(p)
-      return { id: p.id, minute: minuteOf(p.at), time: hhmm(p.at), coupang: p.coupang, series: p.series, cabin: p.cabin, media: p.media, tone: stage.tone, label: stage.label, href: postHref(p) }
+      return { id: p.id, minute: minuteOf(p.at), time: hhmm(p.at), coupang: p.coupang, media: p.media, tone: stage.tone, label: stage.label, href: postHref(p) }
     }),
     replies: o.replies.map((r) => ({ id: r.id, minute: minuteOf(r.at), time: hhmm(r.at), reply: r.reply })),
     from,
@@ -123,7 +123,7 @@ export function LiveStatus({ o, automation, switches, startHour, endHour, now = 
                           <span className="tnum w-12 shrink-0 font-mono text-[17px] font-bold">{hhmm(p.at)}</span>
                           <span className="min-w-0 flex-1">
                             <span className="flex flex-wrap items-center gap-1.5 text-xs">
-                              {p.coupang ? <Kind color="#e8590c" icon={ShoppingBag}>쿠팡</Kind> : p.series ? <Kind color="#db2777" icon={Sparkles}>스하리</Kind> : p.cabin ? <Kind color="#0e7490" icon={Plane}>기내 TMI</Kind>
+                              {p.coupang ? <Kind color="#e8590c" icon={ShoppingBag}>쿠팡</Kind>
                                 : p.media === 'image' || p.media === 'video'
                                   ? <Kind color={PHOTO_COLOR} icon={p.media === 'video' ? Film : ImageIcon}>{normalLabel(p.media)}</Kind>
                                   : <Kind color="var(--c-muted-foreground)">{normalLabel(p.media)}</Kind>}

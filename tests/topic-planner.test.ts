@@ -86,12 +86,12 @@ it('uses edited ideas rather than leaking the unreviewed candidate list to write
 })
 
 it('keeps career and class narratives out of planning so they cannot become a replacement topic list', async () => {
-  db.prepare('UPDATE personas SET bio=?').run('- 과거 이야기:\n과거의 특수한 비행 사건\n\n- 현재 직업:\n프리랜서를 준비함\n\n- 기본 정보:\n서울 거주. 반려동물 없음.')
+  db.prepare('UPDATE personas SET bio=?').run('- 과거 이야기:\n과거의 특수한 여행 사건\n\n- 현재 직업:\n프리랜서를 준비함\n\n- 기본 정보:\n서울 거주. 반려동물 없음.')
   await planTopicBriefs({ count: 3, media: 'none' })
   const prompt = fake.ai.mock.calls[0][0] as string
   expect(prompt).not.toContain('프리랜서를 준비함')
   expect(prompt).not.toContain('서울 거주. 반려동물 없음.')
-  expect(prompt).not.toContain('과거의 특수한 비행 사건')
+  expect(prompt).not.toContain('과거의 특수한 여행 사건')
 })
 
 it('rejects an edited result if persona settings changed during editing', async () => {

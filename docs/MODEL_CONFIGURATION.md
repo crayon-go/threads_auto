@@ -39,7 +39,6 @@ Live Sonnet 5.5 / Opus 5.5 comparisons led to using the main model (`CLAUDE_MODE
 for topic planning and a separate semantic editing pass. The full persona remains in the writer, while
 career/interests are omitted from planning to reduce topic anchoring. Explicit calculation wording in
 styled drafts triggers a main-model logic review. At that checkpoint fast comment classification still used Haiku; the later unification below supersedes it.
-See [comparison and verification](TOPIC_MODEL_COMPARISON_2026-10-13.md).
 
 ### All-Claude Opus Unification on 2026-10-13
 

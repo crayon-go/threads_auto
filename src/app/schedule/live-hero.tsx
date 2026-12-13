@@ -12,12 +12,12 @@ import { motion, MotionConfig } from 'motion/react'
 import { Cell, Pie, PieChart } from 'recharts'
 import {
   AlertTriangle, CalendarClock, CheckCheck, Hourglass, MessageCircle, MessageCircleReply, PenLine, Radar, Send,
-  Film, ImageIcon, Plane, ShoppingBag, Sparkles, type LucideIcon,
+  Film, ImageIcon, ShoppingBag, type LucideIcon,
 } from 'lucide-react'
 import { PHOTO_COLOR, postKindName, type PostMedia } from './post-kind'
 
 export type HeroTone = 'done' | 'active' | 'ready' | 'wait' | 'todo' | 'bad'
-export type HeroPost = { id: number; minute: number; time: string; coupang: boolean; series: boolean; cabin?: boolean; media?: PostMedia; tone: HeroTone; label: string; href: string }
+export type HeroPost = { id: number; minute: number; time: string; coupang: boolean; media?: PostMedia; tone: HeroTone; label: string; href: string }
 export type HeroReply = { id: number; minute: number; time: string; reply: string }
 export type HeroProps = {
   /** 지난 날을 보고 있다 — 지금 선·대기 수·다음 댓글 확인을 숨긴다 */
@@ -233,10 +233,10 @@ function Marker({ post, left, index }: { post: HeroPost; left: number; index: nu
             animate={{ scale: [1, 1.6], opacity: [0.5, 0] }} transition={{ duration: 1.4, repeat: Infinity }} />
         ) : null}
         <Icon size={18} aria-hidden className="relative" />
-        {post.coupang || post.series || post.cabin ? (
+        {post.coupang ? (
           <span className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full text-white ring-2 ring-white"
-            style={{ background: post.coupang ? COUPANG : post.series ? '#db2777' : '#0e7490' }}>
-            {post.coupang ? <ShoppingBag size={11} aria-hidden /> : post.series ? <Sparkles size={11} aria-hidden /> : <Plane size={11} aria-hidden />}
+            style={{ background: COUPANG }}>
+            <ShoppingBag size={11} aria-hidden />
           </span>
         ) : post.media === 'image' || post.media === 'video' ? (
           // 사진·영상이 붙은 일반글 (2026-11-24 사용자: 사진이 올라가는지 보이게)

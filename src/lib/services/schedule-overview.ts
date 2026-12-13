@@ -16,10 +16,6 @@ export type TimelinePost = {
   id: number
   at: string
   coupang: boolean
-  /** 스하리 프로젝트 글 */
-  series: boolean
-  /** 기내 TMI 시리즈 */
-  cabin: boolean
   /** 붙은 첨부. 글을 쓰기 전이면 계획이 정한 자리 표시(사진 자리면 image)를, 표시가 없는 예전 자리면 null */
   media: 'text' | 'image' | 'video' | null
   status: PostRow['status']
@@ -101,8 +97,6 @@ export function scheduleOverview(now = new Date(), opts: { dayKey?: string } = {
       id: r.id as number,
       at: (r.published_at ?? r.scheduled_at) as string,
       coupang: r.kind === 'coupang',
-      series: r.kind === 'shari',
-      cabin: r.kind === 'cabin',
       media: r.text ? (r.media_type === 'TEXT' ? 'text' : r.media_type === 'VIDEO' ? 'video' : 'image')
         : typeof r.slot_plan === 'string' ? (r.slot_plan.includes('"photo"') ? 'image' : 'text') : null,
       status: r.status as PostRow['status'],

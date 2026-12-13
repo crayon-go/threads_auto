@@ -40,7 +40,7 @@ describe('하루 상한과 넘어온 글 (#546)', () => {
     expect(absorbTodaySlot({ id: 999, kind: 'coupang' })).toBe(coupang)
     expect(getPost(coupang)).toMatchObject({ status: 'rejected', error: expect.stringContaining('#999') })
     // 같은 종류가 없으면 일반글 자리, 이미 쓴 글·지난 자리는 건드리지 않는다
-    expect(absorbTodaySlot({ id: 998, kind: 'shari' })).toBe(normal)
+    expect(absorbTodaySlot({ id: 998, kind: 'legacy' })).toBe(normal)
     expect(absorbTodaySlot({ id: 997, kind: null })).toBeNull()
     expect(getPost(written)!.status).toBe('approved')
     expect(getPost(past)!.status).toBe('draft')

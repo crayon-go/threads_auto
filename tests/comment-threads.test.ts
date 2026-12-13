@@ -92,7 +92,7 @@ describe('caution classification', () => {
     ['너 봇이지?', '사진·정체 의심'],
     ['가짜 계정 아님?', '사진·정체 의심'],
     ['본인 맞아요?', '사진·정체 의심'],
-    ['승무원 맞으세요? 인증해 봐요', '사진·정체 의심'],
+    ['본인 맞으세요? 인증해 봐요', '사진·정체 의심'],
     ['업자 같네', '사진·정체 의심'],
     ['디엠 줘', '연락처·메신저 요청'],
     ['카지노 첫충 30% 드려요', '성인·도박·유흥·불법'],
@@ -102,7 +102,7 @@ describe('caution classification', () => {
   })
 
   it.each(['좋은 글이에요', '저도 아아파예요 ㅋㅋ', '그 카페 어디예요?', '좋은 메시지 감사해요', '또 와야지', '사진 너무 예뻐요',
-    'AI 같은 거 배우는 중이에요', '로봇 같은 하루였어요', '승무원 아니어도 공감돼요', '남이 사진 찍어준 거예요?',
+    'AI 같은 거 배우는 중이에요', '로봇 같은 하루였어요', '아빠 아니어도 공감돼요', '남이 사진 찍어준 거예요?',
     '가짜 배고픔 너무 공감', '사진 퍼가도 돼요?', '저도 AI 공부 중',
     // 품앗이·브랜드 홍보는 허용 (2026-11-12 사용자)
     '스하리 3종!! 좋아요 팔로우 리포 완료🫶', '뒷삭 절때 없는 스하리 완! 반하리 부탁해~~',
@@ -454,12 +454,11 @@ describe('one more turn after asking back (2026-11-19)', () => {
     expect(level(comment(rootId, 'p2', 'my-plain', { author: 'mina', text: '응응' }))).toBe('follow_up')
   })
 
-  it('asks back about one substantive comment in three, never on sharari greetings, and closes after an answer', () => {
+  it('asks back about one substantive comment in three, never on follow greetings, and closes after an answer', () => {
     const turns = (text: string, r: number) => replyTurn('comment', text, [], () => r)
     expect(turns('나도 그 카페 좋아해 분위기 최고더라', 0.1)).toBe('ask')
     expect(turns('나도 그 카페 좋아해 분위기 최고더라', 0.5)).toBeUndefined()
     expect(turns('스하리 하고 가요 반가워요 자주 봐요', 0.1)).toBeUndefined()
-    expect(turns('스와리 완료 ㅎㅎ 자주 소통해요', 0.1)).toBeUndefined()
     expect(turns('ㅋㅋㅋ 귀엽다', 0.1)).toBeUndefined()
     expect(replyTurn('comment', '나도 그 카페 좋아해 분위기 최고더라', [{ from: 'me' }], () => 0.1)).toBeUndefined()
     expect(replyTurn('answer', '난 항상 바닐라라떼!', [{ from: 'me' }], () => 0.9)).toBe('close')

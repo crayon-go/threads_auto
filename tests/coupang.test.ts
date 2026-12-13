@@ -86,7 +86,7 @@ describe('daily plan', () => {
     // 2026-01-15 목요일 00:05 KST — 일상글 6개 + 쿠팡글 1일에 2개.
     // 2026-12-13 대개편: 하루 글 수는 일상글 수다 — 쿠팡글은 그 안에서 자리를 빼지 않고 따로 놓는다 (feed-cap.ts)
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 1, coupang_count: 2, shari_every_days: 0, cabin_every_days: 0, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 1, coupang_count: 2, last_planned_date: '' })
     await planToday()
     const rows = plan()
     expect(rows).toHaveLength(8)
@@ -185,7 +185,7 @@ describe('daily plan', () => {
 
   it('does nothing for coupang when switched off', async () => {
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 0, shari_every_days: 0, cabin_every_days: 0, last_planned_date: '' })
+    setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 0, last_planned_date: '' })
     await planToday()
     expect(plan().map((r) => r.kind)).toEqual([null, null, null])
   })
@@ -248,8 +248,8 @@ describe('picking a product', () => {
       const run = angles.slice(start, start + 10)
       for (const a of COUPANG_ANGLES) expect(run.filter((x) => x === a).length, `${start} ${a}`).toBe(ANGLE_SHARE[a])
     }
-    // 예전 방향(crew·daily·fashion)이 남은 기록은 어느 방향의 몫도 채우지 않는다
-    expect(pickAngle({ angles: ['fashion', 'daily', 'crew', 'fashion'] })).toBe('baby')
+    // 예전 방향(daily·fashion)이 남은 기록은 어느 방향의 몫도 채우지 않는다
+    expect(pickAngle({ angles: ['fashion', 'daily', 'fashion'] })).toBe('baby')
   })
 
   it('shows the AI the best sellers first and links the one it chose', async () => {
@@ -271,7 +271,7 @@ describe('picking a product', () => {
   })
 
   it('rotates the opening hook, keeps the gift hook for gift season, and avoids the last two hooks', () => {
-    // 2026-12-13 대개편: 승무원 시절 팁을 빼고 딸아빠 순간·비교표 아빠를 넣었다
+    // 2026-12-13 대개편: 딸아빠 순간·비교표 아빠를 넣었다
     expect(COUPANG_HOOK_KEYS).toEqual(['relate', 'dad', 'spec', 'fact', 'confess', 'versus', 'gift'])
     const picked = new Set(Array.from({ length: 20 }, (_, i) => pickHook([], () => i / 20)))
     expect([...picked].sort()).toEqual(['confess', 'dad', 'fact', 'relate', 'spec', 'versus'])

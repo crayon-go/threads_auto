@@ -159,9 +159,8 @@ const migrations: Migration[] = [
   ],
 
   // 8) media_assets 에 게시 전 사진 검사 결과를 추가한다.
-  //    스펙 검사(종횡비·용량)만으로는 "올려도 되는 사진인가" 를 못 가른다. 다른 항공사
-  //    유니폼과 이름표가 찍힌 사진이 페르소나(대한항공 퇴사자)의 글에 붙어 승인 큐까지
-  //    올라온 적이 있다. 그래서 배정 전에 한 단계를 두고, 통과한 것만 게시 풀에 넣는다.
+  //    스펙 검사(종횡비·용량)만으로는 "올려도 되는 사진인가" 를 못 가른다.
+  //    그래서 배정 전에 한 단계를 두고, 통과한 것만 게시 풀에 넣는다 (2026-12-13 부터 검사는 끄고 'skipped' 로 받는다).
   //    기존 자산은 전부 'pending' 으로 시작해 검사를 한 번 받는다.
   (db) => {
     addColumnIfMissing(
@@ -389,7 +388,7 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'posts', 'publish_request_auto', 'INTEGER NOT NULL DEFAULT 0')
   },
-  // 46) 승무원 시절 소재로 쓰게 한 글 표시 (2026-11-09 검토: 반응이 가장 좋았던 글이 모두 승무원 정체성 글이었다)
+  // 46) 글의 소재 표시 (2026-11-09). 지금은 쓰지 않는다
   (db) => {
     addColumnIfMissing(db, 'posts', 'theme', 'TEXT')
   },
@@ -416,7 +415,7 @@ const migrations: Migration[] = [
       WHERE screen_state='blocked' AND screen_flags LIKE '%ai_look%' AND screen_flags NOT LIKE '%uniform%' AND screen_flags NOT LIKE '%"name"%'
         AND status='inbox' AND deleted_at IS NULL`).run()
   },
-  // 50) 스하리 — 스하리·반하리 댓글을 단 사람에게 반하리를 갔다는 표시 (2026-11-12 사용자). 사람이 Threads 에서 직접 한다.
+  // 50) 맞팔 인사 댓글을 단 사람에게 돌려줬다는 표시 (2026-11-12). 지금은 쓰지 않는다
   (db) => {
     addColumnIfMissing(db, 'incoming_replies', 'banhari_done_at', 'TEXT')
   },
@@ -425,8 +424,7 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'region', 'TEXT')
   },
-  // 52) 인물 카테고리를 어디서 무엇을 하는 사진인지로 나눈다 (2026-11-15 사용자). '셀카' 는 승무복 없이 만든 페르소나
-  //     셀카라 '사복 셀카' 로 그대로 옮긴다. '스튜어디스' 와 풍경용 키가 붙은 인물 사진은 다시 분류해 하위로 들어간다.
+  // 52) 인물 카테고리 키 이름 바꾸기 (2026-11-15). 인물 사진은 2026-12-13 부터 쓰지 않는다
   (db) => {
     db.prepare(`UPDATE media_assets SET category='casual_selfie' WHERE subject='person' AND category='selfie'`).run()
   },
@@ -468,8 +466,8 @@ const migrations: Migration[] = [
   (db) => {
     addColumnIfMissing(db, 'media_assets', 'priority_at', 'TEXT')
   },
-  // 61) 일반글 자리의 표시 — 사진·승무원·질문 (2026-11-28 사용자: 비율 대신 'N일에 M개'). JSON 배열, 예전 자리는 NULL.
-  //     예전 비율 설정(media/question/crew_post_ratio)은 더 쓰지 않는다 — 'N일에 M개' 기본값이 대신한다
+  // 61) 일반글 자리의 표시 — 사진·질문 (2026-11-28 사용자: 비율 대신 'N일에 M개'). JSON 배열, 예전 자리는 NULL.
+  //     예전 비율 설정은 더 쓰지 않는다 — 'N일에 M개' 기본값이 대신한다
   (db) => {
     addColumnIfMissing(db, 'posts', 'slot_plan', 'TEXT')
     db.prepare("DELETE FROM settings WHERE key IN ('media_post_ratio','question_post_ratio','crew_post_ratio')").run()

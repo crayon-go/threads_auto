@@ -184,13 +184,6 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                   every={settings.media_every_days} count={settings.media_count} />
                 <NDays label="질문글" name="question" every={settings.question_every_days} count={settings.question_count} />
               </div>
-              {/* 승무원·스하리·기내 TMI 는 예전 페르소나 시리즈 — 2026-12-13 대개편으로 끄고 화면에서 뺐다. 저장값은 그대로 보낸다 */}
-              {(['crew', 'shari', 'cabin'] as const).map((name) => (
-                <span key={name} hidden>
-                  <input type="hidden" name={`${name}_every_days`} value={settings[`${name}_every_days`]} />
-                  <input type="hidden" name={`${name}_count`} value={settings[`${name}_count`]} />
-                </span>
-              ))}
             </Section>
 
             <Section icon={ShieldCheck} title="승인">
@@ -365,7 +358,7 @@ function HourBar({ start, end }: { start: number; end: number }) {
 }
 
 /** 'N일에 M개' 입력 — 일수 0 이면 끈다 (쿠팡글과 같은 모양) */
-function NDays({ label, name, hint, every, count }: { label: string; name: 'media' | 'question' | 'crew' | 'shari' | 'cabin' | 'coupang'; hint?: string; every: number; count: number }) {
+function NDays({ label, name, hint, every, count }: { label: string; name: 'media' | 'question' | 'coupang'; hint?: string; every: number; count: number }) {
   return (
     <Field label={label} htmlFor={`${name}_every_days`} hint={hint}>
       <div className="flex gap-2">

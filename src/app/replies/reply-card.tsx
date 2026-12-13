@@ -21,7 +21,7 @@ import { cancelPublishAction, publishNowAction } from '../posts/actions'
 import { PublishCountdown } from '@/components/publish-countdown'
 import type { PublishEta } from '@/lib/services/background-work'
 import { isBlankComment } from '@/lib/comment-media'
-import { isSharari, threadsProfileUrl } from '@/lib/comment-tags'
+import { isFollowGreeting, threadsProfileUrl } from '@/lib/comment-tags'
 import { CommentMedia } from './comment-media'
 import { ThreadFlag } from './thread-flag'
 import { levelName, threadClass } from './thread-level'
@@ -146,7 +146,7 @@ function MineBlock({ label, children }: { label: string; children: string }) {
 }
 
 /**
- * 스하리 댓글이면 그 사람 프로필을 연다. 팔로우·하트는 API 에 없어 거기서 직접 하고, 리포스트는 골라서 한다.
+ * 맞팔 인사 댓글이면 그 사람 프로필을 연다. 팔로우·하트는 API 에 없어 거기서 직접 하고, 리포스트는 골라서 한다.
  * 맞팔인지도 API 로 알 수 없어 열린 화면의 팔로우 버튼으로 확인한다.
  */
 function ProfileLink({ author }: { author: string | null }) {
@@ -228,7 +228,7 @@ function FollowUp(props: FollowUpProps & { report: (fn: () => Promise<ActionResu
         <span className="text-xs font-semibold text-[var(--thread-color)]">{replyToLabel(props.replyTo, props.depth)}</span>
         {props.cautionReason ? <ThreadFlag kind="caution">주의 · {props.cautionReason}</ThreadFlag> : null}
         {isBlankComment({ text: props.text, media_type: props.mediaType }) ? <ThreadFlag kind="blank" /> : null}
-        {isSharari(props.text) ? <Badge tone="info">스하리</Badge> : null}
+        {isFollowGreeting(props.text) ? <Badge tone="info">맞팔 인사</Badge> : null}
         {props.isSpam ? <Badge tone="warn">스팸 의심</Badge> : null}
         {props.hidden ? <Badge tone="danger">숨김</Badge> : null}
         <span className="ml-auto text-xs text-muted-foreground">{props.timeLabel}</span>
@@ -237,7 +237,7 @@ function FollowUp(props: FollowUpProps & { report: (fn: () => Promise<ActionResu
       {props.cautionReason ? <CautionNote reason={props.cautionReason} /> : null}
       <div className="mt-2 flex flex-wrap gap-1.5">
         {props.openHref ? <OpenLink href={props.openHref} /> : null}
-        {isSharari(props.text) ? <ProfileLink author={props.author} /> : null}
+        {isFollowGreeting(props.text) ? <ProfileLink author={props.author} /> : null}
         <Button size="sm" icon={props.status === 'ignored' && !props.cautionReason && !props.isSpam && !props.hidden ? RotateCcw : Ban} disabled={props.busy}
           title={props.status === 'ignored' && !props.cautionReason ? '응답 안 함 표시를 취소하고 대댓글 분류로 되돌립니다. 답글은 자동 생성하지 않습니다.' : '확인만 하고 답하지 않도록 정리합니다. Threads의 댓글은 삭제하거나 숨기지 않습니다.'}
           onClick={() => props.report(() => props.status === 'ignored' && !props.cautionReason && !props.isSpam && !props.hidden ? reset(props.id) : ignore(props.id))}>
@@ -290,7 +290,7 @@ export function ReplyCard(props: ReplyCardProps) {
   const responded = status === 'responded'
   const draftPublished = props.draftStatus === 'published'
   const blank = isBlankComment({ text: props.text, media_type: props.mediaType })
-  const sharari = isSharari(props.text)
+  const greeting = isFollowGreeting(props.text)
   const skipped = status === 'ignored' && Boolean(props.skipReason)
   const canWrite = !props.own && !followUp && !caution && !blank && !responded && status !== 'ignored' && !isSpam && !hidden
   const canDraft = canWrite && !props.draftText
@@ -319,7 +319,7 @@ export function ReplyCard(props: ReplyCardProps) {
         {followUp ? <Badge>{replyToLabel(props.replyTo)}</Badge> : null}
         {caution ? <ThreadFlag kind="caution">주의 · {caution}</ThreadFlag> : null}
         {blank ? <ThreadFlag kind="blank" /> : null}
-        {sharari ? <Badge tone="info">스하리</Badge> : null}
+        {greeting ? <Badge tone="info">맞팔 인사</Badge> : null}
         {isSpam ? <Badge tone="warn">스팸 의심</Badge> : null}
         {hidden ? <Badge tone="danger">숨김</Badge> : null}
         <span className="ml-auto text-xs text-muted-foreground">{props.timeLabel}</span>
@@ -413,7 +413,7 @@ export function ReplyCard(props: ReplyCardProps) {
         {canWrite ? <Button size="sm" disabled={busy || writing || queued} title={queued ? '초안을 만들거나 올리는 중에는 고칠 수 없습니다' : undefined} onClick={() => { setSource(props); setText(props.draftText ?? ''); setWriting(true) }}>{canSend ? '답글 고치기' : '직접 답글 작성'}</Button> : null}
 
         {openHref ? <OpenLink href={openHref} /> : null}
-        {sharari ? <ProfileLink author={props.author} /> : null}
+        {greeting ? <ProfileLink author={props.author} /> : null}
 
         {props.own || !(caution || isSpam || hidden) ? null : (
           <Button

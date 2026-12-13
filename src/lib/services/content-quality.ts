@@ -1,20 +1,6 @@
 /** Lightweight review signals, not a claim that code can verify every personal experience. */
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
 
-/**
- * 최근 글이 승무원 시절·퇴사 이야기에 머물러 있는지. 인물 배경이 그 이야기라 그대로 두면 그쪽으로만 모인다.
- * 최근 8개 중 2개 이상이면 이번 글은 그 소재를 막는다.
- */
-const PAST = /승무원|비행|기내|유니폼|점프싯|사원증|퇴사|그만둔|회사\s*다닐/
-export const mentionsPast = (text: string) => PAST.test(text)
-/**
- * 바로 앞 두 글이 모두 승무원 시절 이야기면 이번에는 막는다 — 연달아 같은 소재만 나오지 않게.
- * 예전에는 최근 8개 중 2개만 돼도 막아서, 반응이 가장 좋은 승무원 소재가 거의 나오지 않았다 (2026-11-09 검토).
- */
-export function dwellsOnPast(recent: string[]): boolean {
-  return recent.length >= 2 && recent.slice(0, 2).every(mentionsPast)
-}
-
 const PET = '(?:강아지|강쥐|댕댕이|멍멍이|멍뭉이|고양이|냥이|냥냥이|반려견|반려묘|반려동물|애기)'
 const NOT_MINE = '(?![은는이가]?\\s*아니)'
 const PET_OWNERSHIP = [

@@ -38,7 +38,6 @@ vi.mock('@/lib/media/file-hash', async () => import('../src/lib/media/file-hash'
 vi.mock('@/lib/media/paths', async () => import('../src/lib/media/paths'))
 vi.mock('@/lib/media/spec', async () => import('../src/lib/media/spec'))
 vi.mock('@/lib/media/refine', () => import('../src/lib/media/refine'))
-vi.mock('@/lib/media/persona-face', () => import('../src/lib/media/persona-face'))
 vi.mock('@/lib/media/image-prep', async () => import('../src/lib/media/image-prep'))
 vi.mock('@/lib/clients/azure-image', () => ({ isAzureImageConfigured: () => true }))
 vi.mock('@/lib/clients/claude', () => ({

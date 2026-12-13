@@ -39,13 +39,12 @@ describe('schedule overview', () => {
     expect(o.posts.map((p) => [p.id, p.media])).toEqual([[text, 'text'], [photo, 'image'], [video, 'video'], [slot, null]])
     const { postKindName } = await import('../src/app/schedule/post-kind')
     expect(o.posts.map(postKindName)).toEqual(['일반(글)', '일반(사진)', '일반(영상)', '일반(미정)'])
-    expect(postKindName({ coupang: true, series: false, media: 'text' })).toBe('쿠팡글')
-    expect(postKindName({ coupang: false, series: false, cabin: true, media: 'text' })).toBe('기내 TMI')
+    expect(postKindName({ coupang: true, media: 'text' })).toBe('쿠팡글')
   })
 
   it('shows a planned photo slot as a photo post before it is written (2026-11-28)', () => {
     const photo = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', slot_plan: '["photo","question"]', scheduled_at: '2026-01-15T12:30:00Z' })
-    const text = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', slot_plan: '["crew"]', scheduled_at: '2026-01-15T13:00:00Z' })
+    const text = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', slot_plan: '["question"]', scheduled_at: '2026-01-15T13:00:00Z' })
     const legacy = insert({ type: 'post', status: 'draft', text: '', media_type: 'TEXT', scheduled_at: '2026-01-15T13:30:00Z' })
     expect(scheduleOverview().posts.map((p) => [p.id, p.media])).toEqual([[photo, 'image'], [text, 'text'], [legacy, null]])
   })

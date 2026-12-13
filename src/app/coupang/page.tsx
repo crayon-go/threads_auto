@@ -13,7 +13,7 @@ import { coupangClickRates, coupangPerformance, type CoupangPerformance, type Po
 export const dynamic = 'force-dynamic'
 
 /** 예전 글(12/13 대개편 전)의 방향도 이름을 보여 준다 */
-const ANGLE_LABEL: Record<string, string> = { ...ANGLE_LABELS, crew: '승무원 경험', daily: '일상', fashion: '패션' }
+const ANGLE_LABEL: Record<string, string> = { ...ANGLE_LABELS, daily: '일상', fashion: '패션' }
 
 function when(item: CoupangListItem): string {
   if (item.publishedAt) return `${formatSeoul(item.publishedAt)} 게시`

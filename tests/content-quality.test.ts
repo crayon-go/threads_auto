@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { claimsPetOwnership, dwellsOnPast, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
+import { claimsPetOwnership, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine } from '../src/lib/services/content-quality'
 
 it('flags exact and lightly rewritten duplicates', () => {
   const previous = '카페에서 자리를 고를 때는 콘센트보다 의자가 편한지 먼저 보게 돼. 오래 앉을 곳이면 커피 맛만큼 중요한 것 같아.'
@@ -48,9 +48,3 @@ it('flags drafts that go out of their way to say the animal is someone else\'s',
   }
 })
 
-it('notices when recent posts keep going back to the flight attendant days', () => {
-  // 바로 앞 두 글이 모두 승무원 이야기일 때만 막는다 (2026-11-09 — 8개 중 2개 기준은 너무 자주 막았다)
-  expect(dwellsOnPast(['승무원 시절 사진', '퇴사하고 처음', '오늘 러닝'])).toBe(true)
-  expect(dwellsOnPast(['승무원 시절 사진', '오늘 러닝', '퇴사하고 처음'])).toBe(false)
-  expect(dwellsOnPast(['승무원'])).toBe(false)
-})

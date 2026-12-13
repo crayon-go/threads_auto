@@ -6,7 +6,7 @@
  */
 export type PostMedia = 'text' | 'image' | 'video' | null
 
-export type KindFlags = { coupang: boolean; series: boolean; cabin?: boolean; media?: PostMedia }
+export type KindFlags = { coupang: boolean; media?: PostMedia }
 
 export const NORMAL_MEDIA_LABEL: Record<Exclude<PostMedia, null> | 'undecided', string> = {
   text: '일반(글)',
@@ -21,7 +21,7 @@ export function normalLabel(media: PostMedia | undefined): string {
 
 /** 글 종류 전체 이름 — 제목·안내 문구용 */
 export function postKindName(p: KindFlags): string {
-  return p.coupang ? '쿠팡글' : p.series ? '스하리 프로젝트' : p.cabin ? '기내 TMI' : normalLabel(p.media)
+  return p.coupang ? '쿠팡글' : normalLabel(p.media)
 }
 
 /** 사진·영상이 붙은 일반글 색 — 일반(글)의 연한 회색과 같은 계열로 짙게. 보라는 답글 점(#a21caf)과 헷갈렸다 */

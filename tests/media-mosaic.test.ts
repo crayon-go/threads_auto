@@ -88,15 +88,15 @@ describe('mosaic rendering', () => {
 })
 
 describe('mosaicAsset', () => {
-  const file = path.join(INBOX_DIR, 'crew.png')
+  const file = path.join(INBOX_DIR, 'person.png')
   let id: number
   beforeEach(async () => {
     mock.files.clear()
     const bytes = await stripes()
     mock.files.set(file, bytes)
     id = Number(db.prepare(`INSERT INTO media_assets(filename,path,kind,bytes,status,screen_state,screen_reason,screen_flags,source_sha256,subject)
-      VALUES ('crew.png',?,'image',?,'inbox','blocked','명찰에 다른 이름','["name"]',?,'person')`).run(file, bytes.length, sha(bytes)).lastInsertRowid)
-    mock.screen.mockResolvedValue({ assetId: id, filename: 'crew.png', state: 'passed', reason: null, flags: [] })
+      VALUES ('person.png',?,'image',?,'inbox','blocked','명찰에 다른 이름','["name"]',?,'person')`).run(file, bytes.length, sha(bytes)).lastInsertRowid)
+    mock.screen.mockResolvedValue({ assetId: id, filename: 'person.png', state: 'passed', reason: null, flags: [] })
   })
 
   it('rewrites the original, keeps a backup, and screens it again right away', async () => {
