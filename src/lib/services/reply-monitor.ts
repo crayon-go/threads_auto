@@ -39,7 +39,7 @@ import { generateReplyText, type DeclinedReply } from '@/lib/services/content-ge
 import { getPost, type PostRow } from '@/lib/services/queue'
 import { SQL_NOW, sqlTime } from '@/lib/time'
 import { mutationBlocked } from '@/lib/services/post-safety'
-import { getPersona } from '@/lib/services/persona'
+import { getPersona, personaSince } from '@/lib/services/persona'
 import { sanitizeText } from '@/lib/redact'
 import { captureReplyCredential, replyCredentialFingerprint, getReplySync, replySyncBlockReason, MAX_REPLY_SYNC_PAGES, type ReplySyncRow } from '@/lib/services/reply-sync'
 import { answerable, replyLevel } from '@/lib/services/reply-level'
@@ -182,6 +182,9 @@ const CAUTION_RULES: [RegExp, string][] = [
   // AI 라는 말만 던지거나 AI 티를 말하는 댓글 (2026-11-18 사용자: "ai..." 는 누가 봐도 AI 의심이다. 사진 글이면 더더욱).
   // 상대가 자기 얘기를 하는 "AI로 음악 만든다" 는 잡지 않는다 — 'ai로' 뒤에 바로 만들다가 올 때만 본다
   [/(^\s*(ai|에이아이|인공지능)\s*[.…?!~ㅋㅎㅠㅜ;,\s]*$|^\s*(ai|에이아이)\s*[.…]{2,}|(?<![가-힣a-z])(ai|에이아이|인공지능)\s*(티|느낌|꽃|그림|얼굴|인물|이미지|필터|돌린|극혐|쓴|썼|인\s*(뎅|듯|가|거|데|줄)|냐|야\s*[?？]|맞(지|죠|네|는|아)|로\s*(다\s*)?(만(든|들|드)|돌|생성))|가짜\s*같(음|아요|네요|은)|(?<![가-힣a-z])(ai|에이아이)\s*$)/i, '사진·정체 의심'],
+  // 계정·AI 의심 (2026-12-13 대개편 사용자: 아이디·사진·페르소나를 바꿨다 — "의심하는 사람이 있으면 무시하고 주의로 넣어 둬, 내가 차단한다").
+  // 계정 주인이 바뀌었다, 봇·GPT·매크로가 단다, 광고·쿠팡 업자 계정이다 같은 말. 쿠팡 링크를 묻는 말은 잡지 않는다
+  [/((계정|아이디|계정\s*주인|운영자|글쓴이)\s*(이|가|은|는)?\s*(바뀌|바뀐|바뀜|바꼈|바꾼|바꿨|바꾸셨|바꾸신|달라졌)|주인\s*(이|가|은|는)?\s*(바뀌|바뀐|바뀜|바꼈)|계정\s*(을|를)?\s*(팔|샀|산\s*거|사고\s*팔|매입|구매)|(전엔|전에는|원래|예전엔|예전에는)\s*(승무원|여자|여성|언니|누나)|승무원\s*(계정|이던|이었던|분\s*어디)|(?<![가-힣a-z])(봇|bot)\s*(이다|이네|네|임|이였|였|인\s*듯|인가|이냐|이지|돌리|계정)|(?<![가-힣a-z])(ai|에이아이)\s*(네|다|가\s*(쓴|다는|단|답|썼)|답글|댓글)|(?<![가-힣a-z])(gpt|지피티|챗\s*gpt|챗지피티|클로드|제미나이)|자동\s*(답글|댓글|응답)|매크로|광고\s*계정|홍보\s*계정|쿠팡\s*(계정|업자|알바|봇|파트너스\s*계정))/i, '계정·AI 의심'],
   // 성인·도박·유흥·불법은 홍보여도 주의 (2026-11-12 사용자). '오피스텔'·'대마도'·'~일수록' 같은 일상어에 걸리지 않게 좁게 잡는다
   [/(토토\s*사이트|카지노|바카라|홀덤\s*(펍|사이트)|먹튀|도박|베팅|배팅|조건\s*만남|풀싸롱|룸살롱|노래방\s*도우미|유흥\s*(업소|알바|주점)|성인\s*(방송|사이트|용품|채팅|인증)|19금|야동|마약|대포\s*(통장|폰)|불법\s*(대출|촬영|도박)|급전|카드\s*깡)/i, '성인·도박·유흥·불법'],
   [/(실명|본명|이름\s*(이|은)?\s*(뭐|알려)|어디\s*(살|사세|사시|사는|사냐)|사는\s*곳|집\s*(이|은)?\s*어디|(동네|사는\s*동)\s*(가|는|이)?\s*어디|(무슨|어느|어디)\s*항공(사)?|항공사\s*(가|는|이)?\s*(어디|뭐|알려|어느)|회사\s*(가|는|이)?\s*(어디|알려)|얼굴\s*(공개|보여|사진)|셀카\s*(좀|올려|보여|보내))/, '개인 신상 질문'],
@@ -262,6 +265,8 @@ export async function scoreSpam(text: string): Promise<SpamResult> {
             '개인 신상을 묻는 말, 내가 남의 사진을 쓰거나 가짜·AI·봇·업자 계정이라고 의심하거나 본인 인증을 요구하는 말,',
             '성인·도박·유흥·불법(마약·불법 대출·대포통장 등)과 관련된 말 — 홍보여도 caution 이다.',
             '"ai...", "AI티", "ai 꽃" 처럼 AI 라는 말만 던지거나 AI 같다고 하는 말도 정체 의심이라 caution 이다. 특히 사진을 올린 글에 달리면 그렇다. 상대가 자기 일(AI로 음악 만든다 등)을 말하는 것은 아니다.',
+            // 2026-12-13 대개편: 아이디·페르소나를 바꿨다 — 계정이 바뀌었다·팔렸다, 답글을 봇·GPT 가 단다, 광고·쿠팡 업자 계정이라는 말도 caution
+            '계정 주인이 바뀌었다·팔렸다·예전엔 다른 사람(승무원·여자)이었다는 말, 답글을 봇·GPT·AI·매크로가 단다는 말, 광고·쿠팡 업자 계정이라고 비꼬는 말도 caution 이다. 쿠팡 링크나 상품을 묻는 말은 아니다.',
             'DM 요청은 나와 따로 개인적으로 연락하자는 것만 caution 이다. 자기 상품을 사려면 디엠 달라는 홍보는 아니다.',
             '돌려 말해도 포함한다 (예: "근처면 커피 한잔?", "따로 얘기하고 싶어요", "사진이 너무 완벽한데…").',
             '일상 대화 속 가벼운 질문(어디 카페예요? 몇 시에 일어나요?)은 caution 이 아니다.',
@@ -1023,8 +1028,9 @@ export function replyTurn(level: ReturnType<typeof replyLevel>, text: string, hi
 
 /** 내가 최근에 단(또는 달려고 둔) 답글. 연달아 만드는 초안끼리도 표현이 겹치지 않게 대기 중인 것도 넣는다. */
 export function recentOwnReplies(limit = 10): string[] {
+  // 페르소나를 바꾸기 전 답글(예전 반말 말투)은 본보기로 넣지 않는다 (2026-12-13 대개편)
   return (getDb().prepare(`SELECT text FROM posts WHERE type='reply' AND status IN ('pending','approved','publishing','published')
-    AND trim(text)<>'' ORDER BY id DESC LIMIT ?`).all(limit) as { text: string }[]).map((r) => r.text)
+    AND trim(text)<>'' AND julianday(created_at) >= julianday(?) ORDER BY id DESC LIMIT ?`).all(personaSince(), limit) as { text: string }[]).map((r) => r.text)
 }
 
 /**
@@ -1035,7 +1041,8 @@ export function recentDeclinedReplies(limit = 8): DeclinedReply[] {
   return getDb().prepare(`SELECT i.text AS comment, p.text AS reply, i.decline_reason AS reason
     FROM incoming_replies i JOIN posts p ON p.id=i.replied_post_id
     WHERE i.declined_at IS NOT NULL AND trim(COALESCE(i.decline_reason,''))<>'' AND trim(p.text)<>''
-    ORDER BY i.declined_at DESC, i.id DESC LIMIT ?`).all(limit) as DeclinedReply[]
+      AND julianday(i.declined_at) >= julianday(?)
+    ORDER BY i.declined_at DESC, i.id DESC LIMIT ?`).all(personaSince(), limit) as DeclinedReply[]
 }
 
 export type RequestedDraftResult = DraftReplyResult & { flagged?: 'spam' | 'caution' }

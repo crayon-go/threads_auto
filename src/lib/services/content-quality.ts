@@ -44,14 +44,22 @@ export function stressesNotMine(text: string): boolean {
 }
 
 /**
- * 답글은 반말로 (2026-11-27 사용자 — "어라라? 존댓말?", "어라 우리 동갑인데에"). 존댓말 끝맺음이 남았는지 본다.
- * "~요"(해요·이에요·세요) 와 "~니다" 가 낱말 끝에 오면 존댓말이다. 필요·중요·주요·수요 처럼 '요' 로 끝나는 낱말은 뺀다.
+ * 답글은 해요체 존댓말로 (2026-12-13 대개편 사용자: 다정한 딸아빠, 반말 금지 — 11/27 의 '반말로' 를 뒤집었다).
+ * 문장마다 끝 글자를 본다 — '요'·'니다'·'죠'·'까' 면 존댓말, 반말 어미 글자면 반말. 명사로 끝나는 문장("아빠 최고")은 따지지 않는다.
  */
-const HONORIFIC_END = /(?:(?<![필중주수])요|니다)(?=$|[\s.,!?~…ㅋㅎㅠㅜ)]|\p{Extended_Pictographic})/mu
-export const HONORIFIC_REASON = '존댓말로 썼습니다. 답글은 반말로 씁니다 ("~요", "~습니다" 로 끝내지 않기).'
+const POLITE_END = /(?:요|니다|죠|까)$/u
+/** 반말 문장이 흔히 끝나는 글자 — 해체(어·아·야·지·네·게·래·워·봐·줘·해·돼·와·더라·구나·걸), 음체(음·임·됨·함), 해라체(다) */
+const BANMAL_LAST = /[어아야지네게래워봐줘해돼와라음임됨함다군나걸]$/u
+export const BANMAL_REASON = '반말로 썼습니다. 답글은 해요체 존댓말로 씁니다 ("~요" 로 끝내기).'
 
-export function usesHonorific(text: string): boolean {
-  return HONORIFIC_END.test(text.normalize('NFC'))
+/** 반말로 끝나는 문장이 있는가. 세 글자 미만 감탄("헉!", "와")은 따지지 않는다 */
+export function usesBanmal(text: string): boolean {
+  return text.normalize('NFC').split(/[.!?…~\n]+/u).some((sentence) => {
+    // 문장 끝의 웃음·울음·이모지·괄호는 떼고 본다 ("그랬어ㅋㅋ" → "그랬어")
+    const s = sentence.replace(/[\sㅋㅎㅠㅜ;^)(,]+$/u, '').replace(/\p{Extended_Pictographic}|\u200d|\ufe0f/gu, '').trim()
+    if ([...s].length < 3 || POLITE_END.test(s)) return false
+    return BANMAL_LAST.test(s)
+  })
 }
 
 export function reviewDraft(text: string, recent: string[], facts: string, opts: {

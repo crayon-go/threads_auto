@@ -1,5 +1,6 @@
 import { getDb } from '@/lib/db'
-import { SQL_NOW } from '@/lib/time'
+import { getSettings } from '@/lib/settings'
+import { SQL_NOW, seoulDateKey } from '@/lib/time'
 
 export type Persona = {
   id: number
@@ -14,6 +15,11 @@ export type Persona = {
 }
 
 export type PersonaInput = Omit<Persona, 'id' | 'updated_at'>
+
+/** 페르소나를 바꾼 시각 — 이보다 앞의 글은 본보기로 쓰지 않는다 (SQL julianday 비교용, 없으면 아주 옛날) */
+export function personaSince(): string {
+  return getSettings().persona_since || '1970-01-01T00:00:00Z'
+}
 
 /** 현재는 페르소나 1개 운영. 항상 가장 낮은 id 를 쓴다. */
 export function getPersona(): Persona {
@@ -65,6 +71,22 @@ function entry(label: string, value: string | null): string | null {
   return `${label}:\n${lines.map((l) => (l.startsWith('-') ? l : `- ${l}`)).join('\n')}`
 }
 
+/**
+ * 배경에 '딸 생일: YYYY-MM-DD' 가 있으면 오늘 기준 생후 일수를 한 줄 더한다 (2026-12-13 대개편 — 생후 50일 아빠).
+ * 배경에 '50일' 로 박아 두면 한 달 뒤에도 50일이라고 쓴다.
+ */
+export function babyAgeLine(bio: string | null, now = new Date()): string | null {
+  const m = bio?.match(/딸\s*생일\s*[:：]\s*(\d{4}-\d{2}-\d{2})/)
+  if (!m) return null
+  const born = Date.parse(`${m[1]}T00:00:00+09:00`)
+  if (Number.isNaN(born)) return null
+  const today = Date.parse(`${seoulDateKey(now)}T00:00:00+09:00`)
+  const days = Math.floor((today - born) / 86_400_000)
+  if (days < 0) return null
+  // 생후 일수는 태어난 날을 1일로 센다 (한국에서 50일·100일 잔치를 셀 때와 같이)
+  return `딸 나이: 오늘 기준 생후 ${days + 1}일`
+}
+
 /** Claude 프롬프트에 넣을 페르소나 서술 */
 export function personaPrompt(p: Persona): string {
   const lines = [
@@ -73,6 +95,7 @@ export function personaPrompt(p: Persona): string {
     p.job ? `직업: ${p.job}` : null,
     entry('관심사 (소재 후보이며 실제 사건 기록은 아님)', p.interests),
     entry('배경', p.bio),
+    babyAgeLine(p.bio),
     entry('말투 (예시 문장은 실제 경험으로 간주하지 않음)', p.tone),
   ].filter(Boolean)
   let out = lines.join('\n')

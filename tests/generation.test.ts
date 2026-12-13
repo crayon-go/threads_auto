@@ -122,7 +122,7 @@ it.each([false, true])('passes a free-form topic brief through real generation t
   expect(result.ok).toBe(true)
   const [prompt, , , options] = fake.ai.mock.calls[0] as [string, unknown, unknown, { system: string; toolName: string }]
   expect(prompt).toContain(JSON.stringify(brief))
-  expect(prompt).toContain('기획이나 이번 사용자 요청에 직접 없는 과거 직업·퇴사 회상')
+  expect(prompt).toContain('기획이나 이번 사용자 요청에 직접 없는 직업·육아 배경 설명')
   expect(prompt).toContain('자유로운 생각·발견')
   expect(prompt).not.toContain('이 관심사 안에서')
   expect(prompt).not.toContain('아침루틴, 홈트, 식단기록')
@@ -587,21 +587,22 @@ it('lets everyday stories be made up, keeps them vague, and steers away from dis
   expect(options.system).toContain('이사·연애·가족 같은 큰 일은 두루뭉술하게만')
   expect(options.system).toContain('이름이나 정확한 위치를 쓰지 않는다')
   expect(prompt).toContain('## 이번 소재: 주말 산책')
-  expect(prompt).toContain('## 이번 글에서 쓰지 않는 소재')
+  // 2026-12-13 대개편: 승무원 시절·퇴사 소재를 막는 블록은 없앴다 (페르소나가 바뀌었다)
+  expect(prompt).not.toContain('## 이번 글에서 쓰지 않는 소재')
   expect(prompt).toContain('## 최근에 사람이 지운 소재 (같은 이야기를 다시 쓰지 않는다)\n1. 기내 화장실 옛날 사진\n2. 점프싯 이야기')
 })
 
 describe('variety (2026-11-17 점검)', () => {
   it('rolls length, rests recent topic areas and keeps flight comparisons out of ordinary posts', async () => {
     setSetting('crew_every_days', 0)
-    setSetting('recent_topic_areas', JSON.stringify(['people', 'watching', 'opinion', 'outing']))
+    setSetting('recent_topic_areas', JSON.stringify(['baby', 'wife', 'work', 'night']))
     const result = await generateNewPost({ media: 'none', angle: 'daily' })
     if (!result.ok) throw new Error(result.error)
     const [prompt, , , options] = fake.ai.mock.calls.at(-1) as [string, unknown, unknown, { system: string }]
     expect(prompt).toMatch(/## 이번 글의 길이\n\*\*이번 글은 (짧게|보통 길이|조금 길어도)/)
     expect(prompt).toContain('## 이번 소재 영역')
-    expect(prompt).not.toMatch(/## 이번 소재 영역\n(사람과 주고받은|요즘 보고 듣는|사소한 취향|집 밖)/)
-    expect(prompt).toContain('## 이번 글에서 쓰지 않는 것\n승무원 시절이나 비행과 지금을 비교하는 줄')
+    expect(prompt).not.toMatch(/## 이번 소재 영역\n(딸 육아의 순간|와이프 챙기기|회사와 육아 병행|새벽과 밤)/)
+    expect(prompt).not.toContain('승무원 시절이나 비행과 지금을 비교하는 줄')
     expect(options.system).toContain('대부분의 글은 가볍게 쓴다')
     expect(options.system).toContain('"지금 하는 행동 한 줄"로 닫지 않는다')
     const areas = JSON.parse(String(db.prepare("SELECT value FROM settings WHERE key='recent_topic_areas'").pluck().get()))
@@ -621,8 +622,8 @@ describe('variety (2026-11-17 점검)', () => {
     expect(lengths.short / 4000).toBeGreaterThan(0.28)
     expect(lengths.short / 4000).toBeLessThan(0.42)
     // 쉬는 영역은 고르지 않는다. 다 쉬고 있으면 아무거나
-    for (let i = 0; i < 200; i++) expect(['people', 'watching', 'opinion', 'outing']).not.toContain(pickTopicArea(['people', 'watching', 'opinion', 'outing']))
-    expect(pickTopicArea(['people'], () => 0)).toBe('watching')
+    for (let i = 0; i < 200; i++) expect(['baby', 'wife', 'work', 'night']).not.toContain(pickTopicArea(['baby', 'wife', 'work', 'night']))
+    expect(pickTopicArea(['baby'], () => 0)).toBe('wife')
   })
 })
 

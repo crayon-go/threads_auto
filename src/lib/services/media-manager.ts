@@ -16,6 +16,7 @@ import { personConfirmedSql } from './person-confirm'
 import { variationPath, recoverStuckVariations } from '@/lib/services/media-variants'
 import { SQL_NOW } from '@/lib/time'
 import { priorityFirst } from '@/lib/services/media-priority'
+import { freshScene } from '@/lib/services/media-freshness'
 
 export { variationPath, ensureVariation, MAX_VARIATION_ATTEMPTS, type VariationOutcome } from '@/lib/services/media-variants'
 
@@ -609,7 +610,7 @@ export async function reserveAssets(postId: number, count: number, kind: MediaKi
   recoverStuckVariations()
   const db = getDb()
   // only: 이 조건에 맞는 사진만 (스하리 글의 유니폼 사진)
-  const candidates = listUsableAssets(kind).filter((a) => !only || only(a))
+  const candidates = listUsableAssets(kind).filter((a) => freshScene(a) && (!only || only(a)))
   const ready = await Promise.all(candidates.map((a) => kind === 'image' ? variationPath(a.path) : Promise.resolve(null)))
   const ordered = priorityFirst([...candidates.filter((_, i) => ready[i]), ...candidates.filter((_, i) => !ready[i])])
   return db.transaction(() => {

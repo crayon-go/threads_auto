@@ -110,6 +110,11 @@ export type Settings = {
   variation_gap_max: number
   /** 간격 없이 한 장이 끝나면 바로 다음 장을 넣는다 */
   variation_continuous: boolean
+  /**
+   * 페르소나를 바꾼 시각 (ISO UTC). 이보다 앞의 글·답글은 최근 글·반응 좋은 글·최근 답글로 프롬프트에 넣지 않는다
+   * (2026-12-13 대개편 — 승무원 시절 글이 새 아빠 페르소나 글의 본보기로 들어갔다). 비어 있으면 거르지 않는다.
+   */
+  persona_since: string
   /** 글 생성기가 최근에 고른 소재 영역 (JSON 배열, 최근 것이 앞). 같은 영역이 연달아 나오지 않게 쉰다 */
   recent_topic_areas: string
   threads_access_token: string
@@ -236,6 +241,7 @@ export const DEFAULT_SETTINGS: Settings = {
   variation_gap_max: 15,
   variation_continuous: false,
   recent_topic_areas: '',
+  persona_since: '',
   threads_access_token: '',
   threads_user_id: '',
   threads_username: '',
