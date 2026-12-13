@@ -153,6 +153,16 @@ it('passes replies a person declined, with their reasons, only when there are so
   expect(plain).not.toContain('declined')
 })
 
+it('tells a rewrite what the last draft was flagged for (2026-12-13)', async () => {
+  await generateReplyText({ ...input, rewrite: { text: '그건 이렇게 하면 돼', reason: '반말로 썼습니다.' } })
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(prompt).toContain('다시 쓰는 답글이다')
+  expect(prompt).toContain('"그건 이렇게 하면 돼"')
+  expect(prompt).toContain('반말로 썼습니다.')
+  await generateReplyText(input)
+  expect(fake.ai.mock.calls[1][0]).not.toContain('다시 쓰는 답글이다')
+})
+
 it('looks at the photo a comment came with, and answers a photo-only comment', async () => {
   const image = { base64: 'aGVsbG8=', mediaType: 'image/jpeg' as const }
   expect(await generateReplyText({ ...input, replyText: '', media: { label: '사진', image } })).toMatchObject({ ok: true })

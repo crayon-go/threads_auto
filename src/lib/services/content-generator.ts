@@ -1841,6 +1841,8 @@ export type ReplyDraftInput = {
    * - close: 내가 되물은 데에 상대가 답했다. 받아서 마무리하고 다시 묻지 않는다 (왕복은 두 번까지)
    */
   turn?: 'ask' | 'close'
+  /** 자동 게시 경로에서 검토 사유가 붙은 직전 초안 — 그 점을 고쳐 다시 쓴다 (2026-12-13 사용자: 승인 안 하니 알아서 다시 쓰게) */
+  rewrite?: { text: string; reason: string }
 }
 
 export type DeclinedReply = { comment: string; reply: string; reason: string }
@@ -1964,6 +1966,10 @@ export async function generateReplyText(
   }
   if (input.declined?.length) {
     parts.push('- declined 는 사람이 거절한 내 답글과 그 사유다. reason 이 지적한 점을 피하고, 그 답글의 문장이나 패턴을 따라 쓰지 않는다.')
+  }
+  if (input.rewrite) {
+    parts.push(`- **다시 쓰는 답글이다.** 직전 초안 ${JSON.stringify(input.rewrite.text.slice(0, 300))} 은 이 이유로 걸렸다: ${input.rewrite.reason.slice(0, 400)}. ` +
+      '그 점을 고쳐 새로 쓴다. 고쳐서 자연스럽게 답하기 어렵거나 답할 내용이 없으면 action="skip" 을 고른다.')
   }
 
   // Provider omissions preserve a nonempty draft for review, never implicit approval.

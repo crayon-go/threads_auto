@@ -208,11 +208,33 @@ describe('manual reply approval protection', () => {
     expect(replies()[0]).toMatchObject({ status: 'approved', generated_by: 'ai', publish_requested_at: null })
   })
 
-  it('reply auto-publish still sends drafts with a review warning to the approval queue', async () => {
+  // 2026-12-13 사용자: 승인은 안 한다 — 검토 사유가 붙으면 알아서 다시 쓴다
+  it('reply auto-publish rewrites a flagged draft with the reason and approves the clean rewrite', async () => {
+    incoming()
+    generate.mockResolvedValueOnce({ ...generated, text: 'Flagged text', reviewReason: 'Synthetic review' })
+    expect(await draftPendingReplies(5, { autoPublish: true })).toEqual([expect.objectContaining({ ok: true })])
+    expect(generate).toHaveBeenCalledTimes(2)
+    expect(generate.mock.calls[1][0]).toMatchObject({ rewrite: { text: 'Flagged text', reason: 'Synthetic review' } })
+    expect(replies()).toHaveLength(1)
+    expect(replies()[0]).toMatchObject({ status: 'approved', text: generated.text, error: null })
+  })
+
+  it('reply auto-publish skips the comment when every rewrite is still flagged, instead of queueing it', async () => {
+    const id = incoming()
+    generate.mockResolvedValue({ ...generated, reviewReason: 'Synthetic review' })
+    const [result] = await draftPendingReplies(5, { autoPublish: true })
+    expect(result).toMatchObject({ ok: false, skipped: true })
+    expect(generate).toHaveBeenCalledTimes(3)
+    expect(replies()).toHaveLength(0)
+    expect(getReply(id)).toMatchObject({ status: 'ignored', skip_reason: expect.stringContaining('Synthetic review') })
+  })
+
+  it('drafts without auto-publish keep the review warning for a person', async () => {
     incoming()
     generate.mockResolvedValueOnce({ ...generated, reviewReason: 'Synthetic review' })
-    expect(await draftPendingReplies(5, { autoPublish: true })).toEqual([expect.objectContaining({ ok: true })])
-    expect(replies()[0]).toMatchObject({ status: 'pending', publish_requested_at: null })
+    expect(await draftPendingReplies(5)).toEqual([expect.objectContaining({ ok: true })])
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(replies()[0]).toMatchObject({ status: 'pending', error: '검토 필요: Synthetic review' })
   })
 
   it('a requested (manual) draft is never auto-published', async () => {

@@ -281,7 +281,7 @@ export function ScheduleForm({ settings: initialSettings, version: initialVersio
                   name="reply_auto_publish"
                   label="답글 자동 게시"
                   description={autoDraft
-                    ? '자동으로 만든 초안을 승인 없이, 오래된 댓글 순서대로 하나씩 올립니다. 앞 답글이 올라간 뒤 아래 간격에서 무작위로 쉬고 다음 답글을 올립니다. 검토 경고가 붙은 초안은 승인 큐로 갑니다.'
+                    ? '자동으로 만든 초안을 승인 없이, 오래된 댓글 순서대로 하나씩 올립니다. 앞 답글이 올라간 뒤 아래 간격에서 무작위로 쉬고 다음 답글을 올립니다. 검토 경고가 붙으면 두 번까지 다시 쓰고, 그래도 걸리면 그 댓글은 건너뜁니다.'
                     : '초안 자동 생성을 켜야 동작합니다.'}
                   checked={autoPublish}
                   onCheckedChange={(on) => {

@@ -828,6 +828,9 @@ export function conversationHistory(reply: IncomingReplyRow): { from: 'me' | 'th
   return chain.reverse().map(({ from, text }) => ({ from, text }))
 }
 
+/** 자동 게시 경로에서 검토 사유가 붙은 답글을 다시 쓰는 횟수 */
+export const REPLY_REWRITES = 2
+
 export type DraftReplyResult =
   | { ok: true; postId: number; text: string; mocked: boolean; reviewReason?: string }
   | { ok: false; error: string; skipped?: boolean; postId?: number }
@@ -935,7 +938,7 @@ export async function draftReplyFor(
   const media = hasCommentMedia(reply.media_type)
     ? { label: commentMediaLabel(reply.media_type)!, image: await (await import('@/lib/media/comment-image')).commentImageInput(reply.media_url) }
     : undefined
-  const gen = await generateReplyText({
+  const input = {
     rootText: root.text,
     rootKind: root.kind,
     replyText: reply.text ?? '',
@@ -947,7 +950,18 @@ export async function draftReplyFor(
     media,
     commentedAt: reply.timestamp ?? reply.fetched_at,
     turn: replyTurn(level, reply.text ?? '', history),
-  })
+  }
+  let gen = await generateReplyText(input)
+  // 자동 게시 경로에서는 사람이 승인하지 않는다 (2026-12-13 사용자) — 검토 사유가 붙으면 그 사유를 알려 주고 다시 쓰게 한다.
+  // 그래도 걸리면 승인 대기로 쌓아 두지 않고 이 댓글은 건너뛴다.
+  const unattended = !opts.forceStatus && opts.autoPublish === true
+  for (let attempt = 0; unattended && gen.ok && !gen.skip && !gen.mocked && gen.reviewReason && attempt < REPLY_REWRITES; attempt++) {
+    logInfo('replies', '검토 사유가 있어 답글을 다시 씁니다', { replyId, attempt: attempt + 1, reason: gen.reviewReason })
+    gen = await generateReplyText({ ...input, rewrite: { text: gen.text, reason: gen.reviewReason } })
+  }
+  if (unattended && gen.ok && !gen.skip && !gen.mocked && gen.reviewReason) {
+    gen = { ok: true, text: '', mocked: false, skip: true, reason: `${REPLY_REWRITES}번 다시 써도 고치지 못해 답글을 달지 않습니다: ${gen.reviewReason}`.slice(0, 500) }
+  }
   if (!gen.ok && gen.outcome !== 'unknown' && gen.outcome !== 'invalid_output') return { ok: false, error: gen.error }
   const inspectionError = gen.ok ? '' : `Claude ${gen.outcome}: ${gen.error} 자동 재시도를 중단했습니다. 비용이 발생했을 수 있습니다. 빈 답글을 직접 작성하거나 초기화한 뒤 다시 생성을 요청하세요.`
 
