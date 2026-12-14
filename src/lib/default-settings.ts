@@ -22,8 +22,8 @@ export type Settings = {
   question_every_days: number
   question_count: number
   /**
-   * 쿠팡파트너스 상품글 — `coupang_every_days` 일에 `coupang_count` 개 (일수 0 이면 끈다). 하루 글 수 안에서 놓고,
-   * 많이 보는 시간대에 먼저 놓는다 (coupang/timing.ts). 2026-11-17 사용자: 글 비율(N개 중 1개)은 바꾼 개수가 바로
+   * 쿠팡파트너스 상품글 — `coupang_every_days` 일에 `coupang_count` 개 (일수 0 이면 끈다). 일상글과 따로 세고,
+   * 게시 시간대 전체에 일상글 사이사이로 고르게 놓는다 (2026-12-14). 2026-11-17 사용자: 글 비율(N개 중 1개)은 바꾼 개수가 바로
    * 반영되지 않아서 날짜 기준으로 바꿨다. 나누는 방식은 planner.ts coupangShare.
    */
   coupang_every_days: number

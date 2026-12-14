@@ -5,13 +5,12 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from './setup'
 
-// 적극 전략 (2026-12-03): ② 쿠팡글에 사진, ① 일반글 밑 관련 링크, ③ 클릭률, ④ 선물 시기.
+// 적극 전략 (2026-12-03): ② 쿠팡글에 사진, ① 일반글 밑 관련 링크, ③ 클릭률, ④ 선물 시기(2026-12-14 에 뺐다).
 // 2026-12-13 대개편: ② 는 패션 글의 모델 사진에서 모든 쿠팡글의 후킹 이미지로, ③ 의 패션 몫 자동 조정은 없앴다
 const mocks = vi.hoisted(() => ({ structured: vi.fn(), requestPublish: vi.fn(() => ({ ahead: 0 })) }))
 vi.mock('@/lib/clients/claude', () => ({ isClaudeConfigured: () => true, generateStructured: mocks.structured, withRetry: (fn: () => unknown) => fn() }))
 vi.mock('@/lib/services/background-work', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/services/background-work')>()), requestPublish: mocks.requestPublish }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
-vi.mock('@/lib/coupang/weather', () => ({ seoulWeather: async () => null }))
 // 상품 사진 파일은 이 테스트의 임시 폴더에만 쓴다 — 실제 파일 시스템을 쓴다
 vi.mock('node:fs/promises', async () => vi.importActual('node:fs/promises'))
 // 후킹 이미지는 setHookImageMaker 로 가짜를 꽂는다 — 진짜 이미지 편집 준비는 부르지 않는다
@@ -22,7 +21,6 @@ const report = await import('@/lib/coupang/report')
 const { ensureRelatedLink, relatedSubId } = await import('@/lib/coupang/related')
 const { pickHook } = await import('@/lib/coupang/picker')
 const { setHookImageMaker } = await import('@/lib/coupang/hook-image')
-const { seasonalNotes } = await import('@/lib/coupang/season')
 const { createDraft } = await import('@/lib/services/composer')
 const { getPost, getPostMedia } = await import('@/lib/services/queue')
 const { mediaBindingError } = await import('@/lib/services/media-bindings')
@@ -229,23 +227,8 @@ describe('③ click rates', () => {
   })
 })
 
-describe('④ the gift season', () => {
-  it('knows the year-end party and winter trip seasons', () => {
-    const notes = seasonalNotes('2026-12-05')
-    expect(notes.some((n) => n.startsWith('연말 모임·송년회'))).toBe(true)
-    expect(seasonalNotes('2027-01-20').some((n) => n.startsWith('겨울방학·연말연시'))).toBe(true)
-    // 12/13 개편: 의류는 고르지 않으니 시기 힌트에도 옷차림을 넣지 않는다
-    expect(seasonalNotes('2026-12-05').some((n) => /룩|니트|원피스|겨울옷/.test(n))).toBe(false)
-    expect(seasonalNotes('2026-07-01').some((n) => n.includes('선물'))).toBe(false)
-  })
-
-  it('opens some coupang posts with a gift hook in gift season only — not if one of the last three had it', () => {
-    // 2026-12-13: 하루 10개라 셋에 하나보다 드물게 — 최근 세 글을 본다 (예전엔 두 글)
-    expect(pickHook([], () => 0, true)).toBe('gift')
-    expect(pickHook(['gift'], () => 0, true)).not.toBe('gift')
-    expect(pickHook(['relate', 'gift'], () => 0, true)).not.toBe('gift')
-    expect(pickHook(['relate', 'fact', 'gift'], () => 0, true)).not.toBe('gift')
-    expect(pickHook(['relate', 'fact', 'versus', 'gift'], () => 0, true)).toBe('gift')
-    for (let i = 0; i < 20; i++) expect(pickHook([], () => i / 20, false)).not.toBe('gift')
+describe('④ no gift season', () => {
+  it('never picks a gift hook — weather and season are not looked at any more (2026-12-14)', () => {
+    for (let i = 0; i < 20; i++) expect(pickHook([], () => i / 20)).not.toBe('gift')
   })
 })

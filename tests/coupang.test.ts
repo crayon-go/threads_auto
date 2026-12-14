@@ -12,13 +12,10 @@ vi.mock('@/lib/services/background-work', async (importOriginal) => ({
   requestPublish: mocks.requestPublish,
 }))
 vi.mock('@/lib/activity-log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
-vi.mock('@/lib/coupang/weather', () => ({ seoulWeather: async () => '서울 · 오늘 비, 3~9도, 비 올 확률 80%' }))
 // 후킹 이미지(hook-image.ts)가 가져오는 이미지 편집 준비 — 이 파일의 상품에는 사진이 없어 부르지 않는다
 vi.mock('@/lib/media/image-prep', () => ({ prepareForImageEdit: async () => { throw new Error('이미지 편집은 이 테스트에서 부르지 않는다') } }))
 
 const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
-const { peakLabel, pickCoupangMinutes } = await import('@/lib/coupang/timing')
-const { seasonalNotes } = await import('@/lib/coupang/season')
 const { setSettings } = await import('@/lib/settings')
 const { ANGLE_SHARE, COUPANG_ANGLES, COUPANG_HOOKS, COUPANG_HOOK_KEYS, blockedTitle, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
 const sharp = (await import('sharp')).default
@@ -82,18 +79,38 @@ describe('daily plan', () => {
   const plan = () => (db.prepare("SELECT kind, scheduled_at FROM posts WHERE type='post' ORDER BY scheduled_at").all() as { kind: string | null; scheduled_at: string }[])
     .map((r) => ({ kind: r.kind, minute: minuteOf(r.scheduled_at) }))
 
-  it('puts the coupang share in the hours people shop most and places the normal posts on top of it', async () => {
-    // 2026-01-15 목요일 00:05 KST — 일상글 6개 + 쿠팡글 1일에 2개.
-    // 2026-12-13 대개편: 하루 글 수는 일상글 수다 — 쿠팡글은 그 안에서 자리를 빼지 않고 따로 놓는다 (feed-cap.ts)
-    vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
-    setSettings({ posts_per_day_min: 6, posts_per_day_max: 6, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 1, coupang_count: 2, last_planned_date: '' })
+  it('spreads ten coupang posts evenly from 07:00 to 24:00 between the normal posts (2026-12-14)', async () => {
+    // 사용자: "점심이랑 저녁에 몰려 있다, 아침 7시부터 밤 12시까지 골고루". 하루 글 수는 일상글 수, 쿠팡글은 따로 (feed-cap.ts)
+    for (let day = 0; day < 20; day++) {
+      db.exec('DELETE FROM posts')
+      vi.setSystemTime(new Date(Date.parse('2026-01-14T15:05:00Z') - day * 86_400_000))
+      setSettings({ posts_per_day_min: 2, posts_per_day_max: 2, active_hours_start: 7, active_hours_end: 24, min_gap_minutes: 60,
+        coupang_every_days: 1, coupang_count: 10, evening_slot: true, last_planned_date: '' })
+      await planToday()
+      const rows = plan()
+      expect(rows).toHaveLength(12)
+      expect(rows.filter((r) => r.kind === null)).toHaveLength(2)
+      const coupang = rows.filter((r) => r.kind === 'coupang').map((r) => r.minute)
+      expect(coupang).toHaveLength(10)
+      // 아침부터 밤까지 — 첫 쿠팡글은 10시 전, 마지막은 21:30 뒤, 쿠팡글 사이가 6시간 넘게 비지 않고 3시간에 셋 넘게 몰리지 않는다
+      expect(coupang[0]).toBeLessThan(10 * 60)
+      expect(coupang.at(-1)!).toBeGreaterThan(21 * 60 + 30)
+      for (let i = 1; i < coupang.length; i++) expect(coupang[i] - coupang[i - 1]).toBeLessThanOrEqual(6 * 60)
+      for (let from = 7 * 60; from < 24 * 60; from += 60) expect(coupang.filter((m) => m >= from && m < from + 180).length).toBeLessThanOrEqual(3)
+      const minutes = rows.map((r) => r.minute)
+      for (let i = 1; i < minutes.length; i++) expect(minutes[i] - minutes[i - 1]).toBeGreaterThanOrEqual(60)
+    }
+  })
+
+  it('keeps room for normal posts when the plan starts late — not all coupang (2026-12-14)', async () => {
+    // 19:49 KST 에 켰더니 남은 네 자리가 모두 쿠팡글이었다
+    vi.setSystemTime(new Date('2026-01-15T10:49:00Z'))
+    setSettings({ posts_per_day_min: 2, posts_per_day_max: 2, active_hours_start: 7, active_hours_end: 24, min_gap_minutes: 60,
+      coupang_every_days: 1, coupang_count: 10, evening_slot: true, last_planned_date: '' })
     await planToday()
     const rows = plan()
-    expect(rows).toHaveLength(8)
-    expect(rows.filter((r) => r.kind === null)).toHaveLength(6)
-    const coupang = rows.filter((r) => r.kind === 'coupang')
-    expect(coupang).toHaveLength(2)
-    expect(coupang.every((r) => peakLabel(r.minute, false) !== null)).toBe(true)
+    expect(rows.filter((r) => r.kind === null)).toHaveLength(2)
+    expect(rows.filter((r) => r.kind === 'coupang').length).toBeGreaterThanOrEqual(1)
   })
 
   describe('coupang share', () => {
@@ -165,24 +182,6 @@ describe('daily plan', () => {
     })
   })
 
-  it('can place two coupang posts back to back when the big windows are all that is left', () => {
-    const minutes = pickCoupangMinutes({
-      count: 3, weekend: false, earliest: 19 * 60, latest: 23 * 60 - 1, random: () => 0,
-      fits: (m, chosen) => chosen.every((c) => Math.abs(c - m) >= 30),
-    })
-    expect(minutes).toEqual([19 * 60, 21 * 60, 21 * 60 + 30])
-  })
-
-  it('leans coupang posts toward daytime — a one-coupang weekday mostly lands at lunch or in the afternoon', () => {
-    const pick = (random?: () => number) => pickCoupangMinutes({ count: 1, weekend: false, earliest: 8 * 60, latest: 23 * 60 - 1, random, fits: () => true })[0]
-    // 같은 수가 나오면 맨 앞(점심) 창
-    expect(pick(() => 0)).toBe(11 * 60 + 30)
-    let day = 0
-    for (let i = 0; i < 2000; i++) if (pick() < 17 * 60) day++
-    expect(day / 2000).toBeGreaterThan(0.65)
-    expect(day / 2000).toBeLessThan(0.9)
-  })
-
   it('does nothing for coupang when switched off', async () => {
     vi.setSystemTime(new Date('2026-01-14T15:05:00Z'))
     setSettings({ posts_per_day_min: 3, posts_per_day_max: 3, active_hours_start: 8, active_hours_end: 23, min_gap_minutes: 60, coupang_every_days: 0, last_planned_date: '' })
@@ -190,11 +189,6 @@ describe('daily plan', () => {
     expect(plan().map((r) => r.kind)).toEqual([null, null, null])
   })
 
-  it('knows the season people are shopping for', () => {
-    expect(seasonalNotes('2026-11-20').join(' ')).toContain('김장철')
-    expect(seasonalNotes('2026-07-01').join(' ')).toContain('장마')
-    expect(seasonalNotes('2027-01-20').join(' ')).toContain('설 연휴')
-  })
 })
 
 describe('picking a product', () => {
@@ -272,7 +266,7 @@ describe('picking a product', () => {
 
   it('rotates the opening hook, keeps the gift hook for gift season, and avoids the last two hooks', () => {
     // 2026-12-13 대개편: 딸아빠 순간·비교표 아빠를 넣었다
-    expect(COUPANG_HOOK_KEYS).toEqual(['relate', 'dad', 'spec', 'fact', 'confess', 'versus', 'gift'])
+    expect(COUPANG_HOOK_KEYS).toEqual(['relate', 'dad', 'spec', 'fact', 'confess', 'versus'])
     const picked = new Set(Array.from({ length: 20 }, (_, i) => pickHook([], () => i / 20)))
     expect([...picked].sort()).toEqual(['confess', 'dad', 'fact', 'relate', 'spec', 'versus'])
     for (let i = 0; i < 20; i++) expect(['relate', 'fact']).not.toContain(pickHook(['relate', 'fact', 'versus'], () => i / 20))
@@ -508,7 +502,10 @@ describe('coupang posts', () => {
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
     const slot = slotAt(20)
     expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
-    expect(mocks.structured.mock.calls[0][0]).toContain('오늘 비, 3~9도')
+    // 2026-12-14: 날씨·시기는 보지 않는다 — 시간대만
+    const keywordPrompt = mocks.structured.mock.calls[0][0] as string
+    expect(keywordPrompt).toContain('## 지금 상황')
+    expect(keywordPrompt).not.toMatch(/날씨:|시기:/)
     expect(getPost(slot.id)).toMatchObject({ status: 'pending', kind: 'coupang', generation_token: null, scheduled_at: slot.scheduled_at })
 
     // 일반글과 같은 규칙 — 자동 게시 모드면 승인 없이 예약 시각에 올라간다
@@ -543,7 +540,7 @@ describe('coupang posts', () => {
     expect(await refreshStaleAutoPosts()).toBeNull()
     expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('냉동 소곱창') })
 
-    // 08:10 — 지금 날씨에 맞는 상품으로 다시 골라 승인까지 한다. 오늘 쿠팡 자리 하나를 대신해 하루 글 수를 지킨다
+    // 08:10 — 지금 시각에 맞는 상품으로 다시 골라 승인까지 한다. 오늘 쿠팡 자리 하나를 대신해 하루 글 수를 지킨다
     vi.setSystemTime(new Date('2026-11-10T23:10:00Z'))
     const todaySlot = slotAt(240)
     aiAnswers(0)

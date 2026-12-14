@@ -7,7 +7,8 @@
  *
  * 후보는 두 군데서 모은다.
  * 1. 쿠팡 베스트 목록 — 골드박스(오늘의 특가)·출산유아동 베스트·식품 베스트 (순위가 곧 판매량)
- * 2. AI 가 지금 계절·날씨·생활 흐름과 이번 방향에 맞춰 고른 검색어로 쿠팡에서 검색한 결과
+ * 2. AI 가 이번 방향에 맞춰 고른 검색어(요즘 많이 사고 많이 누르는 것)로 쿠팡에서 검색한 결과
+ *    날씨·시기는 보지 않는다 (2026-12-14 사용자: 별로 상관없다 — 개편 때 정한 방향·많이 팔리는 것만)
  * 둘 다 품절·성인·가격대 밖·효능을 말하게 되는 상품·의류·생활용품을 뺀다.
  * 3. 많이 팔린 순서로 줄 세워 후보 사진과 함께 AI 에게 보여 주고, AI 가 하나를 고르며 같은 호출에서 글과 후킹 이미지 구상을 쓴다
  * 4. 고른 상품의 단축 링크를 만든다 (이미지는 posts.ts 가 hook-image.ts 로 만든다)
@@ -23,7 +24,6 @@ import { usesBanmal } from '@/lib/services/content-quality'
 import { getPersona, personaPrompt, personaSince } from '@/lib/services/persona'
 import { seoulDateKey, seoulParts } from '@/lib/time'
 import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
-import { seasonalNotes, timeOfDayNote } from './season'
 import { GOLDBOX_PAGE } from './open-api'
 import { COUPANG_ANGLES, type CoupangAngle } from './angles'
 
@@ -76,7 +76,7 @@ export type CoupangPick = {
 export const COUPANG_HOOKS = {
   relate: {
     label: '공감 질문',
-    guide: '첫 줄은 이 상품이 풀어 주는 불편을 겪는 사람에게 던지는 공감 질문이다 (예: "새벽 수유하고 나면 손목부터 시큰한 분 저만 아니죠", "퇴근하고 아기 재우면 밤 11시인 집 손"). 날씨·시기는 이 질문 안에 녹인다.',
+    guide: '첫 줄은 이 상품이 풀어 주는 불편을 겪는 사람에게 던지는 공감 질문이다 (예: "새벽 수유하고 나면 손목부터 시큰한 분 저만 아니죠", "퇴근하고 아기 재우면 밤 11시인 집 손").',
   },
   dad: {
     label: '딸아빠 순간',
@@ -98,26 +98,15 @@ export const COUPANG_HOOKS = {
     label: '비교·선택',
     guide: '첫 줄은 두 선택지를 놓고 묻는 질문이다 (예: "배달 vs 밀키트, 아기 재우고 먹을 땐 뭐가 나을까요"). 본문에서 이 상품 쪽 장점을 짧게 말하고, 끝에서 사람들 생각을 묻는다.',
   },
-  // 2026-12-03 적극 전략 ④ — 선물 글은 받는 사람이 아니라 사는 사람이 누른다. 선물 시기(계절 달력에 '선물' 이 있을 때)에만 쓴다
-  gift: {
-    label: '선물 고르기',
-    guide: '첫 줄은 누군가에게 줄 선물을 고르는 고민이다 (예: "출산한 친구 선물 뭐가 제일 반가울까요", "연말에 장인어른 선물 고민 중이에요"). ' +
-      '본문에서 이 상품이 선물로 왜 괜찮은지 짧게 말하고(받는 사람이 부담 없는지, 실용적인지), 끝에서 사람들은 뭘 주는지 묻는다. 가격 숫자는 쓰지 않는다.',
-  },
 } as const
 
 export type CoupangHook = keyof typeof COUPANG_HOOKS
 export const COUPANG_HOOK_KEYS = Object.keys(COUPANG_HOOKS) as CoupangHook[]
 
-/**
- * 이번 글의 훅. 선물 고르기는 선물 시기에만. 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다.
- * 선물 시기에는 최근 세 글에 선물 훅이 없으면 선물 훅을 쓴다 — 하루 10개라 셋에 하나보다 드물게
- */
-export function pickHook(recentHooks: string[], random = Math.random, giftSeason = false): CoupangHook {
-  if (giftSeason && !recentHooks.slice(0, 3).includes('gift')) return 'gift'
-  const allowed = COUPANG_HOOK_KEYS.filter((h) => h !== 'gift')
-  const fresh = allowed.filter((h) => !recentHooks.slice(0, 2).includes(h))
-  const pool = fresh.length ? fresh : allowed
+/** 이번 글의 훅. 최근 두 글에 쓴 훅은 (남은 것이 있으면) 피한다 */
+export function pickHook(recentHooks: string[], random = Math.random): CoupangHook {
+  const fresh = COUPANG_HOOK_KEYS.filter((h) => !recentHooks.slice(0, 2).includes(h))
+  const pool = fresh.length ? fresh : COUPANG_HOOK_KEYS
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))]
 }
 
@@ -196,21 +185,28 @@ export function popularity(p: CoupangProduct, best?: { rank: number }): number {
 
 type Recent = { keywords: string[]; titles: string[]; ids: Set<number>; hooks: string[]; openers: string[]; closers: string[] }
 
-/** 상품을 고를 때 보는 지금 상황 — 날짜·시기, 날씨, 글이 올라갈 시간대 */
-export type PickContext = { postAt: Date; weather: string | null }
+/** 상품을 고를 때 보는 지금 상황 — 글이 올라갈 요일·시간대만 (날씨·시기는 2026-12-14 에 뺐다) */
+export type PickContext = { postAt: Date }
+
+/** 글이 올라갈 시간대에 사람들이 하고 있을 일 — 글의 첫 상황을 잡는 데 쓴다 */
+export function timeOfDayNote(minuteOfDay: number, weekend: boolean): string {
+  const hour = Math.floor(minuteOfDay / 60)
+  if (hour < 10) return weekend ? '주말 아침 — 늦잠 자고 느긋하게 폰 보는 시간' : '아침 출근길 — 짧게 훑어보는 시간'
+  if (hour < 14) return weekend ? '주말 낮 — 외출 준비나 집안일 하는 시간' : '점심시간 — 밥 먹으며 폰 보는 시간'
+  if (hour < 18) return weekend ? '주말 오후 — 나들이·카페 시간' : '오후 업무 중 — 잠깐 쉬는 시간'
+  if (hour < 21) return '퇴근 뒤 저녁 — 저녁 먹고 쉬는 시간'
+  return '밤 — 씻고 누워서 폰 보며 장바구니를 채우는 시간'
+}
 
 export function situation(ctx: PickContext): string {
   const dayKey = seoulDateKey(ctx.postAt)
   const local = seoulParts(ctx.postAt)
   const weekday = new Date(`${dayKey}T12:00:00+09:00`).getUTCDay()
   const weekend = weekday === 0 || weekday === 6
-  const notes = seasonalNotes(dayKey)
   return [
     `## 지금 상황`,
-    `- 글이 올라가는 때: ${dayKey} (${'일월화수목금토'[weekday]}요일) ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')} — ${timeOfDayNote(local.hour * 60 + local.minute, weekend)}`,
-    ctx.weather ? `- 날씨: ${ctx.weather}` : '',
-    ...notes.map((n) => `- 시기: ${n}`),
-  ].filter(Boolean).join('\n')
+    `- 글이 올라가는 때: ${'일월화수목금토'[weekday]}요일 ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')} — ${timeOfDayNote(local.hour * 60 + local.minute, weekend)}`,
+  ].join('\n')
 }
 
 function recentPicks(): Recent {
@@ -290,7 +286,7 @@ const ANGLE_GUIDE: Record<CoupangAngle, string> = {
 /** 모든 방향에 걸리는 고르는 기준 */
 const KEYWORD_RULES = [
   '- 지금 사람들이 실제로 많이 사고 많이 누르는 것이 1순위다. 요즘 유행하는 것, 리뷰가 많이 쌓인 스테디셀러, SNS 에서 화제인 것',
-  '- 위 상황(계절, 날씨, 명절·연말·쇼핑 행사, 시간대)에 지금 당장 필요해지는 것이면 더 좋다 (밤이면 야식·안주, 주말이면 밀키트, 추우면 따뜻한 국물)',
+  '- 계절·날씨·명절 같은 시기는 따지지 않는다. 요즘 꾸준히 많이 팔리는 것이 먼저다 (2026-12-14 사용자)',
   '- 사진만 봐도 무엇인지 바로 알고 먹고 싶거나 갖고 싶어지는 것',
   '- 의류·신발·잡화, 세제·휴지·수납 같은 일반 생활용품은 고르지 않는다 (2026-12-13 사용자: 잘 안 본다)',
 ]
@@ -458,7 +454,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     situation(ctx),
     '',
     '리뷰가 많을수록, 쿠팡 검색 순위가 높을수록 많이 팔린 상품이다. [골드박스 특가]는 오늘 쿠팡이 크게 할인 중인 인기 상품, [○○ 베스트]는 그 분야에서 지금 가장 많이 팔리는 순위다. 수수료는 링크를 누른 사람이 24시간 안에 산 물건 전부에서 나온다 — 눌러 보고 싶어지는 상품이 가장 좋다.',
-    '이 계정을 보는 사람: 육아 중인 2030 부모, 곧 부모가 될 사람, 맞벌이 직장인, 야식·집밥·밀키트를 좋아하는 사람. 지금 시기에 맞고, 사진만 봐도 갖고 싶거나 먹고 싶어지고, 가격 부담이 적은 것을 우선한다.',
+    '이 계정을 보는 사람: 육아 중인 2030 부모, 곧 부모가 될 사람, 맞벌이 직장인, 야식·집밥·밀키트를 좋아하는 사람. 요즘 많이 팔리고, 사진만 봐도 갖고 싶거나 먹고 싶어지고, 가격 부담이 적은 것을 우선한다.',
     '의류·신발·잡화와 세제·휴지·수납 같은 일반 생활용품은 후보에 있어도 고르지 않는다.',
     '',
     '## 방향',
@@ -528,8 +524,8 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; weather?: string | null; subId?: string } = {}): Promise<CoupangPick> {
-  const ctx: PickContext = { postAt: opts.postAt ?? new Date(), weather: opts.weather ?? null }
+export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId?: string } = {}): Promise<CoupangPick> {
+  const ctx: PickContext = { postAt: opts.postAt ?? new Date() }
   const angle: CoupangAngle = opts.angle ?? pickAngle({ angles: recentAngleRows() })
   const recent = recentPicks()
   // 검색어를 못 정해도 베스트 목록에서 고를 수 있다 — 검색어 한 번 실패로 쿠팡글을 버리지 않는다.
@@ -581,8 +577,7 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const half = Math.ceil(PICK_RULES.shortlist / 2)
   const shortlist = [...fromSearch.slice(0, fromBest.length && fromSearch.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
     .slice(0, PICK_RULES.shortlist)
-  const giftSeason = seasonalNotes(seoulDateKey(ctx.postAt)).some((n) => n.includes('선물'))
-  const hook = pickHook(recent.hooks, Math.random, giftSeason)
+  const hook = pickHook(recent.hooks)
   // 후보 사진을 같이 보여 준다 — 후킹 이미지가 상품 사진에서 나오니 사진이 좋은 상품을 고르게
   const photos = await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] }))
   const chosen = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos)

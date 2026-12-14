@@ -2,8 +2,8 @@
  * 쿠팡글 — 상품 이야기 본글 + 대가성 문구와 쿠팡 링크를 단 이어쓰기 (2026-11-07 사용자 결정).
  *
  * 흐름
- * 1. 하루 계획(planner)이 사람들이 많이 보는 시간대(timing.ts)에 쿠팡글 슬롯(posts.kind='coupang')을 먼저 놓는다.
- * 2. 상품은 날씨·시기·올라갈 시간대를 보고 고른다 (picker.ts, season.ts, weather.ts).
+ * 1. 하루 계획(planner)이 일상글 사이사이에, 게시 시간대(07~24시) 전체에 고르게 쿠팡글 슬롯(posts.kind='coupang')을 놓는다.
+ * 2. 상품은 개편 때 정한 방향(육아·식품·술안주·셰프/밀키트·특가)에서 많이 팔리고 많이 누를 만한 것으로 고른다 (picker.ts).
  * 3. 예정 시각이 다가오면 fillCoupangSlot 이 상품을 고르고 본문을 쓴다. 승인 여부는 일반글과 같은 '자동 게시 모드' 를 따른다
  *    (2026-11-10 사용자: 게시글 자동화가 켜져 있고 쿠팡글 비율이 있으면 알아서 — 처음엔 승인 큐를 거쳤다).
  *    쿠팡 메뉴에서 직접 만들거나 다른 상품으로 바꾼 글은 일반글의 직접 만든 글처럼 승인을 거친다.
@@ -25,7 +25,6 @@ import { openCoupangClient, type CoupangClient } from './partners'
 import { makeHookImage } from './hook-image'
 import { bindCoupangPhoto, prepareCoupangPhoto, removeFiles, type PreparedPhoto } from './photo'
 import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
-import { seoulWeather } from './weather'
 
 /** 쿠팡파트너스 링크 생성 화면 '활동 시 주의 사항' 의 필수 문구 그대로 (사용자 선택: 공식 문구) */
 export const COUPANG_DISCLOSURE = '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.'
@@ -83,12 +82,10 @@ async function postPhoto(pick: CoupangPick): Promise<PreparedPhoto | null> {
 }
 
 async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId: string }): Promise<{ pick: CoupangPick; photo: PreparedPhoto | null }> {
-  // 날씨는 쿠팡에 묻기 전에 받는다 — 못 받으면 날씨 없이 고른다
-  const weather = await seoulWeather()
   const client = await openClient()
   let pick: CoupangPick
   try {
-    pick = await pickCoupangProduct(client, { ...opts, weather })
+    pick = await pickCoupangProduct(client, opts)
   } finally {
     await client.close().catch(() => {})
   }

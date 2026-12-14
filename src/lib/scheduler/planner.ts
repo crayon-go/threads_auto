@@ -2,7 +2,6 @@ import { logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { GENERATION_WINDOW } from '@/lib/scheduler/generation-window'
 import { createDraft } from '@/lib/services/composer'
-import { pickCoupangMinutes } from '@/lib/coupang/timing'
 import { MAX_COUPANG_PER_DAY } from '@/lib/feed-cap'
 import { getSettings, setSetting } from '@/lib/settings'
 import { parseDbTime, seoulDateKey, seoulToUtc, sqlTime, toIso } from '@/lib/time'
@@ -15,11 +14,6 @@ export const PLAN_BUFFER_MINUTES = GENERATION_WINDOW.leadMinutes
  */
 export const EVENING_SLOT = { from: 20 * 60, to: 22 * 60 + 30 } as const
 
-/** 한국 날짜가 토·일요일인지 */
-export function isWeekend(dayKey: string): boolean {
-  const day = new Date(`${dayKey}T12:00:00+09:00`).getUTCDay()
-  return day === 0 || day === 6
-}
 
 function randInt(min: number, max: number): number {
   return min + Math.floor(Math.random() * (max - min + 1))
@@ -238,20 +232,8 @@ export async function planToday(): Promise<void> {
     const need = Math.max(0, Math.min(target, max) - normalToday)
     const startMin = Math.max(startHour * 60, Math.ceil((now.getTime() - dayStart) / 60_000) + PLAN_BUFFER_MINUTES)
     const endMin = endHour * 60 - 1
-    // 쿠팡글은 사람들이 많이 볼 시간대(timing.ts)에 먼저 놓는다. 시간대 창은 하루 8자리 안팎이라 그보다 많으면 남은 쿠팡글을
-    // 하루에 고르게 펼친다 (22:30 까지, 모자라면 끝 시각까지). 그 다음 남은 자리를 일반글로 채운다
-    const gap = Math.max(1, gapMin)
     const coupangWanted = coupangShare({ everyDays: settings.coupang_every_days, count: settings.coupang_count, dayStart,
       todayCoupang: coupangToday, max: MAX_COUPANG_PER_DAY })
-    const peakCoupang = pickCoupangMinutes({
-      count: coupangWanted,
-      weekend: isWeekend(dayKey),
-      earliest: startMin,
-      latest: endMin,
-      fits: (minute, chosen) => [...taken, ...chosen].every((t) => Math.abs(t - minute) >= gap),
-    })
-    const coupangMinutes = [...peakCoupang, ...pickSpreadMinutes({ startMin, endMin: Math.min(endMin, EVENING_SLOT.to), lateEndMin: endMin,
-      count: coupangWanted - peakCoupang.length, gapMin, taken: [...taken, ...peakCoupang] })].sort((a, b) => a - b)
     // 저녁 고정 자리 (2026-11-19 사용자) — 20~24시 글이 댓글이 가장 많았다. 일반글이 저녁 창에
     // 하나도 없으면 일반글 한 자리를 먼저 거기에 놓는다. 쿠팡글은 반응이 적어 세지 않는다
     const normalCount = need
@@ -267,7 +249,7 @@ export async function planToday(): Promise<void> {
         endMin: Math.min(endMin, EVENING_SLOT.to),
         count: 1,
         gapMin,
-        taken: [...taken, ...coupangMinutes],
+        taken,
       })
       : []
     // 나머지 일반글은 하루에 고르게, 22:30 까지 (저녁 고정 자리와 같은 이유 — 그 뒤 글은 답글이 아침까지 밀린다)
@@ -275,11 +257,15 @@ export async function planToday(): Promise<void> {
       startMin,
       count: normalCount - eveningMinutes.length,
       gapMin,
-      taken: [...taken, ...coupangMinutes, ...eveningMinutes],
+      taken: [...taken, ...eveningMinutes],
     }
     const normalMinutes = [...eveningMinutes, ...(settings.spread_slots
       ? pickSpreadMinutes({ ...rest, endMin: Math.min(endMin, EVENING_SLOT.to), lateEndMin: endMin })
       : pickSlotMinutes({ ...rest, endMin }))]
+    // 쿠팡글은 일상글 사이사이에, 게시 시간대(07~24시) 전체에 고르게 (2026-12-14 사용자: "점심이랑 저녁에 몰려 있다,
+    // 아침 7시부터 밤 12시까지 골고루"). 일상글을 먼저 놓는다 — 늦게 켠 날 남은 자리가 모두 쿠팡글이 되지 않게
+    const coupangMinutes = pickSpreadMinutes({ startMin, endMin, lateEndMin: endMin, count: coupangWanted, gapMin,
+      taken: [...taken, ...normalMinutes] })
     // 일반글 자리마다 사진·질문 표시 — 'N일에 M개' 몫을 고르게 나눈다
     const plain = [...normalMinutes].sort((a, b) => a - b)
     const todayCount = (flag: SlotFlag) => (db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE type='post' AND status<>'rejected' AND text<>''

@@ -300,7 +300,7 @@ describe('logical archive', () => {
     const originalPost = post(published)
     const originalFiles = new Map(mock.files)
     const variants = db.prepare('SELECT * FROM media_variants').all()
-    expect(await manager.trashAsset(id)).toEqual({ ok: true, message: '삭제했습니다. 삭제함에서 복원하거나 완전히 지울 수 있습니다.' })
+    expect(await manager.trashAsset(id)).toEqual({ ok: true, message: '삭제했습니다.' })
     expect(asset(id).deleted_at).not.toBeNull()
     expect(attachments(published)).toEqual(history)
     expect(post(published)).toEqual(originalPost)

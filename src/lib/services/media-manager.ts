@@ -455,8 +455,8 @@ export async function trashAsset(assetId: number): Promise<{ ok: boolean; messag
       status=CASE WHEN status='reserved' THEN 'inbox' ELSE status END,
       used_by_post_id=CASE WHEN status='reserved' THEN NULL ELSE used_by_post_id END
       WHERE id=? AND deleted_at IS NULL`).run(assetId)
-    logInfo('media', `삭제(삭제함으로 이동): ${asset.filename}. 원본과 변형 파일은 보존합니다.`)
-    return { ok: true, message: '삭제했습니다. 삭제함에서 복원하거나 완전히 지울 수 있습니다.' }
+    // 삭제함이 없어졌다(2026-12-13) — 부르는 쪽이 곧바로 파일까지 지우고 한 줄로 남긴다
+    return { ok: true, message: '삭제했습니다.' }
   })()
 }
 
