@@ -5,7 +5,7 @@ import { ContentFilterError, editImage, isAbortError, isAzureImageConfigured } f
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, prepareForImageEdit, prepareImage, readImageInfoWithDigest } from '@/lib/media/image-prep'
-import { GENERATED_DIR, GENERATED_DIRS, generatedDir, isInsideMedia } from '@/lib/media/paths'
+import { GENERATED_DIR, GENERATED_DIRS, isInsideMedia } from '@/lib/media/paths'
 import { refinePrompt, withRealismGuard } from '@/lib/media/refine'
 import { IMAGE_MAX_BYTES, IMAGE_MAX_WIDTH } from '@/lib/media/spec'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
@@ -241,7 +241,7 @@ export async function ensureVariation(
       assertCurrent()
       const { ext, sha256: hash } = await verifyImage(fitted.path)
       assertCurrent()
-      const outDir = generatedDir('inbox')
+      const outDir = GENERATED_DIR
       await fs.mkdir(outDir, { recursive: true })
       const finalPath = path.join(outDir, `asset-${snapshot.id}-${sourceHash}-${hash}-${randomUUID()}.${ext}`)
       await fs.rename(fitted.path, finalPath)
@@ -373,7 +373,7 @@ export async function applyOriginalCopy(asset: MediaAssetRow): Promise<Variation
     const fitted = await prepareImage(input, staging, { reencode: true })
     await checkFile(fitted.path, assertCurrent, staging)
     const { ext, sha256: hash } = await verifyImage(fitted.path)
-    const outDir = generatedDir('inbox')
+    const outDir = GENERATED_DIR
     await fs.mkdir(outDir, { recursive: true })
     const finalPath = path.join(outDir, `asset-${snapshot.id}-${sourceHash}-${hash}-original-${randomUUID()}.${ext}`)
     await fs.rename(fitted.path, finalPath)

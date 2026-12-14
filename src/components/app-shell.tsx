@@ -6,6 +6,7 @@ import { Suspense, useEffect, useState, type CSSProperties, type ReactNode } fro
 import {
   BarChart3,
   CalendarClock,
+  CheckCircle2,
   FileText,
   Images,
   Inbox,
@@ -79,8 +80,9 @@ const NAV_SECTIONS: { title?: string; color?: string; items: NavItem[] }[] = [
     title: '미디어',
     color: 'var(--chart-2)',
     items: [
-      // 2026-12-13 사용자: 하위 메뉴 없이 사진 하나 — 인물·격리·보관·삭제함은 없앴다
+      // 2026-12-14 사용자: 사진(media/inbox) · 업로드 완료(media/uploaded) — 인물·격리·보관·삭제함은 없앴다
       { href: '/media', label: '사진', icon: Images, count: 'total' },
+      { href: '/uploaded', label: '업로드 완료', icon: CheckCircle2, count: 'uploaded' },
       { href: '/studio', label: '이미지 생성', icon: Wand2 },
     ],
   },

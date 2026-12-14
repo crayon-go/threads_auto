@@ -82,6 +82,7 @@ export async function deletePhotosAction(ids: number[]): Promise<ActionResult> {
   }
   const r = await deletePhotos(ids)
   revalidatePath('/media')
+  revalidatePath('/uploaded')
   revalidatePath('/queue')
   return r.kept
     ? { ok: r.deleted > 0, message: `${r.deleted}장 삭제. ${r.kept}장은 게시 예정 글에 붙어 있거나 처리 중이라 남겼습니다.` }

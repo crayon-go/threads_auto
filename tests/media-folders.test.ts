@@ -23,14 +23,14 @@ vi.mock('@/lib/media/paths', async () => {
   return actual
 })
 
-const { organizeAsset } = await import('@/lib/services/media-folders')
+const { organizeAsset, organizeMediaFolders } = await import('@/lib/services/media-folders')
 const M = (...p: string[]) => path.join(ROOT, 'media', ...p)
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }))
 
 let seq = 0
-function photo(folder: 'inbox', opts: { post?: 'published' | 'approved' } = {}) {
+function photo(opts: { post?: 'published' | 'approved'; used?: boolean } = {}) {
   const n = ++seq
-  const src = M(folder, `photo-${n}.jpg`)
+  const src = M('inbox', `photo-${n}.jpg`)
   const variant = M('generated', `asset-${n}-legacy.jpg`)
   fs.mkdirSync(path.dirname(src), { recursive: true })
   fs.mkdirSync(path.dirname(variant), { recursive: true })
@@ -38,7 +38,7 @@ function photo(folder: 'inbox', opts: { post?: 'published' | 'approved' } = {}) 
   fs.writeFileSync(variant, `variant-${n}`)
   const sha = (s: string) => createHash('sha256').update(s).digest('hex')
   const id = Number(db.prepare(`INSERT INTO media_assets (filename, path, kind, bytes, status, subject, source_sha256)
-    VALUES (?, ?, 'image', 1, 'inbox', ?, ?)`).run(`photo-${n}.jpg`, src, folder === 'inbox' ? 'scene' : 'person', sha(`source-${n}`)).lastInsertRowid)
+    VALUES (?, ?, 'image', 1, ?, 'scene', ?)`).run(`photo-${n}.jpg`, src, opts.used ? 'used' : 'inbox', sha(`source-${n}`)).lastInsertRowid)
   const vid = Number(db.prepare(`INSERT INTO media_variants (asset_id, source_sha256, sha256, path, created_at) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z')`)
     .run(id, sha(`source-${n}`), sha(`variant-${n}`), variant).lastInsertRowid)
   db.prepare('UPDATE media_assets SET active_variant_id=? WHERE id=?').run(vid, id)
@@ -53,13 +53,14 @@ function photo(folder: 'inbox', opts: { post?: 'published' | 'approved' } = {}) 
 const assetPath = (id: number) => (db.prepare('SELECT path FROM media_assets WHERE id=?').get(id) as { path: string }).path
 const variantPath = (id: number) => (db.prepare('SELECT path FROM media_variants WHERE id=?').get(id) as { path: string }).path
 
+// 2026-12-14: 사진은 inbox 에 그대로 두고, Threads 에 올라간 사진만 media/uploaded 로. 게시용 사본은 media/.posting
 describe('사진 폴더 정리', () => {
-  it('moves a varied original to origin/<folder> and its old variant to generated/<folder>, with every DB path', async () => {
-    const p = photo('inbox', { post: 'published' })
+  it('moves a posted photo to uploaded/ and its old copy to .posting/, with every DB path', async () => {
+    const p = photo({ post: 'published', used: true })
     expect(await organizeAsset(p.id)).toBe('moved')
-    expect(assetPath(p.id)).toBe(M('origin', 'inbox', `photo-${p.n}.jpg`))
-    expect(variantPath(p.vid)).toBe(M('generated', 'inbox', `asset-${p.n}-legacy.jpg`))
-    expect(fs.readFileSync(M('origin', 'inbox', `photo-${p.n}.jpg`), 'utf8')).toBe(`source-${p.n}`)
+    expect(assetPath(p.id)).toBe(M('uploaded', `photo-${p.n}.jpg`))
+    expect(variantPath(p.vid)).toBe(M('.posting', `asset-${p.n}-legacy.jpg`))
+    expect(fs.readFileSync(M('uploaded', `photo-${p.n}.jpg`), 'utf8')).toBe(`source-${p.n}`)
     expect(fs.existsSync(p.src)).toBe(false)
     expect(fs.existsSync(p.variant)).toBe(false)
     // 올라간 글의 첨부 기록도 새 경로로
@@ -68,30 +69,50 @@ describe('사진 폴더 정리', () => {
     expect(await organizeAsset(p.id)).toBe('nothing')
   })
 
+  it('keeps a photo that has not gone up in inbox — only its stray copy moves', async () => {
+    const p = photo()
+    expect(await organizeAsset(p.id)).toBe('moved')
+    expect(assetPath(p.id)).toBe(p.src)
+    expect(fs.existsSync(p.src)).toBe(true)
+    expect(variantPath(p.vid)).toBe(M('.posting', `asset-${p.n}-legacy.jpg`))
+    expect(await organizeAsset(p.id)).toBe('nothing')
+  })
+
   it('does not move a photo attached to a post that has not gone up yet, or one being worked on', async () => {
-    const open = photo('inbox', { post: 'approved' })
+    const open = photo({ post: 'approved', used: true })
     expect(await organizeAsset(open.id)).toBe('skipped')
     expect(assetPath(open.id)).toBe(open.src)
     expect(fs.existsSync(open.src)).toBe(true)
     // 글이 올라가면 다음 정리에서 옮긴다
     db.prepare("UPDATE posts SET status='published' WHERE id=?").run(open.postId)
     expect(await organizeAsset(open.id)).toBe('moved')
+    expect(assetPath(open.id)).toBe(M('uploaded', `photo-${open.n}.jpg`))
 
-    const busy = photo('inbox')
+    const busy = photo({ used: true })
     db.prepare("UPDATE media_assets SET variation_token='other', variation_started_at='2026-01-15T12:00:00Z' WHERE id=?").run(busy.id)
     expect(await organizeAsset(busy.id)).toBe('skipped')
     expect(fs.existsSync(busy.src)).toBe(true)
   })
 
   it('finds a file that was moved right before the server stopped and fixes only the DB', async () => {
-    const p = photo('inbox')
-    fs.mkdirSync(M('origin', 'inbox'), { recursive: true })
-    fs.renameSync(p.src, M('origin', 'inbox', `photo-${p.n}.jpg`))
+    const p = photo({ used: true })
+    fs.mkdirSync(M('uploaded'), { recursive: true })
+    fs.renameSync(p.src, M('uploaded', `photo-${p.n}.jpg`))
     expect(await organizeAsset(p.id)).toBe('moved')
-    expect(assetPath(p.id)).toBe(M('origin', 'inbox', `photo-${p.n}.jpg`))
+    expect(assetPath(p.id)).toBe(M('uploaded', `photo-${p.n}.jpg`))
   })
 
-  it('leaves photos without any variant and studio files alone', async () => {
+  it('sweeps every posted photo still outside uploaded/, and nothing once they are there', async () => {
+    const a = photo({ used: true })
+    const b = photo()
+    db.prepare("UPDATE media_variants SET path=? WHERE id=?").run(M('.posting', `asset-${b.n}-legacy.jpg`), b.vid)
+    expect((await organizeMediaFolders()).moved).toBeGreaterThanOrEqual(1)
+    expect(assetPath(a.id)).toBe(M('uploaded', `photo-${a.n}.jpg`))
+    expect(assetPath(b.id)).toBe(b.src)
+    expect(await organizeMediaFolders()).toEqual({ moved: 0, skipped: 0 })
+  })
+
+  it('leaves inbox photos without any copy and studio files alone', async () => {
     const src = M('inbox', 'plain.jpg')
     fs.writeFileSync(src, 'plain')
     const id = Number(db.prepare(`INSERT INTO media_assets (filename, path, kind, bytes, status, subject) VALUES ('plain.jpg', ?, 'image', 1, 'inbox', 'scene')`).run(src).lastInsertRowid)

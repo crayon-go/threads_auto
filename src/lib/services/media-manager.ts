@@ -6,7 +6,7 @@ import { logError, logInfo, logWarn } from '@/lib/activity-log'
 import { getDb } from '@/lib/db'
 import { fileDigest } from '@/lib/media/file-hash'
 import { checkImage, readImageInfo } from '@/lib/media/image-prep'
-import { INBOX_DIR, UPLOAD_DIR, ensureMediaDirs, relativeToProject, isInsideMedia } from '@/lib/media/paths'
+import { INBOX_DIR, UPLOAD_DIR, ensureMediaDirs, relativeToProject, isInsideMedia, safeFilename } from '@/lib/media/paths'
 import { detectKind, validateSize, type MediaKind } from '@/lib/media/spec'
 import { isUploadKey, validateBrowserUploads } from '../media/upload-rules'
 import { assetMutationBlocked, invalidateMediaPost, releasePostAssets } from '@/lib/services/media-bindings'
@@ -237,6 +237,19 @@ function missingPostingCopies(): MediaAssetRow[] {
     ORDER BY id LIMIT 50`).all() as MediaAssetRow[]
 }
 
+/** inbox 에서 비어 있는 이름 — 파일도 없고 DB 행(지운 사진의 기록 포함)도 가리키지 않는 이름. 같으면 -2, -3 을 붙인다 */
+async function freeInboxPath(filename: string): Promise<string> {
+  const ext = path.extname(filename)
+  const base = path.basename(filename, ext)
+  for (let i = 1; i < 500; i++) {
+    const candidate = path.join(INBOX_DIR, i === 1 ? filename : `${base}-${i}${ext}`)
+    if (getDb().prepare('SELECT 1 FROM media_assets WHERE path=?').get(candidate)) continue
+    if (await fs.access(candidate).then(() => true, () => false)) continue
+    return candidate
+  }
+  throw new Error('같은 이름의 파일이 너무 많습니다. media/inbox 를 정리하세요.')
+}
+
 export async function saveUpload(originalName: string, bytes: Buffer, subject: AssetSubject = 'scene', opts: { importKey?: string } = {})
   : Promise<{ ok: true; asset: MediaAssetRow; reused?: true } | { ok: false; error: string }> {
   if (opts.importKey !== undefined && !isUploadKey(opts.importKey)) return { ok: false, error: '업로드 요청 키가 올바르지 않습니다.' }
@@ -276,19 +289,40 @@ export async function saveUpload(originalName: string, bytes: Buffer, subject: A
       if (reason) return { ok: false, error: `${originalName}: ${reason}` }
     }
     if (await fileDigest(dest) !== hash) return { ok: false, error: `${originalName}: 검증 중 저장된 파일이 변경됐습니다. 같은 선택으로 다시 업로드하세요.` }
-    const uploaded = db.prepare(`INSERT INTO media_assets
-      (filename, path, kind, bytes, status, subject, source_sha256, import_key, import_fingerprint, screen_state, created_at)
-      VALUES (?, ?, ?, ?, 'inbox', ?, ?, ?, ?, 'skipped', ${SQL_NOW})
-      ON CONFLICT(import_key) WHERE import_key IS NOT NULL DO NOTHING RETURNING *`)
-      .get(originalName, dest, kind, bytes.byteLength, subject, hash, opts.importKey ?? null, fingerprint) as MediaAssetRow | undefined
-    if (uploaded) {
-      registered = true
-      await readyForPosting(uploaded)
-      return { ok: true, asset: uploaded }
+    // inbox 에 원래 이름으로 둔다 (2026-12-14 사용자: 사진은 inbox 에 그대로).
+    // 행을 먼저 만들고 파일을 그 이름으로 link 한다 — 폴더 스캐너가 이 파일을 보면 이미 등록된 것으로 알고 지나간다.
+    // link 는 같은 이름이 있으면 실패해 덮어쓰지 않는다
+    let uploaded: MediaAssetRow | undefined
+    for (let attempt = 0; attempt < 5 && !uploaded; attempt++) {
+      const candidate = await freeInboxPath(safeFilename(originalName))
+      const row = db.prepare(`INSERT INTO media_assets
+        (filename, path, kind, bytes, status, subject, source_sha256, import_key, import_fingerprint, screen_state, created_at)
+        VALUES (?, ?, ?, ?, 'inbox', ?, ?, ?, ?, 'skipped', ${SQL_NOW})
+        ON CONFLICT DO NOTHING RETURNING *`)
+        .get(originalName, candidate, kind, bytes.byteLength, subject, hash, opts.importKey ?? null, fingerprint) as MediaAssetRow | undefined
+      if (!row) {
+        // Another request won the unique key while this copy was being decoded.
+        const winner = opts.importKey ? db.prepare('SELECT * FROM media_assets WHERE import_key=?').get(opts.importKey) as MediaAssetRow | undefined : undefined
+        if (winner) return reuse(winner)
+        continue
+      }
+      try {
+        await fs.link(dest, candidate)
+        uploaded = row
+      } catch (e) {
+        db.prepare('DELETE FROM media_assets WHERE id=?').run(row.id)
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      }
     }
-    // Another request won the unique key while this copy was being decoded.
-    const winner = db.prepare('SELECT * FROM media_assets WHERE import_key=?').get(opts.importKey) as MediaAssetRow | undefined
-    return winner ? reuse(winner) : { ok: false, error: '업로드 저장 여부를 확인할 수 없습니다. 같은 선택으로 재시도하세요.' }
+    if (!uploaded) return { ok: false, error: `${originalName}: inbox 에 저장하지 못했습니다. 같은 선택으로 다시 업로드하세요.` }
+    registered = true
+    // 임시 사본은 지운다 — 그 사이 누가 이 경로를 등록했으면 남겨 둔다
+    const claimedElsewhere = (() => {
+      try { return !!db.prepare('SELECT 1 FROM media_assets WHERE path=? LIMIT 1').get(dest) } catch { return true }
+    })()
+    if (!claimedElsewhere) await fs.unlink(dest).catch(() => {})
+    await readyForPosting(uploaded)
+    return { ok: true, asset: uploaded }
   } catch (error) {
     return { ok: false, error: `${originalName}: ${error instanceof Error ? error.message : '업로드에 실패했습니다.'}` }
   } finally {
@@ -586,8 +620,6 @@ async function purgeOne(assetId: number): Promise<'purged' | 'kept' | 'failed'> 
     return true
   }).immediate()
   if (!done) { release(); return 'kept' }
-  // 모자이크 전 사본 (media/origin/before-mosaic) — 남겨 둘 이유가 없다
-  await import('@/lib/services/media-mosaic').then((m) => m.removeMosaicBackups(assetId)).catch(() => {})
   return 'purged'
 }
 
@@ -618,7 +650,12 @@ export async function deletePhotos(ids: number[]): Promise<{ deleted: number; ke
     const row = db.prepare(`SELECT status, deleted_at FROM media_assets WHERE id=? AND ${NOT_COUPANG}`).get(id) as { status: string; deleted_at: string | null } | undefined
     if (!row || row.deleted_at) continue
     if (row.status === 'used') {
-      out[db.prepare(`UPDATE media_assets SET deleted_at=${SQL_NOW} WHERE id=? AND status='used' AND deleted_at IS NULL`).run(id).changes ? 'deleted' : 'kept']++
+      // 올라간 사진(업로드 완료) — 게시 기록이라 행은 남기고 목록에서 빼며, 파일은 지운다 (2026-12-14 사용자: 폴더 정리)
+      if (!db.prepare(`UPDATE media_assets SET deleted_at=${SQL_NOW} WHERE id=? AND status='used' AND deleted_at IS NULL AND variation_token IS NULL`).run(id).changes) { out.kept++; continue }
+      const files = [(db.prepare('SELECT path FROM media_assets WHERE id=?').get(id) as { path: string }).path,
+        ...(db.prepare('SELECT path FROM media_variants WHERE asset_id=?').all(id) as { path: string }[]).map((v) => v.path)]
+      for (const file of files) if (!pathSharedElsewhere(file, id)) await unlinkOwned(file).catch(() => {})
+      out.deleted++
       continue
     }
     if (row.status === 'reserved' || !(await trashAsset(id)).ok) { out.kept++; continue }
@@ -713,7 +750,12 @@ export async function attachToPost(postId: number, assets: MediaAssetRow[], altT
 
 /** Used is DB state only: source paths and every posted attachment remain stable. */
 export async function markUsed(postId: number): Promise<void> {
-  getDb().prepare(`UPDATE media_assets SET status='used', used_at=${SQL_NOW}
-    WHERE status='reserved' AND used_by_post_id=? AND id IN (SELECT asset_id FROM post_media WHERE post_id=?)`)
-    .run(postId, postId)
+  const ids = (getDb().prepare(`UPDATE media_assets SET status='used', used_at=${SQL_NOW}
+    WHERE status='reserved' AND used_by_post_id=? AND id IN (SELECT asset_id FROM post_media WHERE post_id=?) RETURNING id`)
+    .all(postId, postId) as { id: number }[]).map((r) => r.id)
+  // 올라간 사진은 media/uploaded 로 — 지금 못 옮기면(게시 마무리 중) 다음 폴더 스캔(10분마다)에서 옮긴다
+  if (ids.length) {
+    void import('@/lib/services/media-folders').then(async (m) => { for (const id of ids) await m.organizeAsset(id) })
+      .catch((error) => logWarn('media', '올라간 사진을 업로드 완료 폴더로 옮기지 못했습니다. 다음 스캔에서 다시 옮깁니다.', { postId, error }))
+  }
 }

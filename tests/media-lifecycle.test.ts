@@ -15,6 +15,8 @@ const mock = vi.hoisted(() => ({
   open: vi.fn(),
   close: vi.fn(),
   unlink: vi.fn(),
+  link: vi.fn(),
+  access: vi.fn(),
   readdir: vi.fn(),
   digest: vi.fn(),
   ai: vi.fn(),
@@ -43,8 +45,8 @@ vi.mock('@/lib/media/screen-reason', () => import('../src/lib/media/screen-reaso
 vi.mock('@/lib/media/categories', async () => import('../src/lib/media/categories'))
 vi.mock('@/lib/media/paths', () => ({
   INBOX_DIR: '/synthetic/media/inbox',
-  INBOX_PERSON_DIR: '/synthetic/media/inbox_person',
-  UPLOAD_DIR: '/synthetic/media/uploads',
+  UPLOAD_DIR: '/synthetic/media/inbox/.uploading',
+  safeFilename: (name: string) => name,
   ensureMediaDirs: vi.fn(async () => {}),
   relativeToProject: (p: string) => p,
 }))
@@ -57,7 +59,7 @@ vi.mock('@/lib/media/image-prep', () => ({
 }))
 vi.mock('node:fs/promises', () => ({
   default: new Proxy({ stat: mock.stat, writeFile: mock.writeFile, readdir: mock.readdir,
-    open: mock.open, unlink: mock.unlink }, {
+    open: mock.open, unlink: mock.unlink, link: mock.link, access: mock.access }, {
     get(target, key) {
       if (key in target) return target[key as keyof typeof target]
       return () => {
@@ -177,7 +179,7 @@ beforeEach(() => {
   })
   mock.close.mockReset().mockResolvedValue(undefined)
   mock.open.mockReset().mockImplementation(async (p: string, flag: string) => {
-    if (path.dirname(p) !== '/synthetic/media/uploads' || flag !== 'wx') {
+    if (path.dirname(p) !== '/synthetic/media/inbox/.uploading' || flag !== 'wx') {
       mock.forbidden.push(`open:${p}:${flag}`)
       throw new Error('Unsafe open')
     }
@@ -189,11 +191,23 @@ beforeEach(() => {
     }
   })
   mock.unlink.mockReset().mockImplementation(async (p: string) => {
-    if (path.dirname(p) !== '/synthetic/media/uploads') {
+    if (path.dirname(p) !== '/synthetic/media/inbox/.uploading') {
       mock.forbidden.push(`unlink:${p}`)
       throw new Error('Unsafe unlink')
     }
     mock.files.delete(p)
+  })
+  // 2026-12-14: 올린 사진은 임시 사본을 inbox 로 link 해서 원래 이름으로 둔다
+  mock.link.mockReset().mockImplementation(async (from: string, to: string) => {
+    if (path.dirname(from) !== '/synthetic/media/inbox/.uploading' || path.dirname(to) !== '/synthetic/media/inbox') {
+      mock.forbidden.push(`link:${from}:${to}`)
+      throw new Error('Unsafe link')
+    }
+    if (mock.files.has(to)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+    mock.files.set(to, mock.files.get(from)!)
+  })
+  mock.access.mockReset().mockImplementation(async (p: string) => {
+    if (!mock.files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
   })
   mock.snapshot.mockReset().mockImplementation(async (id: number) => {
     const a = asset(id)
@@ -548,7 +562,9 @@ describe('source identity and screening CAS', () => {
     expect(uploaded.ok).toBe(true)
     if (!uploaded.ok) throw new Error(uploaded.error)
     expect(uploaded.asset.id).not.toBe(original)
-    expect(path.dirname(uploaded.asset.path)).toBe('/synthetic/media/uploads')
+    // 같은 이름의 원본이 inbox 에 있으니 덮어쓰지 않고 -2 를 붙인다
+    expect(uploaded.asset.path).toBe('/synthetic/media/inbox/downloaded-2.png')
+    expect(mock.files.get(before.path)).toEqual(Buffer.from(`synthetic:${before.path}`))
     expect(uploaded.asset).toMatchObject({ filename: 'downloaded.png', import_key: importKey,
       source_sha256: hash(bytes), status: 'inbox', screen_state: 'skipped', active_variant_id: null,
       used_by_post_id: null, used_at: null, deleted_at: null })
@@ -561,18 +577,20 @@ describe('source identity and screening CAS', () => {
     expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(registry)
   })
 
-  it('concurrent same-name uploads use exclusive UUID storage and retain display names and hashes', async () => {
+  it('concurrent same-name uploads stage in exclusive UUID files and land in inbox without overwriting each other', async () => {
     const results = await Promise.all([manager.saveUpload('same.png', Buffer.from('first')),
       manager.saveUpload('same.png', Buffer.from('second'))])
     expect(results.every((r) => r.ok)).toBe(true)
     const rows = manager.listAssets()
     expect(new Set(rows.map((a) => a.path)).size).toBe(2)
+    expect(rows.map((a) => a.path).sort()).toEqual(['/synthetic/media/inbox/same-2.png', '/synthetic/media/inbox/same.png'])
     for (const a of rows) {
       expect(a.filename).toBe('same.png')
-      expect(path.dirname(a.path)).toBe('/synthetic/media/uploads')
-      expect(a.path).toMatch(/\/[0-9a-f-]{36}\.png$/)
       expect(a.source_sha256).toBe(hash(mock.files.get(a.path)!))
     }
+    expect(mock.open.mock.calls.every(([p]) => /\/inbox\/\.uploading\/[0-9a-f-]{36}\.png$/.test(p))).toBe(true)
+    // 임시 사본은 남지 않는다
+    expect([...mock.files.keys()].filter((p) => p.includes('.uploading'))).toEqual([])
     expect(mock.open).toHaveBeenCalledTimes(2)
     expect(mock.open.mock.calls.every(([, flag]) => flag === 'wx')).toBe(true)
     expect(mock.close).toHaveBeenCalledTimes(2)
@@ -611,9 +629,13 @@ describe('source identity and screening CAS', () => {
         originalFiles = new Map(mock.files)
       } }
     })
-    expect((await manager.saveUpload('display.png', Buffer.from('human changed it'), 'scene')).ok).toBe(false)
-    expect(manager.listAssets()).toEqual([human])
-    expect(mock.files).toEqual(originalFiles)
+    // 올린 사진은 inbox 에 따로 등록되고, 임시 경로를 가리키는 사람의 기록과 파일은 그대로 둔다
+    const uploaded = await manager.saveUpload('display.png', Buffer.from('human changed it'), 'scene')
+    expect(uploaded.ok).toBe(true)
+    if (!uploaded.ok) return
+    expect(uploaded.asset.path).toBe('/synthetic/media/inbox/display.png')
+    expect(asset(human.id)).toEqual(human)
+    expect(mock.files.get(human.path)).toEqual(originalFiles.get(human.path))
     expect(mock.unlink).not.toHaveBeenCalled()
   })
 

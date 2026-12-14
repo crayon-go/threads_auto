@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react/pure'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import MediaPage from '../src/app/media/page'
+import { PhotoLibrary } from '../src/app/media/library'
 import { PhotoGrid, type PhotoView } from '../src/app/media/photo-grid'
 import { JobPanel } from '../src/app/studio/job-panel'
 import type { JobSnapshot } from '../src/lib/services/studio-snapshot'
@@ -52,7 +52,7 @@ afterEach(cleanup)
 
 it('lists only the photos people uploaded — no person, coupang or deleted rows — 60 a page, newest first (2026-12-13)', async () => {
   mocks.rows = Array.from({ length: 130 }, (_, i) => photo(130 - i))
-  render(await MediaPage({ searchParams: Promise.resolve({ page: '2' }) }))
+  render(await PhotoLibrary({ view: 'inbox', page: '2' }))
   expect(screen.getByText('130장')).toBeDefined()
   for (const sql of mocks.sql) {
     expect(sql).toContain('deleted_at IS NULL')
@@ -71,12 +71,33 @@ it('lists only the photos people uploaded — no person, coupang or deleted rows
 
 it('clamps a page past the end and shows the empty state when there are no photos', async () => {
   mocks.rows = [photo(1)]
-  render(await MediaPage({ searchParams: Promise.resolve({ page: '9' }) }))
+  render(await PhotoLibrary({ view: 'inbox', page: '9' }))
   expect(mocks.pages).toEqual([[60, 0]])
   cleanup()
   mocks.rows = []
-  render(await MediaPage({ searchParams: Promise.resolve({}) }))
+  render(await PhotoLibrary({ view: 'inbox' }))
   expect(screen.getByText('사진이 없습니다')).toBeDefined()
+})
+
+// 2026-12-14: Threads 에 올라간 사진은 업로드 완료에서 따로 본다. 사진 화면에는 아직 안 올라간 것만
+it('splits photos that went up into 업로드 완료, newest upload first, without the upload form', async () => {
+  mocks.rows = [photo(1)]
+  render(await PhotoLibrary({ view: 'inbox' }))
+  expect(mocks.sql.every((sql) => sql.includes("status IN ('inbox','reserved','rejected')"))).toBe(true)
+  cleanup()
+  mocks.sql = []
+  render(await PhotoLibrary({ view: 'uploaded' }))
+  expect(screen.getByRole('heading', { name: '업로드 완료' })).toBeDefined()
+  for (const sql of mocks.sql) {
+    expect(sql).toContain("status='used'")
+    expect(sql).toContain('deleted_at IS NULL')
+  }
+  expect(mocks.sql.some((sql) => sql.includes('ORDER BY used_at DESC'))).toBe(true)
+  expect(screen.getByRole('button', { name: 'p1.jpg 선택' })).toBeDefined()
+  cleanup()
+  mocks.rows = []
+  render(await PhotoLibrary({ view: 'uploaded' }))
+  expect(screen.getByText('올라간 사진이 없습니다')).toBeDefined()
 })
 
 it('selects photos and deletes them at once after a warning that it cannot be undone', async () => {

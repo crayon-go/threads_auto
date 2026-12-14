@@ -1,46 +1,34 @@
 /**
- * media/ 디렉토리 경로와 파일명 규칙.
+ * media/ 디렉토리 경로와 파일명 규칙 (2026-12-14 사용자).
  *
- * 사용자는 Finder 로 media/inbox 에 파일을 넣는다. 브라우저 업로드는 스캐너와 분리된 uploads 에 저장한다.
- * 인물 사진은 쓰지 않는다 (2026-12-13 사용자) — 인물 폴더는 없앴다.
- *
- * 변형본이 생긴 사진은 정리한다 (2026-11-13 사용자, media-folders.ts):
- *   원본   → media/origin/inbox
- *   변형본 → media/generated/inbox
- * 그래서 inbox 에는 아직 변형하지 않은 사진만 남는다. 옮길 때 DB 경로를 함께 바꾸고, 검사·게시·보관 상태는 DB가 관리한다.
+ *   media/inbox     사용자가 Finder 로 사진을 넣는 곳. 스캔하면 대시보드 '사진' 에 보인다. 파일은 그대로 둔다.
+ *                   브라우저로 올린 사진도 여기에 원래 이름으로 저장한다.
+ *   media/uploaded  Threads 에 올라간 사진. 게시가 끝나면 inbox 에서 옮긴다 (대시보드 '업로드 완료').
+ *   media/.posting  게시용 사본 — 위치·기기 메타데이터만 지운 것. Finder 에 안 보이게 점으로 시작한다.
+ *   media/coupang   쿠팡글 상품 사진·후킹 이미지 (앱이 관리)
+ *   media/studio    이미지 생성 결과
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
 const ROOT = process.cwd()
 
-/**
- * 사람이 파일을 넣는 곳. 여기 있는 파일은 아직 게시에 쓰이지 않는다 (검사 대기).
- * 여기 넣은 사진은 **인물 없음**(사물·풍경 등)으로 분류된다.
- */
+/** 사람이 파일을 넣는 곳. 여기 넣은 사진은 인물 없는 사진으로 받는다 */
 export const INBOX_DIR = path.join(ROOT, 'media', 'inbox')
-/** Browser copies stay outside the inbox scanner, including while validation is in flight. */
-export const UPLOAD_DIR = path.join(ROOT, 'media', 'uploads')
-/** 변형본 폴더. 바로 아래(예전 변형본·이미지 생성 결과)와 inbox 하위 폴더를 쓴다 */
-export const GENERATED_DIR = path.join(ROOT, 'media', 'generated')
-/** 변형본이 생긴 사진의 원본 보관소 */
-export const ORIGIN_DIR = path.join(ROOT, 'media', 'origin')
-
-/** 사진이 들어온 폴더 — 원본·변형본을 같은 이름의 하위 폴더에 둔다 */
-export type MediaFolder = 'inbox'
-export const originDir = (folder: MediaFolder) => path.join(ORIGIN_DIR, folder)
-/** 모자이크하기 전 원본 사본. 사진을 완전 삭제할 때 같이 지운다 (asset-<id>-… 로 찾는다) */
-export const MOSAIC_BACKUP_DIR = path.join(ORIGIN_DIR, 'before-mosaic')
-export const mosaicBackupPrefix = (assetId: number) => `asset-${assetId}-`
-export const generatedDir = (folder: MediaFolder) => path.join(GENERATED_DIR, folder)
-/** 변형본이 있어도 되는 폴더 (예전 변형본은 generated 바로 아래에 있다) */
-export const GENERATED_DIRS: readonly string[] = [GENERATED_DIR, generatedDir('inbox')]
+/** 브라우저 업로드를 검증하는 동안 두는 곳 — 점으로 시작해 스캐너가 보지 않는다. 등록할 때 inbox 로 옮긴다 */
+export const UPLOAD_DIR = path.join(INBOX_DIR, '.uploading')
+/** Threads 에 올라간 사진 (media-folders.ts 가 게시 뒤 옮긴다) */
+export const UPLOADED_DIR = path.join(ROOT, 'media', 'uploaded')
+/** 게시용 사본 (메타데이터만 지운 사본·이미지 생성 결과) */
+export const GENERATED_DIR = path.join(ROOT, 'media', '.posting')
+/** 게시용 사본이 있어도 되는 폴더 */
+export const GENERATED_DIRS: readonly string[] = [GENERATED_DIR]
 
 /**
  * 이미지 생성 화면(/studio)의 결과 보관소.
  *
  * 생성 결과는 사람이 고르는 후보라 inbox 스캐너와 분리한다. 완료 결과를 보내면
- * 원본 사본은 uploads, 최종 변형 사본은 generated에 저장하고 DB로 연결한다.
+ * 원본 사본은 inbox/.uploading, 최종 사본은 .posting 에 저장하고 DB로 연결한다.
  */
 export const STUDIO_DIR = path.join(ROOT, 'media', 'studio')
 /** studio 업로드 원본. 결과 폴더와 섞이면 갤러리에 원본이 같이 뜬다. */
@@ -51,9 +39,8 @@ export async function ensureMediaDirs(): Promise<void> {
     [
       INBOX_DIR,
       UPLOAD_DIR,
+      UPLOADED_DIR,
       GENERATED_DIR,
-      generatedDir('inbox'),
-      originDir('inbox'),
       STUDIO_DIR,
       STUDIO_SRC_DIR,
     ].map((d) => fs.mkdir(d, { recursive: true })),
@@ -101,7 +88,7 @@ export async function uniquePath(dir: string, filename: string): Promise<string>
       return candidate // 없으면 이 이름을 쓴다
     }
   }
-  throw new Error('같은 이름의 파일이 너무 많습니다. media/inbox 를 정리하세요.')
+  throw new Error(`같은 이름의 파일이 너무 많습니다. ${path.relative(ROOT, dir)} 를 정리하세요.`)
 }
 
 /** 경로가 media/ 밖을 가리키지 않는지 확인한다 (경로 탈출 방어). */

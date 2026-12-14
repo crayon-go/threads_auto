@@ -531,7 +531,7 @@ describe('photo delete', () => {
       VALUES (?,?,'image',?,?,?,'skipped','scene')`).run(name, p, bytes.length, status, digest(bytes)).lastInsertRowid)
   }
 
-  it('removes an inbox photo, its copy and files for good, hides a used one but keeps its files, and keeps a reserved one', async () => {
+  it('removes an inbox photo, its copy and files for good, hides a used one and removes its files too, and keeps a reserved one', async () => {
     const gone = photo('gone.png')
     variant(gone)
     const used = photo('used.png', 'used')
@@ -545,7 +545,8 @@ describe('photo delete', () => {
     expect(asset(used)).toMatchObject({ status: 'used', deleted_at: expect.any(String) })
     expect(asset(held)).toMatchObject({ status: 'reserved', deleted_at: null })
     expect(asset(other).deleted_at).toBeNull()
-    expect([...mock.files.keys()].sort()).toEqual(['/synthetic/media/inbox/held.png', '/synthetic/media/inbox/other.png', '/synthetic/media/inbox/used.png'])
+    // 2026-12-14: 올라간 사진도 파일은 지운다 — 글이 가리키는 기록(행)만 숨겨 둔다
+    expect([...mock.files.keys()].sort()).toEqual(['/synthetic/media/inbox/held.png', '/synthetic/media/inbox/other.png'])
     // 이미 지운 것과 쿠팡 상품 사진은 세지 않는다
     db.prepare("UPDATE media_assets SET category='coupang' WHERE id=?").run(other)
     expect(await deletePhotos([used, other])).toEqual({ deleted: 0, kept: 0 })

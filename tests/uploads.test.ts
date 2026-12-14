@@ -18,7 +18,7 @@ import nextConfig from '../next.config'
 const disk = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
   open: vi.fn(), write: vi.fn(), close: vi.fn(), unlink: vi.fn(), readFile: vi.fn(), mkdir: vi.fn(), readdir: vi.fn(),
-  digest: vi.fn(), stat: vi.fn(), realpath: vi.fn(),
+  digest: vi.fn(), stat: vi.fn(), realpath: vi.fn(), link: vi.fn(), access: vi.fn(),
 }))
 
 // Exercise the form's handlers/state without a browser, network or DOM dependency.
@@ -107,10 +107,20 @@ beforeEach(() => {
   })
   disk.write.mockReset().mockImplementation(async (p: string, bytes: Buffer) => { disk.files.set(p, Buffer.from(bytes)) })
   disk.close.mockReset().mockResolvedValue(undefined)
+  const ask = db.prepare.bind(db)
   disk.unlink.mockReset().mockImplementation(async (p: string) => {
     expect(path.dirname(p)).toBe(UPLOAD_DIR)
-    expect(db.prepare('SELECT id FROM media_assets WHERE path=?').get(p)).toBeUndefined()
+    expect(ask('SELECT id FROM media_assets WHERE path=?').get(p)).toBeUndefined()
     disk.files.delete(p)
+  })
+  // 2026-12-14: 올린 사진은 inbox 에 원래 이름으로 link 된다. 같은 이름이 있으면 덮어쓰지 않는다
+  disk.link.mockReset().mockImplementation(async (from: string, to: string) => {
+    expect(path.dirname(to)).toBe(INBOX_DIR)
+    if (disk.files.has(to)) throw Object.assign(new Error('exists'), { code: 'EEXIST' })
+    disk.files.set(to, disk.files.get(from)!)
+  })
+  disk.access.mockReset().mockImplementation(async (p: string) => {
+    if (!disk.files.has(p)) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
   })
   disk.readFile.mockReset().mockImplementation(async (p: string) => {
     const bytes = disk.files.get(p)
@@ -231,8 +241,10 @@ describe('exclusive, immutable upload storage', () => {
     if (!result.ok) return
     expect(result.asset).toMatchObject({ filename: 'Original.PNG', bytes: MAX, source_sha256: hash(bytes), subject: 'person' })
     expect(result.asset.import_fingerprint).toBe(hash(Buffer.from(JSON.stringify([1, hash(bytes), 'Original.PNG', 'person']))))
-    expect(path.dirname(result.asset.path)).toBe(UPLOAD_DIR)
+    // 2026-12-14: 올린 사진은 inbox 에 원래 이름으로 남고, 임시 사본은 지운다
+    expect(result.asset.path).toBe(path.join(INBOX_DIR, 'Original.png'))
     expect(disk.files.get(result.asset.path)?.equals(bytes)).toBe(true)
+    expect([...disk.files.keys()]).toEqual([result.asset.path])
     expect(disk.mkdir).toHaveBeenCalledWith(UPLOAD_DIR, { recursive: true })
   })
 
@@ -244,7 +256,8 @@ describe('exclusive, immutable upload storage', () => {
     expect(results.filter((result) => result.ok && result.reused)).toHaveLength(1)
     expect(rows()).toHaveLength(1)
     expect(disk.open).toHaveBeenCalledTimes(2)
-    expect(disk.unlink).toHaveBeenCalledTimes(1)
+    // 이긴 쪽의 임시 사본과 진 쪽의 사본
+    expect(disk.unlink).toHaveBeenCalledTimes(2)
     expect([...disk.files.keys()]).toEqual([rows()[0].path])
   })
 
@@ -293,6 +306,8 @@ describe('exclusive, immutable upload storage', () => {
     expect(results.every((result) => result.ok)).toBe(true)
     expect(rows()).toHaveLength(4)
     expect(new Set(rows().map((row) => row.path)).size).toBe(4)
+    // 같은 이름은 덮어쓰지 않고 -2, -3 을 붙인다
+    expect(rows().map((row) => path.basename(row.path)).sort()).toEqual(['same-2.png', 'same-3.png', 'same-4.png', 'same.png'])
   })
 
   it('preserves the non-browser size policy for existing three-argument callers', async () => {
@@ -320,7 +335,8 @@ describe('exclusive, immutable upload storage', () => {
     expect(rows()).toEqual(before)
     expect(db.prepare('SELECT * FROM media_variants').all()).toEqual(variants)
     expect(disk.open).toHaveBeenCalledTimes(1)
-    expect(disk.unlink).not.toHaveBeenCalled()
+    // 처음 올릴 때의 임시 사본만 지운다
+    expect(disk.unlink).toHaveBeenCalledTimes(1)
   })
 
   it.each(['recheck', 'restore'])('keeps immutable request identity after %s changes the source hash', async (operation) => {
@@ -409,13 +425,15 @@ describe('exclusive, immutable upload storage', () => {
         const results = await Promise.all([first, saveUpload('photo.png', bytes, 'scene', { importKey })])
         expect(results.every((result) => result.ok)).toBe(true)
         expect(results.filter((result) => result.ok && result.reused)).toHaveLength(1)
+        // inbox 사진 + 지울지 확인하지 못한 진 쪽 사본
         expect(disk.files.size).toBe(2)
       } else {
         expect((await first).ok).toBe(outcome === 'registered')
         expect(disk.files.size).toBe(1)
       }
       expect(rows()).toHaveLength(outcome === 'unregistered' ? 0 : 1)
-      expect(disk.unlink).not.toHaveBeenCalled()
+      // 등록된 쪽은 inbox 로 link 한 뒤 임시 사본을 지운다
+      expect(disk.unlink).toHaveBeenCalledTimes(outcome === 'unregistered' ? 0 : 1)
       if (outcome === 'registered') expect(query.mock.calls.some(([sql]) => sql === 'SELECT id FROM media_assets WHERE path=?')).toBe(false)
     } finally { query.mockRestore() }
   })
