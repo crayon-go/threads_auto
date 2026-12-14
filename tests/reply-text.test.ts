@@ -153,6 +153,13 @@ it('passes replies a person declined, with their reasons, only when there are so
   expect(plain).not.toContain('declined')
 })
 
+it('answers questions about a past account without any memory of it (2026-12-14)', async () => {
+  await generateReplyText(input)
+  const [prompt] = fake.ai.mock.calls[0] as [string]
+  expect(prompt).toContain('인물 설정에 없는 과거는 모른다')
+  expect(prompt).not.toMatch(/승무원|항공|기내|스하리/)
+})
+
 it('tells a rewrite what the last draft was flagged for (2026-12-13)', async () => {
   await generateReplyText({ ...input, rewrite: { text: '그건 이렇게 하면 돼', reason: '반말로 썼습니다.' } })
   const [prompt] = fake.ai.mock.calls[0] as [string]

@@ -28,11 +28,13 @@ it('auto-picks any photo except person photos, whenever it was uploaded', () => 
 })
 
 it('flags account-change and bot suspicion as caution, not everyday talk', () => {
-  for (const text of ['계정 바뀌었네', '주인 바뀐 듯?', '전엔 승무원 계정 아니었음?', '봇이네', 'gpt 같은데', '이거 AI가 쓴 답글이죠',
+  for (const text of ['계정 바뀌었네', '주인 바뀐 듯?', '봇이네', 'gpt 같은데', '이거 AI가 쓴 답글이죠',
     '자동 답글이네ㅋㅋ', '광고 계정이었네', '쿠팡 업자', '아이디 바꾸셨네요', '계정 샀어요?']) {
     expect(cautionRule(text), text).not.toBeNull()
   }
-  for (const text of ['링크 어디있어요?', '쿠팡에서 샀어요', '저희 애도 50일이에요', '애 안고 있으면 사람 팔이 남아나질 않죠']) {
+  for (const text of ['링크 어디있어요?', '쿠팡에서 샀어요', '저희 애도 50일이에요', '애 안고 있으면 사람 팔이 남아나질 않죠',
+    // 2026-12-14: 예전 계정을 묻는 말에는 기억 없이 답한다 — 주의로 막지 않는다
+    '전엔 승무원 계정 아니었음?', '승무원 스레드 아니에요?', '어느 항공사 다니셨어요?']) {
     expect(cautionRule(text), text).toBeNull()
   }
 })
