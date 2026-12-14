@@ -20,7 +20,7 @@ const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
 const { ensureRelatedLink, relatedSubId } = await import('@/lib/coupang/related')
 const { pickHook } = await import('@/lib/coupang/picker')
-const { setHookImageMaker } = await import('@/lib/coupang/hook-image')
+const { hookImagePrompt, setHookImageMaker } = await import('@/lib/coupang/hook-image')
 const { createDraft } = await import('@/lib/services/composer')
 const { getPost, getPostMedia } = await import('@/lib/services/queue')
 const { mediaBindingError } = await import('@/lib/services/media-bindings')
@@ -230,5 +230,22 @@ describe('③ click rates', () => {
 describe('④ no gift season', () => {
   it('never picks a gift hook — weather and season are not looked at any more (2026-12-14)', () => {
     for (let i = 0; i < 20; i++) expect(pickHook([], () => i / 20)).not.toBe('gift')
+  })
+})
+
+describe('hook image prompt', () => {
+  const input = { title: '신생아 기저귀', concept: '새벽 아기방, 작은 아기 발 옆의 기저귀', caption: '새벽 3시 필수템' }
+  it('keeps every person, baby hand or foot out of a baby image — the safety filter blocked one (2026-12-14 #1513)', () => {
+    const baby = hookImagePrompt({ ...input, angle: 'baby' })
+    expect(baby).toContain('none at all')
+    expect(baby).not.toMatch(/tiny hand|foot at most/)
+    expect(hookImagePrompt({ ...input, angle: 'food' })).toContain('No babies or children')
+  })
+
+  it('drops the written scene and every person on the retry after a safety block', () => {
+    const safe = hookImagePrompt({ ...input, angle: 'food' }, true)
+    expect(safe).not.toContain(input.concept)
+    expect(safe).toContain('none at all')
+    expect(safe).toContain(input.caption)
   })
 })

@@ -27,22 +27,31 @@ export type HookImageInput = {
   caption: string | null
 }
 
-/** 이미지 모델에 보내는 지시 — 상품은 그대로, 장면과 문구만 */
-export function hookImagePrompt(input: Pick<HookImageInput, 'title' | 'angle' | 'concept' | 'caption'>): string {
+/**
+ * 이미지 모델에 보내는 지시 — 상품은 그대로, 장면과 문구만.
+ * @param safe 안전 필터에 한 번 막힌 뒤 — 글쓴 AI 의 장면 구상을 빼고 사람 없이 상품과 소품만으로 다시 그린다
+ */
+export function hookImagePrompt(input: Pick<HookImageInput, 'title' | 'angle' | 'concept' | 'caption'>, safe = false): string {
+  // 아기·아이가 나오는 장면은 안전 필터에 막힌다 (2026-12-14 #1513 기저귀). 육아 글은 사람을 아예 넣지 않는다
+  const noPeople = safe || input.angle === 'baby'
   return [
     'Create a scroll-stopping social media image (Threads feed, 4:5 portrait) built around the product in the attached photo.',
     `Product: ${input.title}`,
     '',
     'Keep the product exactly as it appears in the photo — same shape, colors, packaging, label layout and proportions. Do not redesign, rename or invent a different product. It must be the clear hero, large and sharp near the center.',
     '',
-    `Scene (Korean brief): ${input.concept}`,
+    safe
+      ? 'Scene: a clean, softly lit tabletop or shelf setting that suits the product, with a few simple related props.'
+      : `Scene (Korean brief): ${input.concept}`,
     '',
     input.caption
       ? `Text: render exactly this Korean headline once, large, bold and highly legible near the top, with a clean contrasting backing so it reads on a phone: "${input.caption}". Spell it exactly; add no other words, numbers, prices, logos or watermarks.`
       : 'Text: no text, numbers, logos or watermarks anywhere in the image.',
     '',
     'Style: bright, warm, appetizing or cozy lighting like a high-quality Korean lifestyle photo; rich color; shallow depth of field; uncluttered background.',
-    'People: no faces. Hands or a back view are fine. Never show a baby\'s face (a tiny hand or foot at most).',
+    noPeople
+      ? 'People: none at all — no adults, babies or children, and no hands, feet or other body parts. Only objects.'
+      : 'People: no faces. Adult hands or a back view are fine. No babies or children.',
     input.angle === 'deal' ? 'Add a bold red "오늘 특가" sticker or ribbon accent near the product, without any numbers.' : '',
   ].filter(Boolean).join('\n')
 }
@@ -61,7 +70,7 @@ export function makeHookImage(input: HookImageInput): Promise<PreparedPhoto | nu
 
 async function makeHookImageWithModel(input: HookImageInput): Promise<PreparedPhoto | null> {
   // 이미지 편집 모듈은 실제로 만들 때만 불러온다 — 쿠팡 모듈을 가져오는 스케줄러·테스트가 이미지 처리까지 끌어오지 않게
-  const { editImage, isAzureImageConfigured } = await import('@/lib/clients/azure-image')
+  const { ContentFilterError, editImage, isAzureImageConfigured } = await import('@/lib/clients/azure-image')
   const { prepareForImageEdit } = await import('@/lib/media/image-prep')
   if (!isAzureImageConfigured()) return null
   let staging: string | null = null
@@ -69,13 +78,19 @@ async function makeHookImageWithModel(input: HookImageInput): Promise<PreparedPh
     staging = await fs.mkdtemp(path.join(coupangMediaDir(), '.hook-'))
     const prepped = await prepareForImageEdit(input.productPhoto.path, staging)
     const started = Date.now()
-    const edited = await editImage({
+    const edit = (safe: boolean) => editImage({
       imagePath: prepped.path,
-      prompt: hookImagePrompt(input),
-      outDir: staging,
-      outBasename: 'hook',
+      prompt: hookImagePrompt(input, safe),
+      outDir: staging!,
+      outBasename: safe ? 'hook-safe' : 'hook',
       size: HOOK_IMAGE_SIZE,
       quality: 'high',
+    })
+    // 안전 필터에 막히면 장면 구상을 빼고 사람 없이 한 번 더 그린다 — 그래도 막히면 상품 사진을 그대로 쓴다
+    const edited = await edit(false).catch(async (error) => {
+      if (!(error instanceof ContentFilterError)) throw error
+      logWarn('coupang', '후킹 이미지가 안전 필터에 막혀 사람 없는 장면으로 다시 그립니다', { title: input.title.slice(0, 60) })
+      return edit(true)
     })
     const jpeg = await sharp(edited.path, { limitInputPixels: 40_000_000 }).flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toBuffer()
     const sha256 = createHash('sha256').update(jpeg).digest('hex')

@@ -56,14 +56,27 @@ function pickSlotMinutes(opts: {
  * 하나씩 그 안에서 무작위로 고른다. 이미 놓인 쿠팡글·저녁 자리가 구간 하나씩을 차지하므로 새 글은 그 사이 빈 시간으로 간다.
  * 구간 안에 간격을 지킬 자리가 없으면 남은 수는 [startMin, endMin] 전체에서, 그래도 모자라면 lateEndMin 까지 넓혀서 놓는다.
  */
-function pickSpreadMinutes(opts: {
+function pickSpreadMinutes(opts: SpreadOpts): number[] {
+  // 무작위로 고른 자리끼리 틈이 어중간하면 마지막 몇 개가 들어갈 곳이 없다 (하루 12개·60분 간격이면 가끔).
+  // 몇 번 다시 뽑아 가장 많이 놓인 것을 쓴다
+  let best: number[] = []
+  for (let attempt = 0; attempt < 20 && best.length < opts.count; attempt++) {
+    const picked = pickSpreadOnce(opts)
+    if (picked.length > best.length) best = picked
+  }
+  return best
+}
+
+type SpreadOpts = {
   startMin: number
   endMin: number
   lateEndMin: number
   count: number
   gapMin: number
   taken: number[]
-}): number[] {
+}
+
+function pickSpreadOnce(opts: SpreadOpts): number[] {
   const { startMin, endMin, lateEndMin, count, gapMin, taken } = opts
   if (count <= 0) return []
   const gap = Math.max(1, gapMin)
