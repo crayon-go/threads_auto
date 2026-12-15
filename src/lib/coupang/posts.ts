@@ -159,11 +159,11 @@ function commit(postId: number, token: string, revision: number, { pick, photo }
   const ok = db.transaction(() => {
     if (!generationIsCurrent(postId, token, revision)) return false
     const res = db.prepare(`UPDATE posts SET text=@text, kind='coupang', status=@status, generated_by='ai', error=NULL,
-        media_type='TEXT', link_attachment=NULL, topic_tag=NULL, point=@point, angle=NULL, voice=NULL,
+        media_type='TEXT', link_attachment=NULL, topic_tag=@topic_tag, point=@point, angle=NULL, voice=NULL,
         content_revision=content_revision+1, content_checked_at=@now, generation_token=NULL, generation_started_at=NULL,
         attempt_count=0, updated_at=${SQL_NOW}
       WHERE id=@id AND generation_token=@token AND content_revision=@revision`)
-      .run({ text: pick.text, point: `쿠팡 · ${pick.product.title}`.slice(0, 200), now: nowIso(), id: postId, token, revision, status })
+      .run({ text: pick.text, topic_tag: pick.topicTag ?? null, point: `쿠팡 · ${pick.product.title}`.slice(0, 200), now: nowIso(), id: postId, token, revision, status })
     if (res.changes !== 1) return false
     saveProduct(postId, pick)
     removed.push(...bindCoupangPhoto(postId, photo, pick.product.title))
@@ -229,7 +229,7 @@ export async function createCoupangPost(opts: { keyword?: string; angle?: Coupan
   try {
     const { pick, photo } = await withAiContext({}, () => pickWithClient({ ...opts, subId: subIdFor() }))
     const id = getDb().transaction(() => {
-      const draft = createDraft({ type: 'post', text: pick.text, media_type: 'TEXT', generated_by: 'ai' }, { forceStatus: 'pending' })
+      const draft = createDraft({ type: 'post', text: pick.text, topic_tag: pick.topicTag ?? null, media_type: 'TEXT', generated_by: 'ai' }, { forceStatus: 'pending' })
       if (!draft.ok) throw new Error(draft.error)
       getDb().prepare("UPDATE posts SET kind='coupang', point=? WHERE id=?").run(`쿠팡 · ${pick.product.title}`.slice(0, 200), draft.id)
       saveProduct(draft.id, pick)

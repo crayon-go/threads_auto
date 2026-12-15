@@ -26,6 +26,7 @@ import { seoulDateKey, seoulParts } from '@/lib/time'
 import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
 import { GOLDBOX_PAGE } from './open-api'
 import { COUPANG_ANGLES, type CoupangAngle } from './angles'
+import { chooseTopicTag, COUPANG_TAGS, topicTagRule } from '@/lib/topic-tags'
 
 export { ANGLE_LABELS, COUPANG_ANGLES, type CoupangAngle } from './angles'
 
@@ -66,6 +67,8 @@ export type CoupangPick = {
   subId?: string
   /** 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 링크. 못 만들면 없다 */
   extraUrl?: string
+  /** Threads 주제 태그 (2026-12-15) */
+  topicTag?: string
   /** 링크 댓글에 붙이는 짧은 상품명과 아쉬운 점 (2026-12-14) */
   note: { name: string; downside: string | null }
   /** 리스트형(상품 셋) — 첫 상품이 product·url 이고, 셋 모두 여기 순서대로 */
@@ -387,6 +390,7 @@ const Written = z.object({
   text: z.string().min(20).max(450),
   image_concept: z.string().min(10).max(600),
   image_caption: z.string().max(40).optional(),
+  topic_tag: z.string().max(50).optional(),
 })
 
 const WRITE_SCHEMA = {
@@ -399,6 +403,7 @@ const WRITE_SCHEMA = {
     text: { type: 'string', description: 'Threads 첫 글 본문' },
     image_concept: { type: 'string', description: '본문과 같이 올릴 후킹 이미지의 장면 — 고른 상품 사진을 바탕으로 어떤 장면을 만들지 한국어 2~4문장 (아래 "후킹 이미지" 기준)' },
     image_caption: { type: 'string', description: '이미지 위에 크게 넣을 한국어 문구 (공백 포함 4~14자). 글자 없이 장면만으로 충분하면 빈 문자열' },
+    topic_tag: { type: 'string', description: 'Threads 주제 태그 한 낱말 (아래 "주제 태그" 목록에서)' },
   },
   required: ['picks', 'names', 'reason', 'text', 'image_concept'],
 }
@@ -539,6 +544,10 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 상황·상품에 맞는 것(예: 🍼 👶 🥹 😮‍💨 🍺 🍗 🔥 🛒 ❄️ 🍲)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
     '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
     '',
+    // 2026-12-15 사용자: 태그도 달아 유입을 늘린다 (topic-tags.ts)
+    '## 주제 태그 (topic_tag)',
+    `- ${topicTagRule(COUPANG_TAGS[angle])}`,
+    '',
     // 2026-12-14 사용자: 첫 답글에 제품명·가격대·단점 1줄 + 링크
     '## 링크 댓글 (names, downsides)',
     '- 본글 밑 첫 댓글에 대가성 문구와 링크를 달고, 상품마다 짧은 상품명·가격대·아쉬운 점 한 줄을 같이 붙인다. 가격대는 앱이 붙인다.',
@@ -587,7 +596,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     name: out.names[i]?.trim() || candidates[p].product.title.slice(0, 30),
     downside: out.downsides?.[i]?.trim() || null,
   }))
-  return { chosen, reason: out.reason.trim(), text, image: { concept: out.image_concept.trim(), caption } }
+  return { chosen, reason: out.reason.trim(), text, image: { concept: out.image_concept.trim(), caption }, topicTag: chooseTopicTag(out.topic_tag, COUPANG_TAGS[angle]) }
 }
 
 /**
@@ -663,7 +672,7 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
     return undefined
   }) : undefined
   return { keyword: first.keyword, product: first.product, url: first.url, reason: written.reason, angle, hook, text: written.text, image: written.image,
-    note: { name: first.name, downside: first.downside },
+    note: { name: first.name, downside: first.downside }, topicTag: written.topicTag,
     ...(format === 'list' ? { items } : {}),
     ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
 }

@@ -502,6 +502,11 @@ describe('coupang posts', () => {
     posts.setCoupangClientFactory(async () => fakeClient([product(1)]))
     const slot = slotAt(20)
     expect(await posts.fillCoupangSlot(slot)).toEqual({ ok: true })
+    // 2026-12-15: 주제 태그를 방향 목록에서 — 가짜 응답은 태그를 주지 않아 그 방향 목록의 첫 낱말
+    const { COUPANG_TAGS } = await import('@/lib/topic-tags')
+    const { angle } = db.prepare('SELECT angle FROM coupang_posts WHERE post_id=?').get(slot.id) as { angle: keyof typeof COUPANG_TAGS }
+    expect(getPost(slot.id)?.topic_tag).toBe(COUPANG_TAGS[angle][0])
+    expect(mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0]).toContain('## 주제 태그')
     // 2026-12-14: 날씨·시기는 보지 않는다 — 시간대만
     const keywordPrompt = mocks.structured.mock.calls[0][0] as string
     expect(keywordPrompt).toContain('## 지금 상황')
@@ -743,5 +748,17 @@ describe('list posts and the richer link reply', () => {
     const body = posts.linkBody({ url: items[0].url, product: items[0].product, note: { name: items[0].name, downside: long }, items })
     expect(body).not.toContain(long)
     expect(posts.linkPostText(items[0].url, 'https://link.coupang.com/a/gold1', body).length).toBeLessThanOrEqual(500)
+  })
+})
+
+describe('topic tags (2026-12-15)', () => {
+  it('only uses a tag from the list for that kind of post', async () => {
+    const { chooseTopicTag, COUPANG_TAGS, DAILY_TAGS } = await import('@/lib/topic-tags')
+    expect(chooseTopicTag('#야식', COUPANG_TAGS.snack)).toBe('야식')
+    expect(chooseTopicTag(' 홈 술 ', COUPANG_TAGS.snack)).toBe('홈술')
+    expect(chooseTopicTag('사회성배터리', DAILY_TAGS)).toBe('육아')
+    expect(chooseTopicTag(undefined, COUPANG_TAGS.baby)).toBe('육아템')
+    // Threads 가 받지 않는 글자(마침표·앰퍼샌드)가 목록에 없다
+    for (const tag of [...DAILY_TAGS, ...Object.values(COUPANG_TAGS).flat()]) expect(tag).not.toMatch(/[.&#\s]/)
   })
 })

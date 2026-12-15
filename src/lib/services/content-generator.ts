@@ -50,6 +50,7 @@ import { needsCalculationReview, reviewCalculations } from './calculation-review
 import { writingFeedback } from './post-feedback'
 import { withAiContext } from './ai-usage'
 import { isVoiceKey, pickVoice, VOICE_BANS, VOICES, type VoiceKey } from '@/lib/services/voice'
+import { chooseTopicTag, DAILY_TAGS, topicTagRule } from '@/lib/topic-tags'
 
 /* ── 글의 결(angle) ───────────────────────────────────────────
  * 매번 "일상글 써 줘" 라고만 하면 비슷한 글이 나온다. 결을 골라 지시에 넣으면
@@ -563,10 +564,8 @@ function userPrompt(opts: {
     '## 쓰는 순서',
     '1. 먼저 `point`에 이번 소재와 접근을 한 문장으로 메모한다. 엉뚱한 상상·가벼운 기분도 가능하며 본문에 결론을 강요하지 않는다.',
     '2. 그 다음 `text` 에 본문을 쓴다. point 에 적은 그 이야기를 쓴다.',
-    '3. `topic_tag` 은 대부분 빈 문자열로 둔다. 태그 없이 글만 올리는 게 기본이다. ' +
-      '많은 사람이 실제로 검색하고 팔로우하는 흔한 주제어(예: 여행, 카페, 다이어트, 독서)에 글이 딱 맞을 때만 그 낱말 하나를 단다. ' +
-      '글에 맞춰 지어낸 합성어·신조어(예: 사회성배터리, 변화기록, 돈걱정)는 아무도 안 보는 태그라 달지 않는다. ' +
-      '태그를 달 때는 마침표(.)·앰퍼샌드(&) 없이 50자 이하, 해시 기호(#) 없이 쓴다.',
+    // 2026-12-15 사용자: 태그도 달아 유입을 늘린다 — 예전엔 대부분 비웠다. 목록 밖의 말은 쓰지 않는다 (topic-tags.ts)
+    `3. \`topic_tag\` 은 늘 단다. ${topicTagRule(DAILY_TAGS)}`,
     '4. 인물 고정 사실과의 충돌, 사진과의 불일치, 시간 모순, 몸 수치·건강 효과, 본문에 쓴 실명·상호가 남아 있으면 needs_review=true와 짧은 review_reason을 반환한다. ' +
       '지어낸 일상 이야기라는 이유만으로는 true 로 하지 않는다. ' +
       // 사진은 사용자가 직접 골라 올린 것이다 (2026-12-13) — 사진 속 로고·간판 같은 것으로 글을 막지 않는다
@@ -609,7 +608,7 @@ function draftJsonSchema(imageCount: number) {
     },
     topic_tag: {
       type: 'string',
-      description: '대부분 빈 문자열. 많은 사람이 쓰는 흔한 주제어에 딱 맞을 때만 그 한 낱말. 마침표(.)·앰퍼샌드(&) 불가, 50자 이하, # 없이.',
+      description: `주제 태그 한 낱말. 이 목록에서만: ${DAILY_TAGS.join(', ')}`,
     },
     needs_review: { type: 'boolean', description: '근거 없는 수치·인용, 본문과 사진의 불일치, 시간 모순이 있으면 true. 사진 속 로고·번호판·명찰 같은 것은 사진 검사가 보므로 사유가 아니다.' },
     review_reason: { type: 'string', description: '확인이 필요한 이유를 핵심만 200자 이내로 쓴다. 문제가 없으면 빈 문자열.' },
@@ -934,10 +933,7 @@ export async function generateDraftText(opts: {
     }
   }
 
-  const tag = sanitizeTopicTag(result.topic_tag)
-  if (result.topic_tag && !tag) {
-    logWarn('generator', `topic_tag 를 쓸 수 없어 비웁니다: ${result.topic_tag}`)
-  }
+  const tag = chooseTopicTag(sanitizeTopicTag(result.topic_tag), DAILY_TAGS)
 
   const reviewReasons = reviewDraft(fitted.text, recentTexts(20, opts.excludePostId),
     [persona.job, persona.bio, opts.extraInstruction].filter(Boolean).join('\n'), {
@@ -1036,7 +1032,7 @@ async function generateStyledText(
     })
   }
   if (variants.length === 0) throw new Error('스타일별 본문을 받지 못했습니다.')
-  const tag = sanitizeTopicTag(res.topic_tag)
+  const tag = chooseTopicTag(sanitizeTopicTag(res.topic_tag), DAILY_TAGS)
   return {
     text: variants[0].text,
     topic_tag: tag,

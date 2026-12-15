@@ -531,7 +531,8 @@ it('writes one topic in five styles with a single call, as a group of posts that
   expect(rows.find((r) => r.name === '담백한 한두 줄')?.source).toBe('seed')
 })
 
-it.each([false, true])('posts without a topic tag when the writer leaves it empty, and only asks for widely used tags (styled=%s)', async (styled) => {
+// 2026-12-15 사용자: 태그도 달아 유입을 늘린다 — 비워 두거나 목록 밖의 말을 주면 일상글 목록의 첫 낱말
+it.each([false, true])('always tags a post from the everyday list, even when the writer leaves it empty (styled=%s)', async (styled) => {
   const raw = styled
     ? { point: 'No tag story', topic_tag: '', alt_texts: [], needs_review: false, review_reason: '', variants: [
       { style_name: '짧게', style_description: '짧게', text: '태그 없는 글 하나' },
@@ -542,9 +543,17 @@ it.each([false, true])('posts without a topic tag when the writer leaves it empt
   fake.ai.mockImplementationOnce(async (...args: unknown[]) => (args[2] as { parse: (v: unknown) => typeof generated }).parse(raw))
   const result = await generateNewPost({ media: 'none', angle: 'free', forceStatus: 'pending', ...(styled ? { styleVariants: 2 } : {}) })
   if (!result.ok) throw new Error(result.error)
-  expect(getPost(result.postId)?.topic_tag).toBeNull()
+  expect(getPost(result.postId)?.topic_tag).toBe('육아')
   const system = (fake.ai.mock.calls[0][3] as { system?: string }).system ?? ''
-  expect(`${fake.ai.mock.calls[0][0]}\n${system}`).toContain('`topic_tag` 은 대부분 빈 문자열로 둔다')
+  expect(`${fake.ai.mock.calls[0][0]}\n${system}`).toContain('`topic_tag` 은 늘 단다')
+  expect(`${fake.ai.mock.calls[0][0]}\n${system}`).toContain('초보아빠')
+})
+
+it('keeps a chosen everyday tag that is on the list', async () => {
+  fake.ai.mockImplementationOnce(async (...args: unknown[]) => (args[2] as { parse: (v: unknown) => typeof generated }).parse({ ...generated, topic_tag: '#딸바보' }))
+  const result = await generateNewPost({ media: 'none', angle: 'free', forceStatus: 'pending' })
+  if (!result.ok) throw new Error(result.error)
+  expect(getPost(result.postId)?.topic_tag).toBe('딸바보')
 })
 
 it('lets everyday stories be made up, keeps them vague, and steers away from discarded and over-used topics', async () => {
