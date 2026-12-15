@@ -25,20 +25,27 @@ export type HookImageInput = {
   angle: CoupangAngle
   concept: string
   caption: string | null
+  /** 사진에 나란히 붙은 상품 수 — 리스트형이면 셋 (2026-12-14) */
+  count?: number
 }
 
 /**
  * 이미지 모델에 보내는 지시 — 상품은 그대로, 장면과 문구만.
  * @param safe 안전 필터에 한 번 막힌 뒤 — 글쓴 AI 의 장면 구상을 빼고 사람 없이 상품과 소품만으로 다시 그린다
  */
-export function hookImagePrompt(input: Pick<HookImageInput, 'title' | 'angle' | 'concept' | 'caption'>, safe = false): string {
+export function hookImagePrompt(input: Pick<HookImageInput, 'title' | 'angle' | 'concept' | 'caption' | 'count'>, safe = false): string {
   // 아기·아이가 나오는 장면은 안전 필터에 막힌다 (2026-12-14 #1513 기저귀). 육아 글은 사람을 아예 넣지 않는다
   const noPeople = safe || input.angle === 'baby'
+  const many = (input.count ?? 1) > 1
   return [
-    'Create a scroll-stopping social media image (Threads feed, 4:5 portrait) built around the product in the attached photo.',
-    `Product: ${input.title}`,
+    many
+      ? `Create a scroll-stopping social media image (Threads feed, 4:5 portrait) showing all ${input.count} products from the attached photo (they are shown side by side) together in one scene.`
+      : 'Create a scroll-stopping social media image (Threads feed, 4:5 portrait) built around the product in the attached photo.',
+    `${many ? 'Products' : 'Product'}: ${input.title}`,
     '',
-    'Keep the product exactly as it appears in the photo — same shape, colors, packaging, label layout and proportions. Do not redesign, rename or invent a different product. It must be the clear hero, large and sharp near the center.',
+    many
+      ? `Keep every product exactly as it appears in the photo — same shape, colors, packaging, label layout and proportions. Do not redesign, rename, drop or invent products. All ${input.count} must be clearly visible, sharp and about equally prominent, arranged neatly together near the center.`
+      : 'Keep the product exactly as it appears in the photo — same shape, colors, packaging, label layout and proportions. Do not redesign, rename or invent a different product. It must be the clear hero, large and sharp near the center.',
     '',
     safe
       ? 'Scene: a clean, softly lit tabletop or shelf setting that suits the product, with a few simple related props.'

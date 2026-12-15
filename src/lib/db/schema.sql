@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS coupang_posts (
   reason         TEXT,                  -- 왜 이 상품인지 (AI)
   sub_id         TEXT,                  -- 링크 꼬리표 (thN) — 실적에서 이 글의 클릭·주문을 가른다 (2026-12-03 Open API)
   extra_url      TEXT,                  -- 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 단축 링크
+  format         TEXT,                  -- NULL 상품 하나 · 'list' 상품 셋을 묶은 리스트형 (2026-12-14)
+  link_note      TEXT,                  -- 링크 댓글에 붙이는 상품명·가격대·아쉬운 점 (상품 하나일 때)
+  items_json     TEXT,                  -- 리스트형의 상품 셋 [{productId,title,name,price,url,downside}]
   link_post_id   INTEGER REFERENCES posts(id) ON DELETE SET NULL,  -- 대가성 문구 + 링크 이어쓰기
   created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );

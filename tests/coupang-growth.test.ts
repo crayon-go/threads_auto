@@ -38,7 +38,7 @@ const client = (found: CoupangProduct[]): CoupangClient & { subIds: (string | un
   return c
 }
 const writeAnswer = {
-  pick: 0, reason: '후기가 가장 많다', text: '기저귀 앞뒤 거꾸로 채운 사람 여기 있어요 🥹\n밴드형이라 새벽에도 한 손으로 채우기 편하더라고요 🍼\n다들 기저귀 뭐 쓰세요? 링크는 댓글에 👇',
+  picks: [0], names: ['하기스 네이처메이드'], downsides: [''], reason: '후기가 가장 많다', text: '기저귀 앞뒤 거꾸로 채운 사람 여기 있어요 🥹\n밴드형이라 새벽에도 한 손으로 채우기 편하더라고요 🍼\n다들 기저귀 뭐 쓰세요? 링크는 댓글에 👇',
   image_concept: '새벽 수유등 아래 아기방 탁자 위에 기저귀 팩이 놓여 있고 아빠 손이 하나를 집는다.', image_caption: '새벽 3시 필수템',
 }
 
@@ -103,6 +103,35 @@ describe('② a hook image built from the product photo goes on every coupang po
     expect(media[0].alt_text).toContain('하기스 네이처메이드 밴드형 기저귀')
     expect(mediaBindingError(made.id)).toBeNull()
     expect(db.prepare('SELECT subject, category, status, used_by_post_id FROM media_assets WHERE id=?').get(media[0].asset_id)).toEqual({ subject: null, category: 'coupang', status: 'reserved', used_by_post_id: made.id })
+  })
+
+  it('makes the tenth coupang post a list of three, building its hook image from the three product photos side by side (2026-12-14)', async () => {
+    // 앞선 쿠팡글 9개가 모두 상품 하나
+    for (let i = 0; i < 9; i++) {
+      const id = Number(db.prepare("INSERT INTO posts(type,status,text,kind) VALUES ('post','published','지난 쿠팡글','coupang')").run().lastInsertRowid)
+      db.prepare("INSERT INTO coupang_posts(post_id, title, product_id, created_at) VALUES (?, ?, ?, '2026-01-01T00:00:00Z')").run(id, `지난 상품 ${i}`, 900 + i)
+    }
+    mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, o: { toolName?: string }) =>
+      o.toolName === 'coupang_keywords' ? { keywords: [{ keyword: '신생아 기저귀', why: '육아' }] }
+        : { ...writeAnswer, picks: [0, 1, 2], names: ['기저귀 A', '기저귀 B', '기저귀 C'], downsides: ['', '', ''],
+          text: '새벽 기저귀 갈이 버티게 해 주는 것들 3가지, 리뷰 뒤져서 골랐어요 🍼\n밤마다 헤매서요 🥹\n1. 기저귀 A\n2. 기저귀 B\n3. 기저귀 C\n다들 뭐 쓰세요? 링크는 댓글에 👇' })
+    posts.setCoupangClientFactory(async () => client([product(1), product(2), product(3), product(4)]))
+    const products: string[] = []
+    posts.setCoupangPhotoPreparer(async () => { const p = await fakePhoto('product'); products.push(p.path); return p })
+    const maker = vi.fn(async (input: { productPhoto: { path: string } }) => {
+      // 세 사진을 나란히 붙인 사진에서 만든다
+      expect(await sharp(input.productPhoto.path).metadata()).toMatchObject({ width: 1800, height: 600 })
+      return fakePhoto('hook')
+    })
+    setHookImageMaker(maker)
+    const made = await posts.createCoupangPost({ angle: 'baby' })
+    if (!made.ok) throw new Error(made.error)
+    expect(maker).toHaveBeenCalledWith(expect.objectContaining({ title: '기저귀 A / 기저귀 B / 기저귀 C', count: 3 }))
+    expect(products.every((p) => !fs.existsSync(p))).toBe(true)
+    const row = db.prepare('SELECT format, hook, items_json, link_note FROM coupang_posts WHERE post_id=?').get(made.id) as { format: string; hook: string; items_json: string; link_note: string }
+    expect(row).toMatchObject({ format: 'list', hook: 'list' })
+    expect(JSON.parse(row.items_json).map((i: { productId: number }) => i.productId)).toEqual([1, 2, 3])
+    expect(row.link_note.split('\n').filter((l) => l.startsWith('https://'))).toHaveLength(3)
   })
 
   it('falls back to the plain product photo when the hook image cannot be made', async () => {

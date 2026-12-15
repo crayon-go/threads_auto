@@ -17,7 +17,7 @@ vi.mock('@/lib/media/image-prep', () => ({ prepareForImageEdit: async () => { th
 
 const { coupangShare, planToday } = await import('@/lib/scheduler/planner')
 const { setSettings } = await import('@/lib/settings')
-const { ANGLE_SHARE, COUPANG_ANGLES, COUPANG_HOOKS, COUPANG_HOOK_KEYS, blockedTitle, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickHook, popularity } = await import('@/lib/coupang/picker')
+const { ANGLE_SHARE, COUPANG_ANGLES, COUPANG_HOOKS, COUPANG_HOOK_KEYS, blockedTitle, candidatePhotos, coupangTextProblems, eligible, emojiCount, pickAngle, pickCoupangProduct, pickFormat, pickHook, popularity, priceBand } = await import('@/lib/coupang/picker')
 const sharp = (await import('sharp')).default
 const posts = await import('@/lib/coupang/posts')
 const report = await import('@/lib/coupang/report')
@@ -59,7 +59,7 @@ function fakeClient(found: CoupangProduct[]): CoupangClient & { searched: string
 /** 글쓰기 응답 — 해요체 (2026-12-13 대개편: 반말 금지), 후킹 이미지 구상까지 */
 const POST_TEXT = '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠 🍺\n데우기만 하면 되는 냉동 소곱창 구이 후기가 제일 많더라고요 🔥\n다들 야식 뭐 드세요? 링크는 댓글에 👇'
 const written = (pick = 0, over: Record<string, unknown> = {}) => ({
-  pick, reason: '리뷰가 많고 지금 필요한 물건', text: POST_TEXT,
+  picks: [pick], names: ['소곱창 모둠구이'], downsides: ['2인분이라 넉넉하진 않아요'], reason: '리뷰가 많고 지금 필요한 물건', text: POST_TEXT,
   image_concept: '밤 거실 낮은 조명 아래 막 데운 소곱창이 철판 위에서 김을 낸다. 포장은 옆에 그대로 둔다.', image_caption: '아기 재우고 한 잔', ...over,
 })
 
@@ -264,11 +264,11 @@ describe('picking a product', () => {
     expect(write[3].system).toContain('반말 금지')
   })
 
-  it('rotates the opening hook, keeps the gift hook for gift season, and avoids the last two hooks', () => {
-    // 2026-12-13 대개편: 딸아빠 순간·비교표 아빠를 넣었다
-    expect(COUPANG_HOOK_KEYS).toEqual(['relate', 'dad', 'spec', 'fact', 'confess', 'versus'])
-    const picked = new Set(Array.from({ length: 20 }, (_, i) => pickHook([], () => i / 20)))
-    expect([...picked].sort()).toEqual(['confess', 'dad', 'fact', 'relate', 'spec', 'versus'])
+  it('rotates the opening hook and avoids the last two hooks', () => {
+    // 2026-12-13 대개편: 딸아빠 순간·비교표 아빠를 넣었다. 2026-12-14: 추천·비추 대상(fit)을 넣고 선물 시기 훅을 뺐다
+    expect(COUPANG_HOOK_KEYS).toEqual(['relate', 'dad', 'spec', 'fact', 'confess', 'fit', 'versus'])
+    const picked = new Set(Array.from({ length: 21 }, (_, i) => pickHook([], () => i / 21)))
+    expect([...picked].sort()).toEqual(['confess', 'dad', 'fact', 'fit', 'relate', 'spec', 'versus'])
     for (let i = 0; i < 20; i++) expect(['relate', 'fact']).not.toContain(pickHook(['relate', 'fact', 'versus'], () => i / 20))
   })
 
@@ -589,7 +589,8 @@ describe('coupang posts', () => {
     expect(link).toMatchObject({
       status: 'approved', parent_post_id: made.id, reply_to_threads_id: 'root-1',
       link_attachment: 'https://link.coupang.com/a/x1',
-      text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.\n\nhttps://link.coupang.com/a/x1',
+      // 2026-12-14: 상품명·가격대·아쉬운 점 한 줄을 링크 위에
+      text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.\n\n소곱창 모둠구이 · 1만 원대\n아쉬운 점: 2인분이라 넉넉하진 않아요\n\nhttps://link.coupang.com/a/x1',
     })
     expect(mocks.requestPublish).toHaveBeenCalledWith(link.id, link.content_revision)
     expect(posts.listCoupangPosts()[0]).toMatchObject({ id: made.id, link: { id: link.id, status: 'approved' } })
@@ -608,7 +609,7 @@ describe('coupang posts', () => {
     await posts.ensureCoupangLinks()
     const link = db.prepare("SELECT * FROM posts WHERE type='self_thread' AND parent_post_id=?").get(slot.id) as Record<string, unknown>
     expect(link).toMatchObject({ link_attachment: 'https://link.coupang.com/a/x1',
-      text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.\n\nhttps://link.coupang.com/a/x1\n\n오늘 쿠팡 특가 모음도 같이 둠 👉 https://link.coupang.com/a/gold1' })
+      text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.\n\n소곱창 모둠구이 · 1만 원대\n아쉬운 점: 2인분이라 넉넉하진 않아요\n\nhttps://link.coupang.com/a/x1\n\n오늘 쿠팡 특가 모음도 같이 둘게요 👉 https://link.coupang.com/a/gold1' })
   })
 
   it('still writes the coupang post with the product link only when the goldbox link fails', async () => {
@@ -684,5 +685,63 @@ describe('coupang performance report', () => {
     expect(p.days.map((d) => [d.day, d.clicks, d.posts])).toEqual([['2026-11-06', 2, 0], ['2026-11-07', 5, 1]])
     expect(p.totals).toEqual({ clicks: 7, orders: 1, gmv: 19900, commission: 597 })
     expect(p.products.map((r) => [r.productId, r.postId])).toEqual([[7, post.id], [8, null]])
+  })
+})
+
+// 2026-12-14 사용자: 반응이 잘 나오는 포맷 — 리스트형(상품 셋), 첫 답글에 제품명·가격대·단점 1줄
+describe('list posts and the richer link reply', () => {
+  it('makes one coupang post in ten a list, and only once nine single posts are behind it', () => {
+    expect(pickFormat([])).toBe('single')
+    expect(pickFormat(Array(8).fill(null))).toBe('single')
+    expect(pickFormat(Array(9).fill(null))).toBe('list')
+    expect(pickFormat(['list', ...Array(8).fill(null)])).toBe('single')
+    expect(pickFormat([...Array(8).fill(null), 'list', null])).toBe('single')
+    expect(pickFormat([...Array(9).fill(null), 'list'])).toBe('list')
+  })
+
+  it('writes the price as a rough band, since prices change', () => {
+    expect(priceBand(19_900)).toBe('1만 원대')
+    expect(priceBand(39_800)).toBe('3만 원대')
+    expect(priceBand(7_500)).toBe('1만 원 이하')
+    expect(priceBand(null)).toBeNull()
+  })
+
+  it('picks three products, links all three and asks for a numbered list post that never claims use', async () => {
+    mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { toolName?: string }) =>
+      opts.toolName === 'coupang_keywords'
+        ? { keywords: [{ keyword: '냉동 곱창', why: '야식' }]}
+        : written(0, { picks: [2, 0, 1], names: ['곱창 셋', '곱창 하나', '곱창 둘'], downsides: ['양이 적어요', '', '데우는 데 10분'],
+          text: '아기 재우고 맥주 한 캔, 데우기만 하면 되는 안주 3개 🍺\n리뷰 뒤져서 골랐어요 🔥\n1. 곱창 셋\n2. 곱창 하나\n3. 곱창 둘\n다들 야식 뭐 드세요? 링크는 댓글에 👇' }))
+    const client = fakeClient([product(1), product(2), product(3), product(4)])
+    const pick = await pickCoupangProduct(client, { angle: 'snack', format: 'list', subId: 'th9' })
+    const prompt = mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
+    expect(prompt).toContain('리스트형')
+    expect(prompt).toContain('"정착템"')
+    expect(client.issued).toEqual([3, 1, 2])
+    expect(pick.product.productId).toBe(3)
+    expect(pick.items?.map((i) => [i.product.productId, i.name, i.downside])).toEqual([[3, '곱창 셋', '양이 적어요'], [1, '곱창 하나', null], [2, '곱창 둘', '데우는 데 10분']])
+    expect(posts.linkBody(pick)).toBe([
+      '1. 곱창 셋 · 1만 원대 — 양이 적어요', 'https://link.coupang.com/a/x3', '',
+      '2. 곱창 하나 · 1만 원대', 'https://link.coupang.com/a/x1', '',
+      '3. 곱창 둘 · 1만 원대 — 데우는 데 10분', 'https://link.coupang.com/a/x2',
+    ].join('\n'))
+  })
+
+  it('falls back to a single product when fewer than four candidates are left, and refuses a list answer with too few picks', async () => {
+    aiAnswers(0)
+    const one = await pickCoupangProduct(fakeClient([product(1), product(2)]), { angle: 'snack', format: 'list' })
+    expect(one.items).toBeUndefined()
+    mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { toolName?: string }) =>
+      opts.toolName === 'coupang_keywords' ? { keywords: [{ keyword: '곱창', why: '야식' }] } : written(0))
+    await expect(pickCoupangProduct(fakeClient([product(1), product(2), product(3), product(4)]), { angle: 'snack', format: 'list' }))
+      .rejects.toThrow('3개')
+  })
+
+  it('keeps the link reply under the Threads limit by dropping the downsides first', () => {
+    const long = '아'.repeat(70)
+    const items = [1, 2, 3].map((id) => ({ keyword: 'k', product: product(id), url: `https://link.coupang.com/a/${'x'.repeat(30)}${id}`, name: '아주 긴 상품 이름 '.repeat(2), downside: long }))
+    const body = posts.linkBody({ url: items[0].url, product: items[0].product, note: { name: items[0].name, downside: long }, items })
+    expect(body).not.toContain(long)
+    expect(posts.linkPostText(items[0].url, 'https://link.coupang.com/a/gold1', body).length).toBeLessThanOrEqual(500)
   })
 })

@@ -23,18 +23,41 @@ import { getSettings } from '@/lib/settings'
 import { coupangApiConfigured } from './open-api'
 import { openCoupangClient, type CoupangClient } from './partners'
 import { makeHookImage } from './hook-image'
-import { bindCoupangPhoto, prepareCoupangPhoto, removeFiles, type PreparedPhoto } from './photo'
-import { pickCoupangProduct, type CoupangAngle, type CoupangPick } from './picker'
+import { bindCoupangPhoto, collagePhotos, prepareCoupangPhoto, removeFiles, type PreparedPhoto } from './photo'
+import { pickCoupangProduct, priceBand, type CoupangAngle, type CoupangPick } from './picker'
 
 /** 쿠팡파트너스 링크 생성 화면 '활동 시 주의 사항' 의 필수 문구 그대로 (사용자 선택: 공식 문구) */
 export const COUPANG_DISCLOSURE = '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.'
 
+/** Threads 글 한 개의 글자 수 상한 */
+const THREADS_TEXT_MAX = 500
+
 /**
- * 링크 이어쓰기 — 대가성 문구, 상품 링크(링크 카드로 보인다), 그리고 '오늘 특가 모음'(골드박스) 링크 (2026-12-03 사용자 승인).
+ * 링크 이어쓰기 — 대가성 문구, 상품 이야기와 링크(첫 링크가 링크 카드로 보인다), 그리고 '오늘 특가 모음'(골드박스) 링크 (2026-12-03 사용자 승인).
  * 수수료는 누른 사람이 24시간 안에 산 물건 전부에서 나와서, 누를 거리를 하나 더 준다. 골드박스 링크가 없던 글은 상품 링크만.
+ * @param body linkBody 로 만든 상품명·가격대·아쉬운 점과 링크. 없으면(예전 글) 링크만
  */
-export const linkPostText = (url: string, extraUrl?: string | null) =>
-  `${COUPANG_DISCLOSURE}\n\n${url}${extraUrl ? `\n\n오늘 쿠팡 특가 모음도 같이 둠 👉 ${extraUrl}` : ''}`
+export function linkPostText(url: string, extraUrl?: string | null, body?: string | null): string {
+  const extra = extraUrl ? `\n\n오늘 쿠팡 특가 모음도 같이 둘게요 👉 ${extraUrl}` : ''
+  const text = `${COUPANG_DISCLOSURE}\n\n${body?.trim() || url}`
+  // 길면 특가 모음 링크부터 뺀다
+  return text.length + extra.length <= THREADS_TEXT_MAX ? text + extra : text
+}
+
+/**
+ * 링크 댓글의 상품 부분 (2026-12-14 사용자: 첫 답글에 제품명·가격대·단점 1줄 + 쿠팡 링크).
+ * 상품 하나: "이름 · 2만 원대 / 아쉬운 점: … / 링크". 리스트형: "1. 이름 · 2만 원대 — 아쉬운 점 / 링크" 를 셋.
+ * 너무 길면 아쉬운 점부터 뺀다.
+ */
+export function linkBody(pick: Pick<CoupangPick, 'url' | 'product' | 'note' | 'items'>): string {
+  const head = (name: string, price: number | undefined) => [name, priceBand(price)].filter(Boolean).join(' · ')
+  const build = (withDownside: boolean) => pick.items?.length
+    ? pick.items.map((item, i) => `${i + 1}. ${head(item.name, item.product.salesPrice)}${withDownside && item.downside ? ` — ${item.downside}` : ''}\n${item.url}`).join('\n\n')
+    : [head(pick.note.name, pick.product.salesPrice), withDownside && pick.note.downside ? `아쉬운 점: ${pick.note.downside}` : '', '', pick.url]
+      .filter((l, i, all) => l !== '' || (i > 0 && all[i - 1] !== '')).join('\n')
+  const full = build(true)
+  return COUPANG_DISCLOSURE.length + 2 + full.length <= THREADS_TEXT_MAX ? full : build(false)
+}
 
 /** 테스트가 가짜 쿠팡 창구를 꽂는다 */
 let openClient: () => Promise<CoupangClient> = openCoupangClient
@@ -69,16 +92,32 @@ export function setCoupangPhotoPreparer(fn: ((url: string | undefined) => Promis
  * 예전(12/03~)에는 패션 글에만 모델 착용 사진을 붙였다.
  */
 async function postPhoto(pick: CoupangPick): Promise<PreparedPhoto | null> {
-  const product = await preparePhoto(pick.product.image)
+  const product = pick.items ? await listPhoto(pick) : await preparePhoto(pick.product.image)
   if (!product) return null
+  const title = pick.items ? pick.items.map((i) => i.name).join(' / ') : pick.product.title
   // 후킹 이미지가 어떤 이유로든 실패하면 상품 사진으로 올린다 — 이미지 때문에 쿠팡글을 버리지 않는다
-  const hook = await makeHookImage({ productPhoto: product, title: pick.product.title, angle: pick.angle, ...pick.image }).catch((error) => {
+  const hook = await makeHookImage({ productPhoto: product, title, angle: pick.angle, count: pick.items?.length, ...pick.image }).catch((error) => {
     logWarn('coupang', '후킹 이미지를 만들지 못해 상품 사진을 그대로 붙입니다', { error: error instanceof Error ? error.message : String(error) })
     return null
   })
   if (!hook) return product
   await removeFiles([product.path])
   return hook
+}
+
+/** 리스트형 — 상품 사진 셋을 나란히 붙인 사진. 둘 미만만 받았으면 첫 상품 사진 하나 */
+async function listPhoto(pick: CoupangPick): Promise<PreparedPhoto | null> {
+  const got = (await Promise.all((pick.items ?? []).map((i) => preparePhoto(i.product.image)))).filter((p): p is PreparedPhoto => p !== null)
+  const set = await collagePhotos(got).catch((error) => {
+    logWarn('coupang', '리스트형 상품 사진을 붙이지 못해 첫 상품 사진만 씁니다', { error: error instanceof Error ? error.message : String(error) })
+    return null
+  })
+  if (!set) {
+    await removeFiles(got.slice(1).map((p) => p.path))
+    return got[0] ?? null
+  }
+  await removeFiles(got.map((p) => p.path))
+  return set
 }
 
 async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId: string }): Promise<{ pick: CoupangPick; photo: PreparedPhoto | null }> {
@@ -95,15 +134,19 @@ async function pickWithClient(opts: { keyword?: string; angle?: CoupangAngle; po
 function saveProduct(postId: number, pick: CoupangPick): void {
   const p = pick.product
   getDb().prepare(`INSERT INTO coupang_posts (post_id, keyword, angle, hook, product_id, item_id, vendor_item_id, title, image,
-      sales_price, rating_average, rating_count, url, reason, sub_id, extra_url, link_post_id, created_at)
+      sales_price, rating_average, rating_count, url, reason, sub_id, extra_url, format, link_note, items_json, link_post_id, created_at)
     VALUES (@post_id, @keyword, @angle, @hook, @product_id, @item_id, @vendor_item_id, @title, @image,
-      @sales_price, @rating_average, @rating_count, @url, @reason, @sub_id, @extra_url, NULL, ${SQL_NOW})
+      @sales_price, @rating_average, @rating_count, @url, @reason, @sub_id, @extra_url, @format, @link_note, @items_json, NULL, ${SQL_NOW})
     ON CONFLICT(post_id) DO UPDATE SET keyword=excluded.keyword, angle=excluded.angle, hook=excluded.hook, product_id=excluded.product_id,
       item_id=excluded.item_id, vendor_item_id=excluded.vendor_item_id, title=excluded.title, image=excluded.image,
       sales_price=excluded.sales_price, rating_average=excluded.rating_average, rating_count=excluded.rating_count,
-      url=excluded.url, reason=excluded.reason, sub_id=excluded.sub_id, extra_url=excluded.extra_url, created_at=excluded.created_at`)
+      url=excluded.url, reason=excluded.reason, sub_id=excluded.sub_id, extra_url=excluded.extra_url, format=excluded.format,
+      link_note=excluded.link_note, items_json=excluded.items_json, created_at=excluded.created_at`)
     .run({
-      post_id: postId, keyword: pick.keyword, angle: pick.angle, hook: pick.hook ?? null, product_id: p.productId, item_id: p.itemId ?? null,
+      post_id: postId, keyword: pick.keyword, angle: pick.angle, hook: pick.items ? 'list' : pick.hook ?? null,
+      format: pick.items ? 'list' : null, link_note: linkBody(pick),
+      items_json: pick.items ? JSON.stringify(pick.items.map((i) => ({ productId: i.product.productId, title: i.product.title, name: i.name,
+        price: i.product.salesPrice ?? null, url: i.url, downside: i.downside }))) : null, product_id: p.productId, item_id: p.itemId ?? null,
       vendor_item_id: p.vendorItemId ?? null, title: p.title, image: p.image ?? null, sales_price: p.salesPrice ?? null,
       rating_average: p.ratingAverage ?? null, rating_count: p.ratingCount ?? null, url: pick.url, reason: pick.reason, sub_id: pick.subId ?? null, extra_url: pick.extraUrl ?? null,
     })
@@ -256,10 +299,10 @@ export async function refreshCoupangPost(post: PostRow): Promise<{ ok: true } | 
  */
 export async function ensureCoupangLinks(): Promise<number> {
   const db = getDb()
-  const due = db.prepare(`SELECT p.id, p.threads_media_id, c.url, c.extra_url FROM posts p JOIN coupang_posts c ON c.post_id=p.id
+  const due = db.prepare(`SELECT p.id, p.threads_media_id, c.url, c.extra_url, c.link_note FROM posts p JOIN coupang_posts c ON c.post_id=p.id
     WHERE p.kind='coupang' AND p.status='published' AND p.threads_media_id IS NOT NULL AND p.publication_uncertain=0
       AND c.link_post_id IS NULL AND c.url IS NOT NULL
-      AND julianday(p.published_at) >= julianday('now','-2 days')`).all() as { id: number; threads_media_id: string; url: string; extra_url: string | null }[]
+      AND julianday(p.published_at) >= julianday('now','-2 days')`).all() as { id: number; threads_media_id: string; url: string; extra_url: string | null; link_note: string | null }[]
   if (!due.length) return 0
   const { requestPublish } = await import('@/lib/services/background-work')
   let made = 0
@@ -268,7 +311,7 @@ export async function ensureCoupangLinks(): Promise<number> {
       const still = db.prepare('SELECT link_post_id FROM coupang_posts WHERE post_id=?').get(row.id) as { link_post_id: number | null } | undefined
       if (!still || still.link_post_id !== null) return null
       const draft = createDraft({
-        type: 'self_thread', text: linkPostText(row.url, row.extra_url), media_type: 'TEXT', link_attachment: row.url,
+        type: 'self_thread', text: linkPostText(row.url, row.extra_url, row.link_note), media_type: 'TEXT', link_attachment: row.url,
         reply_to_threads_id: row.threads_media_id, parent_post_id: row.id, generated_by: null,
       }, { forceStatus: 'approved', immediate: true })
       if (!draft.ok) throw new Error(draft.error)

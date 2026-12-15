@@ -490,6 +490,13 @@ const migrations: Migration[] = [
       sub_id TEXT NOT NULL, keyword TEXT, product_id INTEGER, title TEXT, url TEXT, line TEXT, reason TEXT,
       link_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL, created_at TEXT NOT NULL)`)
   },
+  // 65) 쿠팡글 링크 댓글에 상품명·가격대·아쉬운 점 한 줄 (link_note), 상품 3개를 묶은 리스트형 글 (format='list', items_json)
+  //     (2026-12-14 사용자: 반응이 잘 나오는 포맷 — 리스트·정착템형, 첫 답글에 제품명·가격대·단점 1줄)
+  (db) => {
+    addColumnIfMissing(db, 'coupang_posts', 'format', 'TEXT')
+    addColumnIfMissing(db, 'coupang_posts', 'link_note', 'TEXT')
+    addColumnIfMissing(db, 'coupang_posts', 'items_json', 'TEXT')
+  },
 ]
 
 function applySchema(db: Database.Database) {

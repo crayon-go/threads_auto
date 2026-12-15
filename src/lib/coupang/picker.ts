@@ -66,6 +66,29 @@ export type CoupangPick = {
   subId?: string
   /** 링크 이어쓰기에 같이 다는 '오늘 특가 모음'(골드박스) 링크. 못 만들면 없다 */
   extraUrl?: string
+  /** 링크 댓글에 붙이는 짧은 상품명과 아쉬운 점 (2026-12-14) */
+  note: { name: string; downside: string | null }
+  /** 리스트형(상품 셋) — 첫 상품이 product·url 이고, 셋 모두 여기 순서대로 */
+  items?: ListItem[]
+}
+
+/** 리스트형 글의 상품 하나 */
+export type ListItem = { keyword: string; product: CoupangProduct; url: string; name: string; downside: string | null }
+
+/** 쿠팡글 형식 — 상품 하나, 또는 상품 셋을 번호 매겨 묶은 리스트형 (2026-12-14 사용자: 저장·리포스트가 잘 터진다) */
+export type CoupangFormat = 'single' | 'list'
+
+/** 리스트형은 쿠팡글 10개에 1개 — 앞선 9개가 모두 상품 하나였으면 이번이 리스트형 (쿠팡글이 9개 쌓이기 전에는 상품 하나) */
+export function pickFormat(recentFormats: (string | null)[]): CoupangFormat {
+  const last9 = recentFormats.slice(0, 9)
+  return last9.length === 9 && !last9.includes('list') ? 'list' : 'single'
+}
+
+/** 링크 댓글에 쓰는 가격대 — 가격은 바뀌어서 숫자 대신 대략으로 (예: 23,900원 → 2만 원대) */
+export function priceBand(price: number | undefined | null): string | null {
+  if (!price || price <= 0) return null
+  if (price < 10_000) return '1만 원 이하'
+  return `${Math.floor(price / 10_000)}만 원대`
 }
 
 /**
@@ -93,6 +116,11 @@ export const COUPANG_HOOKS = {
   confess: {
     label: '사소한 고백',
     guide: '첫 줄은 이 물건과 관련된 사소하고 웃긴 초보 아빠 고백이다 (예: "기저귀 앞뒤 거꾸로 채운 사람 여기 있어요", "요리 못해서 주말마다 밀키트에 기대는 남편입니다"). 써 봤다는 고백이 아니라 불편을 겪는 고백이다.',
+  },
+  fit: {
+    label: '추천·비추 대상',
+    guide: '첫 줄은 이 상품이 맞지 않는 사람을 먼저 솔직하게 짚는다 (예: "요리하는 거 좋아하시면 이 밀키트는 굳이 안 사셔도 돼요", "아기가 벌써 뒤집기 시작했으면 이 바운서는 비추예요"). ' +
+      '본문에서 대신 어떤 사람에게 맞는지와 그 이유를 짧게 말한다. 써 봤다고 하지 않고 상품 정보로 알 수 있는 이유만 쓴다. 다른 상품·브랜드를 깎아내리지 않는다. (2026-12-14 사용자: 솔직 비교·비추형이 광고 피로도를 줄인다)',
   },
   versus: {
     label: '비교·선택',
@@ -210,9 +238,13 @@ export function situation(ctx: PickContext): string {
 }
 
 function recentPicks(): Recent {
-  const rows = getDb().prepare(`SELECT keyword, title, product_id FROM coupang_posts
+  const rows = getDb().prepare(`SELECT keyword, title, product_id, items_json FROM coupang_posts
     WHERE julianday(created_at) >= julianday('now', ?) ORDER BY created_at DESC`)
-    .all(`-${PICK_RULES.repeatDays} days`) as { keyword: string | null; title: string | null; product_id: number | null }[]
+    .all(`-${PICK_RULES.repeatDays} days`) as { keyword: string | null; title: string | null; product_id: number | null; items_json: string | null }[]
+  // 리스트형 글의 둘째·셋째 상품도 다시 고르지 않는다
+  const listed = rows.flatMap((r) => {
+    try { return r.items_json ? (JSON.parse(r.items_json) as { productId?: number; title?: string }[]) : [] } catch { return [] }
+  })
   // 훅·첫 줄은 기간과 상관없이 최근 글 몇 개만 본다 — 같은 틀이 되풀이되지 않게
   // 페르소나를 정한 뒤(persona_since) 글의 첫 줄·끝 줄만 본보기로 넣는다
   const lastPosts = getDb().prepare(`SELECT c.hook, p.text FROM coupang_posts c JOIN posts p ON p.id=c.post_id
@@ -222,8 +254,8 @@ function recentPicks(): Recent {
     openers: lastPosts.map((r) => (r.text ?? '').split('\n')[0].trim()).filter(Boolean),
     closers: lastPosts.map((r) => (r.text ?? '').trim().split('\n').at(-1)?.trim() ?? '').filter(Boolean),
     keywords: [...new Set(rows.map((r) => r.keyword).filter((k): k is string => Boolean(k)))].slice(0, 30),
-    titles: rows.map((r) => r.title).filter((t): t is string => Boolean(t)).slice(0, 20),
-    ids: new Set(rows.map((r) => r.product_id).filter((id): id is number => id !== null)),
+    titles: [...rows.map((r) => r.title), ...listed.map((i) => i.title)].filter((t): t is string => Boolean(t)).slice(0, 20),
+    ids: new Set([...rows.map((r) => r.product_id), ...listed.map((i) => i.productId ?? null)].filter((id): id is number => typeof id === 'number')),
   }
 }
 
@@ -291,6 +323,9 @@ const KEYWORD_RULES = [
   '- 의류·신발·잡화, 세제·휴지·수납 같은 일반 생활용품은 고르지 않는다 (2026-12-13 사용자: 잘 안 본다)',
 ]
 
+const recentFormatRows = () => (getDb().prepare(`SELECT format FROM coupang_posts ORDER BY created_at DESC, post_id DESC LIMIT 10`)
+  .all() as { format: string | null }[]).map((r) => r.format)
+
 const recentAngleRows = () => (getDb().prepare(`SELECT angle FROM coupang_posts ORDER BY created_at DESC, post_id DESC LIMIT 10`)
   .all() as { angle: string | null }[]).map((r) => r.angle ?? '')
 
@@ -344,7 +379,10 @@ async function planKeywords(angle: CoupangAngle, recent: Recent, ctx: PickContex
 }
 
 const Written = z.object({
-  pick: z.number().int().min(0),
+  // 상품 하나면 [n], 리스트형이면 [a, b, c]
+  picks: z.array(z.number().int().min(0)).min(1).max(3),
+  names: z.array(z.string().min(1).max(40)).min(1).max(3),
+  downsides: z.array(z.string().max(80)).max(3).optional(),
   reason: z.string().min(1).max(300),
   text: z.string().min(20).max(450),
   image_concept: z.string().min(10).max(600),
@@ -354,13 +392,15 @@ const Written = z.object({
 const WRITE_SCHEMA = {
   type: 'object' as const,
   properties: {
-    pick: { type: 'integer', description: '고른 상품의 번호 (후보 목록의 #)' },
+    picks: { type: 'array', items: { type: 'integer' }, description: '고른 상품의 번호 (후보 목록의 #). 상품 하나면 하나, 리스트형이면 본문에 나오는 순서대로 셋' },
+    names: { type: 'array', items: { type: 'string' }, description: 'picks 와 같은 순서로, 링크 댓글에 쓸 짧은 상품명 (브랜드 + 핵심 이름, 옵션·용량 나열 없이)' },
+    downsides: { type: 'array', items: { type: 'string' }, description: 'picks 와 같은 순서로, 링크 댓글에 쓸 아쉬운 점 한 줄 (아래 "링크 댓글" 기준). 마땅한 것이 없으면 빈 문자열' },
     reason: { type: 'string', description: '이 상품을 고른 이유 한두 문장 (관리 화면에서 사람이 본다)' },
     text: { type: 'string', description: 'Threads 첫 글 본문' },
     image_concept: { type: 'string', description: '본문과 같이 올릴 후킹 이미지의 장면 — 고른 상품 사진을 바탕으로 어떤 장면을 만들지 한국어 2~4문장 (아래 "후킹 이미지" 기준)' },
     image_caption: { type: 'string', description: '이미지 위에 크게 넣을 한국어 문구 (공백 포함 4~14자). 글자 없이 장면만으로 충분하면 빈 문자열' },
   },
-  required: ['pick', 'reason', 'text', 'image_concept'],
+  required: ['picks', 'names', 'reason', 'text', 'image_concept'],
 }
 
 /** 쿠팡글에 넣을 이모지 수 (마지막 줄의 👇 는 세지 않는다) — 사용자 요청 2026-11-08 */
@@ -377,7 +417,7 @@ export function coupangTextProblems(text: string): string[] {
   const out: string[] = []
   const count = emojiCount(text)
   if (count < MIN_EMOJI) {
-    out.push(`이모지가 ${count}개뿐이다 (마지막 줄의 👇 제외). 날씨·상황·상품에 맞는 이모지를 문장 끝이나 장점 줄 앞에 더해 ${MIN_EMOJI}~4개가 되게 한다. 한 줄에 두 개 넘게 몰지 않고, ✨ 💫 같은 장식용은 쓰지 않는다.`)
+    out.push(`이모지가 ${count}개뿐이다 (마지막 줄의 👇 제외). 상황·상품에 맞는 이모지를 문장 끝이나 장점 줄 앞에 더해 ${MIN_EMOJI}~4개가 되게 한다. 한 줄에 두 개 넘게 몰지 않고, ✨ 💫 같은 장식용은 쓰지 않는다.`)
   }
   const stale = text.match(STALE_PHRASES)
   if (stale) out.push(`"${stale[0]}" 는 여러 글에서 되풀이된 표현이다. 같은 뜻을 다른 말로 바꾼다.`)
@@ -434,7 +474,8 @@ export async function candidatePhotos(candidates: Candidate[], fetcher: typeof f
 }
 
 async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext, hook: CoupangHook, recent: Pick<Recent, 'openers' | 'closers'>,
-  photos: { images: ImageInput[]; index: number[] } = { images: [], index: [] }) {
+  photos: { images: ImageInput[]; index: number[] } = { images: [], index: [] }, format: CoupangFormat = 'single') {
+  const list = format === 'list'
   const persona = getPersona()
   const system = [
     '아래 인물로 한국어 Threads 글을 쓴다.',
@@ -449,7 +490,9 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '이모지는 일반글보다 많이 쓴다 — 쿠팡글은 이모지 2~4개가 들어가야 한다 (사용자 요청). 인물의 말투 지침보다 이 규칙이 우선이다.',
   ].join('\n')
   const prompt = [
-    '아래 쿠팡 상품 중 이 계정을 보는 사람이 가장 많이 누르고 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글과 함께 올릴 후킹 이미지를 구상한다.',
+    list
+      ? '아래 쿠팡 상품 중 이 계정을 보는 사람이 많이 누르고 살 것 같은 것 셋을 골라, 한 글에 번호를 매겨 묶어 소개하는 리스트형 Threads 첫 글과 함께 올릴 후킹 이미지를 구상한다. 셋은 같은 상황에 같이 쓰이거나 같이 고민하는 것끼리 묶는다 (같은 상품의 다른 옵션 셋은 안 된다).'
+      : '아래 쿠팡 상품 중 이 계정을 보는 사람이 가장 많이 누르고 살 것 같은 것 하나를 고르고, 그 상품을 소개하는 Threads 첫 글과 함께 올릴 후킹 이미지를 구상한다.',
     '',
     situation(ctx),
     '',
@@ -468,11 +511,21 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
       : '후보 사진을 받지 못했다. 제목만 보고 판단한다.',
     '',
     '## 글 쓰는 법',
-    '- 3~6줄. 피드에는 첫 한두 줄만 보인다 — 첫 줄만 읽고도 더 읽고 싶어져야 한다.',
-    `- 첫 줄 (${COUPANG_HOOKS[hook].label}): ${COUPANG_HOOKS[hook].guide}`,
-    '- 날씨·시기·시간대는 첫 줄의 주제가 아니라 재료다. "12월 들어서", "오늘 최저 몇 도" 처럼 날짜·날씨 보고로 시작하지 않는다. 날씨는 예보에 있는 것만 말한다.',
-    '- 첫 두 줄은 상황과 공감이다. 상품명은 셋째 줄 이후에 처음 나온다.',
-    '- 상품의 장점 두세 가지를 짧게. 사진·상품명·후보 정보만 봐도 알 수 있는 장점 위주로.',
+    ...(list ? [
+      // 2026-12-14 사용자: "써보고 정착한 ○○ 꿀템 3가지" 형식이 저장·리포스트가 잘 터진다. 써 보지 않았으니 '비교해서 고른' 으로
+      '- 리스트형이다. 5~8줄. 첫 줄은 무엇을 몇 개 골랐는지 한눈에 보이는 제목 한 줄이다 (예: "새벽 수유 버티게 해 주는 것들 3가지, 리뷰 뒤져서 골랐어요", "아기 재우고 맥주 한 캔, 데우기만 하면 되는 안주 3개"). ' +
+        '"써 보고 정착한", "정착템", "인생템" 은 쓰지 않는다 — 써 보지 않았다.',
+      '- 둘째 줄은 왜 골랐는지 짧은 상황 한 줄.',
+      '- 그다음 "1.", "2.", "3." 으로 한 줄씩 — 상품 핵심 이름과 고른 이유 한 마디. 상품 순서는 picks 순서와 같다.',
+    ] : [
+      '- 3~6줄. 피드에는 첫 한두 줄만 보인다 — 첫 줄만 읽고도 더 읽고 싶어져야 한다.',
+      `- 첫 줄 (${COUPANG_HOOKS[hook].label}): ${COUPANG_HOOKS[hook].guide}`,
+    ]),
+    '- 날짜·날씨·계절 이야기는 하지 않는다 ("12월 들어서", "요즘 추워서" 금지). 시간대는 첫 줄의 재료로만 쓴다.',
+    ...(list ? [] : [
+      '- 첫 두 줄은 상황과 공감이다. 상품명은 셋째 줄 이후에 처음 나온다.',
+      '- 상품의 장점 두세 가지를 짧게. 사진·상품명·후보 정보만 봐도 알 수 있는 장점 위주로.',
+    ]),
     '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "먹어봤는데", "우리 딸이 쓰는 중", "한 달째 쓰는 중" 금지). 대신 "찾아보고 비교해 봤어요", "후기가 제일 많더라고요", "장바구니에 담아 뒀어요", "이런 게 은근 필요하더라고요" 처럼.',
     '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지). 셰프·맛집 이름이 상품의 핵심이면 그 이름은 쓴다.',
     '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다. 골드박스 상품이면 "오늘 특가로 떴더라고요" 정도는 된다.',
@@ -486,9 +539,17 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 상황·상품에 맞는 것(예: 🍼 👶 🥹 😮‍💨 🍺 🍗 🔥 🛒 ❄️ 🍲)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
     '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
     '',
+    // 2026-12-14 사용자: 첫 답글에 제품명·가격대·단점 1줄 + 링크
+    '## 링크 댓글 (names, downsides)',
+    '- 본글 밑 첫 댓글에 대가성 문구와 링크를 달고, 상품마다 짧은 상품명·가격대·아쉬운 점 한 줄을 같이 붙인다. 가격대는 앱이 붙인다.',
+    '- 아쉬운 점은 상품명·후보 정보·사진으로 알 수 있는 것만 담백하게 (예: "한 팩 양이 적어서 금방 써요", "데우는 데 10분은 걸려요", "2인분이라 넉넉하진 않아요", "부피가 좀 커요"). ' +
+      '리뷰를 본 것처럼 지어내지 않고, 써 봤다고 하지 않는다. 해요체. 마땅한 것이 없으면 빈 문자열.',
+    '',
     // 2026-12-13 사용자: 상품 내용에 기반한 후킹 이미지를 하나 만들어 본문과 같이 올린다. 이미지가 후킹 요소가 되게
     '## 후킹 이미지 (image_concept, image_caption)',
-    '- 고른 상품의 실제 대표 사진을 바탕으로 이미지 모델이 새 장면을 만든다. 상품의 모양·색·포장·라벨은 사진 그대로 두고 배경·연출·소품만 바꾼다.',
+    list
+      ? '- 고른 세 상품의 실제 대표 사진을 나란히 붙인 사진을 바탕으로 이미지 모델이 새 장면을 만든다. 세 상품 모두 모양·색·포장·라벨은 사진 그대로 두고, 한 장면에 나란히 놓는다.'
+      : '- 고른 상품의 실제 대표 사진을 바탕으로 이미지 모델이 새 장면을 만든다. 상품의 모양·색·포장·라벨은 사진 그대로 두고 배경·연출·소품만 바꾼다.',
     '- 피드를 내리다 손이 멈추게 하는 것이 목적이다. 상품이 화면 가운데 크게, 쓰이는 순간이나 먹고 싶어지는 순간이 한눈에 보이게 구상한다.',
     '- 방향별로 잘 되는 장면 (그대로 베끼지 말고 상품에 맞게):',
     '  - 육아·산모: 새벽 수유등 아래 아기방 탁자 위의 상품, 아빠 손이 상품을 집는 장면, 정돈된 아기방·기저귀 가방 옆. 아기는 손·발도 넣지 않는다 — 아기가 나오면 이미지 모델 안전 필터에 막힌다 (2026-12-14). 아기방 소품(모빌·속싸개·젖병)으로 분위기를 낸다.',
@@ -502,7 +563,11 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
   const out = await withRetry(() => generateStructured(prompt, WRITE_SCHEMA, Written, {
     toolName: 'coupang_post', system, maxTokens: 4096, ...(photos.images.length ? { images: photos.images } : {}),
   }), 3, { patient: true })
-  if (out.pick >= candidates.length) throw new Error(`AI 가 없는 후보 번호(${out.pick})를 골랐습니다.`)
+  const want = list ? 3 : 1
+  const picks = [...new Set(out.picks)].slice(0, want)
+  if (picks.length < want) throw new Error(`AI 가 상품을 ${want}개 고르지 않았습니다 (${out.picks.join(', ')}).`)
+  const bad = picks.find((p) => p >= candidates.length)
+  if (bad !== undefined) throw new Error(`AI 가 없는 후보 번호(${bad})를 골랐습니다.`)
   let text = out.text.trim()
   // 지시만으로는 담백한 말투에 밀려 👇 하나만 넣거나(2026-11-08), 익숙한 끝맺음으로 돌아가기도 한다 —
   // 걸리는 것이 있으면 한 번 고쳐 쓰게 하고, 고친 쪽이 덜 걸릴 때만 받는다
@@ -517,14 +582,19 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     if (coupangTextProblems(fixed.text).length < problems.length) text = fixed.text.trim()
   }
   const caption = out.image_caption?.trim() || null
-  return { ...candidates[out.pick], reason: out.reason.trim(), text, image: { concept: out.image_concept.trim(), caption } }
+  const chosen = picks.map((p, i) => ({
+    ...candidates[p],
+    name: out.names[i]?.trim() || candidates[p].product.title.slice(0, 30),
+    downside: out.downsides?.[i]?.trim() || null,
+  }))
+  return { chosen, reason: out.reason.trim(), text, image: { concept: out.image_concept.trim(), caption } }
 }
 
 /**
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId?: string } = {}): Promise<CoupangPick> {
+export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId?: string; format?: CoupangFormat } = {}): Promise<CoupangPick> {
   const ctx: PickContext = { postAt: opts.postAt ?? new Date() }
   const angle: CoupangAngle = opts.angle ?? pickAngle({ angles: recentAngleRows() })
   const recent = recentPicks()
@@ -578,16 +648,22 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const shortlist = [...fromSearch.slice(0, fromBest.length && fromSearch.length ? half : PICK_RULES.shortlist), ...fromBest.slice(0, PICK_RULES.shortlist)]
     .slice(0, PICK_RULES.shortlist)
   const hook = pickHook(recent.hooks)
+  // 리스트형은 후보가 셋 넘게 있어야 한다. 직접 검색어를 준 글(쿠팡 메뉴)은 상품 하나
+  const format: CoupangFormat = shortlist.length < 4 || opts.keyword?.trim() ? 'single' : opts.format ?? pickFormat(recentFormatRows())
   // 후보 사진을 같이 보여 준다 — 후킹 이미지가 상품 사진에서 나오니 사진이 좋은 상품을 고르게
   const photos = await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] }))
-  const chosen = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos)
+  const written = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos, format)
   const tag = opts.subId ? { subId: opts.subId } : undefined
-  const url = await client.issue(chosen.product, tag)
+  const items: ListItem[] = []
+  for (const c of written.chosen) items.push({ keyword: c.keyword, product: c.product, url: await client.issue(c.product, tag), name: c.name, downside: c.downside })
+  const [first] = items
   // 수수료는 누른 뒤 24시간 안에 산 물건 전부에서 나온다 — 누를 거리를 하나 더 (2026-12-03). 못 만들어도 쿠팡글은 쓴다
   const extraUrl = client.issuePage ? await client.issuePage(GOLDBOX_PAGE, tag).catch((error) => {
     logWarn('coupang', '오늘 특가 모음 링크를 만들지 못해 상품 링크만 답니다', { error: error instanceof Error ? error.message : String(error) })
     return undefined
   }) : undefined
-  return { keyword: chosen.keyword, product: chosen.product, url, reason: chosen.reason, angle, hook, text: chosen.text, image: chosen.image,
+  return { keyword: first.keyword, product: first.product, url: first.url, reason: written.reason, angle, hook, text: written.text, image: written.image,
+    note: { name: first.name, downside: first.downside },
+    ...(format === 'list' ? { items } : {}),
     ...(opts.subId ? { subId: opts.subId } : {}), ...(extraUrl ? { extraUrl } : {}) }
 }

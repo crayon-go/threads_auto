@@ -41,7 +41,8 @@ function Row({ item, running, canPublish, stats }: { item: CoupangListItem; runn
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <StatusBadge status={item.status} />
         {item.angle && ANGLE_LABEL[item.angle] ? <Badge>{ANGLE_LABEL[item.angle]}</Badge> : null}
-        {item.hook && item.hook in COUPANG_HOOKS ? <Badge tone="neutral">{COUPANG_HOOKS[item.hook as CoupangHook].label}</Badge> : null}
+        {item.hook === 'list' ? <Badge tone="neutral">3개 묶음</Badge>
+          : item.hook && item.hook in COUPANG_HOOKS ? <Badge tone="neutral">{COUPANG_HOOKS[item.hook as CoupangHook].label}</Badge> : null}
         {item.keyword ? <span className="text-xs text-muted-foreground">검색어 {item.keyword}</span> : null}
         <LinkStatus item={item} />
         {/* 이 글 링크의 실적 — 링크 꼬리표로 잇는다 (2026-12-03 Open API 부터 만든 링크) */}

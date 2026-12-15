@@ -44,6 +44,24 @@ export async function prepareCoupangPhoto(imageUrl: string | undefined, fetcher:
 }
 
 /**
+ * 리스트형 글의 상품 사진 셋을 흰 바탕에 나란히 붙인다 (2026-12-14). 후킹 이미지가 이 사진에서 나온다 — 못 만들면 이 사진을 그대로 올린다.
+ * @returns 붙인 사진. 받은 사진이 둘 미만이면 null
+ */
+export async function collagePhotos(photos: PreparedPhoto[]): Promise<PreparedPhoto | null> {
+  if (photos.length < 2) return null
+  const cell = 600
+  const tiles = await Promise.all(photos.map((p) => sharp(p.path).resize(cell - 40, cell - 40, { fit: 'contain', background: '#ffffff' }).toBuffer()))
+  const jpeg = await sharp({ create: { width: cell * tiles.length, height: cell, channels: 3, background: '#ffffff' } })
+    .composite(tiles.map((input, i) => ({ input, left: i * cell + 20, top: 20 })))
+    .jpeg({ quality: 88 }).toBuffer()
+  const sha256 = createHash('sha256').update(jpeg).digest('hex')
+  // 받은 상품 사진과 같은 폴더(media/coupang)에 둔다
+  const file = path.join(path.dirname(photos[0].path), `coupang-set-${Date.now().toString(36)}-${sha256.slice(0, 10)}.jpg`)
+  await fs.writeFile(file, jpeg)
+  return { path: file, sha256, bytes: jpeg.length }
+}
+
+/**
  * 글에 상품 사진을 붙인다 — 부르는 쪽의 트랜잭션 안에서 부른다. 이 글에 붙어 있던 쿠팡 사진은 지운다.
  * photo 가 null 이면 사진만 떼고 글만으로 둔다. 지운 사진 파일 경로를 돌려준다 (트랜잭션 뒤에 지운다).
  */
