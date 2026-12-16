@@ -122,3 +122,14 @@ describe('사진 폴더 정리', () => {
     expect(fs.existsSync(M('generated', 'studio-1.png'))).toBe(true)
   })
 })
+
+it('leaves coupang product and hook images in media/coupang even after they go up (2026-12-16)', async () => {
+  const file = M('coupang', 'coupang-hook-1.jpg')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, 'hook')
+  const id = Number(db.prepare(`INSERT INTO media_assets (filename, path, kind, bytes, status, category) VALUES ('coupang-hook-1.jpg', ?, 'image', 1, 'used', 'coupang')`).run(file).lastInsertRowid)
+  db.prepare(`INSERT INTO media_variants (asset_id, source_sha256, sha256, path, created_at) VALUES (?, 'a', 'b', ?, '2026-01-01T00:00:00Z')`).run(id, file)
+  expect(await organizeAsset(id)).toBe('nothing')
+  expect(assetPath(id)).toBe(file)
+  expect(fs.existsSync(file)).toBe(true)
+})

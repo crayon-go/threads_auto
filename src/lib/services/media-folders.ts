@@ -19,13 +19,13 @@ import { GENERATED_DIR, UPLOADED_DIR, uniquePath } from '@/lib/media/paths'
 import { assetMutationBlocked } from '@/lib/services/media-bindings'
 import { nowIso } from '@/lib/time'
 
-type AssetRow = { id: number; path: string; kind: string; status: string; source_sha256: string | null; used_by_post_id: number | null; variation_token: string | null; deleted_at: string | null }
+type AssetRow = { id: number; path: string; kind: string; status: string; category: string | null; source_sha256: string | null; used_by_post_id: number | null; variation_token: string | null; deleted_at: string | null }
 type VariantRow = { id: number; path: string; sha256: string }
 type Move = { kind: 'source' | 'variant'; id: number; from: string; to: string }
 
 const directChild = (file: string, dir: string) => path.dirname(path.resolve(file)) === path.resolve(dir)
 const exists = (file: string) => fs.access(file).then(() => true, () => false)
-const ASSET_SQL = 'SELECT id, path, kind, status, source_sha256, used_by_post_id, variation_token, deleted_at FROM media_assets WHERE id=?'
+const ASSET_SQL = 'SELECT id, path, kind, status, category, source_sha256, used_by_post_id, variation_token, deleted_at FROM media_assets WHERE id=?'
 
 /** 아직 안 올라간 글(초안·승인 대기·승인·실패)에 붙어 있나 */
 function usedByOpenPost(asset: AssetRow): boolean {
@@ -59,7 +59,8 @@ function updatePaths(moves: Move[]): void {
 export async function organizeAsset(assetId: number): Promise<'moved' | 'skipped' | 'nothing'> {
   const db = getDb()
   const asset = db.prepare(ASSET_SQL).get(assetId) as AssetRow | undefined
-  if (!asset || asset.deleted_at) return 'nothing'
+  // 쿠팡 상품·후킹 이미지는 media/coupang 에 둔다 — 업로드 완료는 사용자가 넣은 사진만 (2026-12-16: 게시 직후 정리가 쿠팡 이미지까지 옮겼다)
+  if (!asset || asset.deleted_at || asset.category === 'coupang') return 'nothing'
   const variants = db.prepare('SELECT id, path, sha256 FROM media_variants WHERE asset_id=? ORDER BY id').all(assetId) as VariantRow[]
   const posted = asset.status === 'used'
 
