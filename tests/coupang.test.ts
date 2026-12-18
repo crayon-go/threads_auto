@@ -57,7 +57,7 @@ function fakeClient(found: CoupangProduct[]): CoupangClient & { searched: string
 }
 
 /** 글쓰기 응답 — 해요체 (2026-12-13 대개편: 반말 금지), 후킹 이미지 구상까지 */
-const POST_TEXT = '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠 🍺\n데우기만 하면 되는 냉동 소곱창 구이 후기가 제일 많더라고요 🔥\n다들 야식 뭐 드세요? 링크는 댓글에 👇'
+const POST_TEXT = '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠 🍺\n그래서 데우기만 하면 되는 소곱창 하나 찾아 놨어요\n다들 야식 뭐 드세요? 링크는 댓글에 👇'
 const written = (pick = 0, over: Record<string, unknown> = {}) => ({
   picks: [pick], names: ['소곱창 모둠구이'], downsides: ['2인분이라 넉넉하진 않아요'], reason: '리뷰가 많고 지금 필요한 물건', text: POST_TEXT,
   image_concept: '밤 거실 낮은 조명 아래 막 데운 소곱창이 철판 위에서 김을 낸다. 포장은 옆에 그대로 둔다.', image_caption: '아기 재우고 한 잔', ...over,
@@ -259,9 +259,10 @@ describe('picking a product', () => {
     expect(writePrompt).toContain('써봤는데')
     expect(writePrompt).toContain('## 지금 상황')
     expect(writePrompt).toContain('이번 글은 술안주다')
-    // 2026-12-13 사용자: 대놓고 상품을 소개하는 계정 — 다만 말투는 해요체, 반말 금지
-    expect(write[3].system).toContain('대놓고 상품을 소개하는 계정')
+    // 2026-12-18 사용자: 광고 티 나는 쿠팡글이 묻혔다 — 일상글처럼, 상품은 끝에 한 번만. 말투는 해요체, 반말 금지
+    expect(write[3].system).toContain('일상글처럼 읽혀야 한다')
     expect(write[3].system).toContain('반말 금지')
+    expect(writePrompt).toContain('"장바구니", "로켓배송"')
   })
 
   it('rotates the opening hook and avoids the last two hooks', () => {
@@ -272,14 +273,16 @@ describe('picking a product', () => {
     for (let i = 0; i < 20; i++) expect(['relate', 'fact']).not.toContain(pickHook(['relate', 'fact', 'versus'], () => i / 20))
   })
 
-  it('flags plain, stock-phrase, banmal and question-less posts for one rewrite', () => {
-    expect(coupangTextProblems('새벽 수유하고 나면 손목부터 시큰한 분 저만 아니죠 🍼\n수유쿠션 하나 장바구니에 담아 뒀어요 🥹\n다들 수유쿠션 뭐 쓰세요? 링크는 댓글에 👇')).toEqual([])
+  it('flags stock-phrase, banmal and question-less posts for one rewrite', () => {
+    expect(coupangTextProblems('새벽 수유하고 나면 손목부터 시큰한 분 저만 아니죠 🍼\n수유쿠션 하나 찾아 놨어요\n다들 새벽엔 어떻게 버티세요? 링크는 댓글에 👇')).toEqual([])
+    // 이모지 없이도 된다 — 일상글처럼 (2026-12-18). 질문 다음 줄에 링크 안내가 와도 된다
+    expect(coupangTextProblems('새벽 수유하고 나면 손목부터 시큰해요\n다들 새벽엔 어떻게 버티세요?\n링크는 댓글에 남겨 뒀어요')).toEqual([])
     const problems = coupangTextProblems('기저귀 있으면 좋겠다 싶어서 찾아봄 🍼\n밴드형 기저귀 👶\n링크는 댓글에 둘게요 👇')
     expect(problems).toHaveLength(2)
     expect(problems[0]).toContain('있으면 좋겠다')
     expect(problems[1]).toContain('질문')
     // 2026-12-13 대개편: 다정한 딸아빠 해요체 — 반말 문장은 고쳐 쓰게 한다
-    const banmal = coupangTextProblems('새벽 수유하고 나면 손목부터 시큰해 🍼\n수유쿠션 하나 장바구니에 담아 뒀어 🥹\n다들 뭐 써요? 링크는 댓글에 👇')
+    const banmal = coupangTextProblems('새벽 수유하고 나면 손목부터 시큰해 🍼\n수유쿠션 하나 찾아 놨어 🥹\n다들 뭐 써요? 링크는 댓글에 👇')
     expect(banmal).toHaveLength(1)
     expect(banmal[0]).toContain('해요체')
   })
@@ -302,14 +305,40 @@ describe('picking a product', () => {
     expect(emojiCount('비 오는 날 ☔ 러닝 🏃‍♀️\n링크는 댓글에 👇')).toBe(2)
   })
 
-  it('asks once more for emoji when the post came back too plain', async () => {
+  // 2026-12-18: 광고 티 나는 쿠팡글은 조회가 0~9 로 묻혔다 — 광고 말·긴 글·이모지 범벅·😮‍💨·"A파세요, B파세요?" 는 고쳐 쓰게 한다
+  it('flags ad words, long posts, emoji piles and the worn-out closers', () => {
+    expect(coupangTextProblems('맥주 한 캔 따는 게 낙이에요 🍺\n로켓배송이라 바로 오더라고요\n다들 뭐 드세요?')[0]).toContain('"로켓배송"')
+    for (const ad of ['장바구니에 담아 뒀어요', '육포 검색 1위예요', '출산 유아동 베스트 3위라 좋아요', '오늘 특가로 떴어요', '후기가 제일 많더라고요']) {
+      expect(coupangTextProblems(`맥주 한 캔 따는 게 낙이에요\n${ad}\n다들 뭐 드세요?`).join(' '), ad).toContain('광고로 읽히는 말')
+    }
+    expect(coupangTextProblems('맥주 한 캔 🍺 따는 게 🔥 낙이에요 🥹\n다들 뭐 드세요? 🛒').join(' ')).toContain('이모지가 4개')
+    expect(coupangTextProblems('새벽 수유가 길어요 😮‍💨\n다들 뭐 드세요?').join(' ')).toContain('😮‍💨')
+    expect(coupangTextProblems('곱창이 생각나요\n다들 배달파예요, 집에서 굽는 파예요?').join(' ')).toContain('되풀이된 표현')
+    const long = `${'아기 재우고 맥주 한 캔 따는 게 낙이에요\n'.repeat(9)}다들 뭐 드세요?`
+    expect(coupangTextProblems(long).join(' ')).toContain('길다')
+    // 리스트형은 번호 줄이 더 붙어 조금 더 길어도 된다
+    expect(coupangTextProblems(long, { list: true }).join(' ')).not.toContain('길다')
+  })
+
+  it('asks once more when the post came back reading like an ad', async () => {
     mocks.structured.mockImplementation(async (_p: string, _s: unknown, _z: unknown, opts: { toolName?: string }) =>
       opts.toolName === 'coupang_emoji'
         ? { text: POST_TEXT }
-        : written(0, { text: '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠\n데우기만 하면 되는 냉동 소곱창 구이 후기가 제일 많더라고요\n다들 야식 뭐 드세요? 링크는 댓글에 👇' }))
+        : written(0, { text: '아기 재우고 맥주 한 캔 따는 게 낙인 분 저만 아니죠 😮‍💨\n소곱창 구이 장바구니에 담아 뒀어요 🛒 로켓배송이라 좋아요 🔥\n다들 야식 뭐 드세요? 링크는 댓글에 👇' }))
     const pick = await pickCoupangProduct(fakeClient([product(1)]), { keyword: '곱창', angle: 'snack' })
-    expect(emojiCount(pick.text)).toBe(2)
+    expect(pick.text).toBe(POST_TEXT)
     expect(mocks.structured.mock.calls.map((c) => c[3].toolName)).toEqual(['coupang_post', 'coupang_emoji'])
+  })
+
+  it('mentions the link in the body only on some posts', async () => {
+    const promptWith = async (r: number) => {
+      mocks.structured.mockClear()
+      aiAnswers(0)
+      await pickCoupangProduct(fakeClient([product(1)]), { keyword: '곱창', angle: 'snack', random: () => r })
+      return mocks.structured.mock.calls.find((c) => c[3].toolName === 'coupang_post')![0] as string
+    }
+    expect(await promptWith(0)).toContain('링크가 댓글에 있다는 말을 짧게 붙인다')
+    expect(await promptWith(0.9)).toContain('링크 이야기를 본문에 쓰지 않는다')
   })
 
   it('also looks at the goldbox and best lists, labels where each came from, and keeps search results in the mix', async () => {
@@ -521,7 +550,7 @@ describe('coupang posts', () => {
     expect(await posts.fillCoupangSlot(auto)).toEqual({ ok: true })
     expect(getPost(auto.id)).toMatchObject({ status: 'approved', kind: 'coupang' })
     setSettings({ auto_publish: false })
-    expect(getPost(slot.id)!.text).toContain('냉동 소곱창')
+    expect(getPost(slot.id)!.text).toContain('소곱창 하나 찾아 놨어요')
     expect(db.prepare('SELECT product_id, url FROM coupang_posts WHERE post_id=?').get(slot.id)).toEqual({ product_id: 1, url: 'https://link.coupang.com/a/x1' })
     // 훅별 반응을 비교하려고 어떤 훅으로 썼는지 남긴다
     expect(COUPANG_HOOK_KEYS).toContain((db.prepare('SELECT hook FROM coupang_posts WHERE post_id=?').get(slot.id) as { hook: string }).hook)
@@ -543,7 +572,7 @@ describe('coupang posts', () => {
     // 다음 날 07:30 — 다시 써도 아직 못 올린다. 승인 상태로 기다린다
     vi.setSystemTime(new Date('2026-11-10T22:30:00Z'))
     expect(await refreshStaleAutoPosts()).toBeNull()
-    expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('냉동 소곱창') })
+    expect(getPost(late.id)).toMatchObject({ status: 'approved', text: expect.stringContaining('소곱창 하나 찾아 놨어요') })
 
     // 08:10 — 지금 시각에 맞는 상품으로 다시 골라 승인까지 한다. 오늘 쿠팡 자리 하나를 대신해 하루 글 수를 지킨다
     vi.setSystemTime(new Date('2026-11-10T23:10:00Z'))

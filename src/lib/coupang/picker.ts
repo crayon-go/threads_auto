@@ -142,7 +142,16 @@ export function pickHook(recentHooks: string[], random = Math.random): CoupangHo
 }
 
 /** 여러 글에서 그대로 되풀이된 표현 — 광고 계정처럼 보이게 했다 */
-const STALE_PHRASES = /있으면 좋겠다\s*싶|찾아봄|링크는 댓글에 둘게요|궁금한 사람 댓글에 링크/
+const STALE_PHRASES = /있으면 좋겠다\s*싶|찾아봄|링크는 댓글에 둘게요|궁금한 사람 댓글에 링크|파(?:세요|예요)[,?，].{0,20}파(?:세요|예요)|😮‍💨/u
+/**
+ * 광고로 읽히는 말 (2026-12-18 진단). 개편 뒤 쿠팡글 28개 중 27개에 "장바구니", 21개에 로켓배송·검색 1위·베스트·특가가 들어갔고,
+ * 조회가 첫날 33~50 에서 0~9 로 내려앉았다 — 같은 시간대 일상글은 65~1,209. 이런 말은 링크 댓글(상품명·가격대·아쉬운 점)에만 둔다
+ */
+const AD_PHRASES = /장바구니|로켓\s*배송|검색\s*\d+\s*위|베스트\s*\d+\s*위|판매\s*\d+\s*위|\d+\s*위라|특가|후기가\s*(?:제일|가장)\s*많|리뷰가\s*(?:제일|가장)\s*많/
+/** 본문 길이 상한 — 잘 된 일상글은 평균 115자, 쿠팡글은 278자 덩어리였다 */
+const MAX_COUPANG_CHARS = 200
+/** 본문에서 링크가 댓글에 있다고 알리는 글의 몫 — 매 글 "링크 댓글 👇" 로 끝나 같은 틀로 보였다 (2026-12-18) */
+export const LINK_HINT_SHARE = 1 / 3
 
 /** 효능·건강을 말하게 되거나 SNS 에 올리기 곤란한 상품. 제목에 있으면 뺀다. */
 const BLOCKED_TITLE = /건강기능|영양제|비타민|유산균|프로바이오|오메가|콜라겐|다이어트\s*(약|보조|식품)|체지방|의약|의료기기|약국|한약|홍삼|보충제|단백질\s*쉐이크|성인|19금|콘돔|담배|전자담배|주류|소주|맥주|와인|위스키|막걸리|복권|도박|총기|칼날|중고|리퍼|란제리|속옷|브라렛|브래지어|팬티|수영복|비키니|모노키니/
@@ -226,7 +235,7 @@ export function timeOfDayNote(minuteOfDay: number, weekend: boolean): string {
   if (hour < 14) return weekend ? '주말 낮 — 외출 준비나 집안일 하는 시간' : '점심시간 — 밥 먹으며 폰 보는 시간'
   if (hour < 18) return weekend ? '주말 오후 — 나들이·카페 시간' : '오후 업무 중 — 잠깐 쉬는 시간'
   if (hour < 21) return '퇴근 뒤 저녁 — 저녁 먹고 쉬는 시간'
-  return '밤 — 씻고 누워서 폰 보며 장바구니를 채우는 시간'
+  return '밤 — 씻고 누워서 폰 보는 시간'
 }
 
 export function situation(ctx: PickContext): string {
@@ -309,7 +318,7 @@ const ANGLE_GUIDE: Record<CoupangAngle, string> = {
     '아기 로션·손톱깎이·체온계·젖병소독기·분유포트·분유·이유식 용기·아기 욕조·모빌·치발기, 산모 방석·산후 회복용품처럼 ' +
     '아기를 키우는 집이면 누구나 찾는 것. 인물이 지금 딸을 키우고 와이프 산후조리를 챙기는 중이라 가장 자연스러운 방향이다. 아기 옷은 고르지 않는다.',
   food: '이번 글은 사람들이 많이 사는 식품이다. 대용량·가성비 식품, 간편식·냉동식품, 집밥 반찬, 간식, 과일·선물세트, 커피·음료처럼 ' +
-    '장바구니에 바로 담기는 것. 인물이 장보기 담당이라 "이번 주 장바구니" 같은 이야기와 닿는다.',
+    '자주 사는 것. 인물이 장보기 담당이라 퇴근길 장보기·냉장고 채우기 이야기와 닿는다.',
   snack: '이번 글은 술안주다. 냉동 곱창·막창·닭발·족발·보쌈·순대·마른안주·육포·노가리·치즈·소시지·감바스·어묵탕·나초처럼 ' +
     '집에서 맥주·소주 한잔할 때 데우거나 뜯기만 하면 되는 안주. 인물이 아기 재우고 맥주 한 캔 하는 게 낙이다. 술 자체는 고르지 않는다.',
   chef: '이번 글은 유명 셰프·연예인 이름이 걸린 음식이나 유명 맛집·노포가 파는 밀키트다. 셰프·방송인 이름이 붙은 간편식, ' +
@@ -408,8 +417,11 @@ const WRITE_SCHEMA = {
   required: ['picks', 'names', 'reason', 'text', 'image_concept'],
 }
 
-/** 쿠팡글에 넣을 이모지 수 (마지막 줄의 👇 는 세지 않는다) — 사용자 요청 2026-11-08 */
-const MIN_EMOJI = 2
+/**
+ * 쿠팡글에 넣는 이모지 상한 (👇 는 세지 않는다). 2026-11-08 에는 2~4개를 바랐지만, 2026-12-18 부터 일상글처럼 쓰기로 해
+ * 잘 된 일상글만큼 0~2개로 줄였다
+ */
+const MAX_EMOJI = 2
 
 export function emojiCount(text: string): number {
   // 🏃‍♀️ 처럼 여러 글자로 된 이모지도 하나로 센다
@@ -418,19 +430,25 @@ export function emojiCount(text: string): number {
 }
 
 /** 다시 고쳐 쓰게 할 문제들. 빈 배열이면 그대로 쓴다 */
-export function coupangTextProblems(text: string): string[] {
+export function coupangTextProblems(text: string, opts: { list?: boolean } = {}): string[] {
+  // 리스트형은 번호 줄 셋이 더 붙는다
+  const maxChars = opts.list ? MAX_COUPANG_CHARS + 80 : MAX_COUPANG_CHARS
   const out: string[] = []
   const count = emojiCount(text)
-  if (count < MIN_EMOJI) {
-    out.push(`이모지가 ${count}개뿐이다 (마지막 줄의 👇 제외). 상황·상품에 맞는 이모지를 문장 끝이나 장점 줄 앞에 더해 ${MIN_EMOJI}~4개가 되게 한다. 한 줄에 두 개 넘게 몰지 않고, ✨ 💫 같은 장식용은 쓰지 않는다.`)
+  if (count > MAX_EMOJI) {
+    out.push(`이모지가 ${count}개다 (👇 제외). 일상글처럼 ${MAX_EMOJI}개 이하만 남긴다.`)
   }
   const stale = text.match(STALE_PHRASES)
-  if (stale) out.push(`"${stale[0]}" 는 여러 글에서 되풀이된 표현이다. 같은 뜻을 다른 말로 바꾼다.`)
+  if (stale) out.push(`"${stale[0]}" 는 여러 글에서 되풀이된 표현이다. 같은 뜻을 다른 말로 바꾸거나 뺀다.`)
+  const ad = text.match(AD_PHRASES)
+  if (ad) out.push(`"${ad[0]}" 는 광고로 읽히는 말이다. 본문에서 빼고 (그런 정보는 링크 댓글에 따로 붙는다), 문장이 어색해지면 상황 이야기로 바꾼다.`)
+  if ([...text].length > maxChars) out.push(`글이 ${[...text].length}자로 길다. 상품 설명을 줄여 ${maxChars}자 안쪽으로 줄인다.`)
   // 2026-12-13 대개편: 반말 금지 — 다정한 딸아빠 해요체
   if (usesBanmal(text)) out.push('반말로 끝나는 문장이 있다. 모든 문장을 부드러운 해요체(~요, ~죠, ~네요)로 끝낸다.')
+  // 링크가 댓글에 있다는 말이 질문 다음 줄에 올 수 있어 마지막 두 줄을 본다
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
-  if (lines.length && !/[?？]/.test(lines[lines.length - 1])) {
-    out.push('마지막 줄에 읽는 사람에게 묻는 짧은 질문이 없다. 링크가 댓글에 있다는 말은 두고, 같은 줄에 질문을 더한다.')
+  if (lines.length && !lines.slice(-2).some((l) => /[?？]/.test(l))) {
+    out.push('끝에 읽는 사람에게 묻는 짧은 질문이 없다. 마지막 줄에 이 상황에 대한 질문을 더한다.')
   }
   return out
 }
@@ -438,7 +456,7 @@ export function coupangTextProblems(text: string): string[] {
 const Emojified = z.object({ text: z.string().min(20).max(500) })
 const EMOJI_SCHEMA = {
   type: 'object' as const,
-  properties: { text: { type: 'string', description: '이모지를 더한 글 전체' } },
+  properties: { text: { type: 'string', description: '고친 글 전체' } },
   required: ['text'],
 }
 
@@ -479,7 +497,7 @@ export async function candidatePhotos(candidates: Candidate[], fetcher: typeof f
 }
 
 async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext, hook: CoupangHook, recent: Pick<Recent, 'openers' | 'closers'>,
-  photos: { images: ImageInput[]; index: number[] } = { images: [], index: [] }, format: CoupangFormat = 'single') {
+  photos: { images: ImageInput[]; index: number[] } = { images: [], index: [] }, format: CoupangFormat = 'single', linkHint = true) {
   const list = format === 'list'
   const persona = getPersona()
   const system = [
@@ -490,9 +508,10 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '',
     '## 이번 글에 대한 예외',
     '이 글은 쿠팡파트너스 상품 소개글이다. 대가성 문구와 링크는 이어쓰기 댓글에 따로 단다.',
-    '이 계정은 대놓고 상품을 소개하는 계정이다 (2026-12-13 사용자). 광고처럼 보일까 봐 상품 이야기를 숨기지 않는다. 다만 홍보 방송 말투("여러분~", "무조건 사세요")는 쓰지 않는다.',
+    // 2026-12-18 사용자 결정: 광고 티 나는 쿠팡글은 조회가 0~9 로 묻혔다 — 같은 시간대 일상글은 65~1,209
+    '피드에서는 이 인물의 일상글처럼 읽혀야 한다. 글의 대부분은 딸·와이프와 있었던 순간과 고민이고, 상품은 그 이야기 끝에 한 번만 가볍게 나온다. 상품을 숨기지는 않지만 설명하거나 권하지 않는다. 홍보 말투("여러분~", "무조건 사세요") 금지.',
     '말투는 인물의 다정한 해요체 그대로다. 반말 금지. 의학적 효능 금지.',
-    '이모지는 일반글보다 많이 쓴다 — 쿠팡글은 이모지 2~4개가 들어가야 한다 (사용자 요청). 인물의 말투 지침보다 이 규칙이 우선이다.',
+    `이모지는 일상글처럼 0~${MAX_EMOJI}개.`,
   ].join('\n')
   const prompt = [
     list
@@ -523,25 +542,28 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
       '- 둘째 줄은 왜 골랐는지 짧은 상황 한 줄.',
       '- 그다음 "1.", "2.", "3." 으로 한 줄씩 — 상품 핵심 이름과 고른 이유 한 마디. 상품 순서는 picks 순서와 같다.',
     ] : [
-      '- 3~6줄. 피드에는 첫 한두 줄만 보인다 — 첫 줄만 읽고도 더 읽고 싶어져야 한다.',
+      // 2026-12-18: 잘 된 일상글은 평균 115자, 한 줄에 한 문장. 쿠팡글은 278자 덩어리였다
+      `- 일상글처럼 짧게 쓴다. 한 줄에 한 문장, 4~7줄, 전체 ${MAX_COUPANG_CHARS}자 안쪽. 이야기가 바뀌는 곳에 빈 줄 하나. 피드에는 첫 한두 줄만 보인다 — 첫 줄만 읽고도 더 읽고 싶어져야 한다.`,
       `- 첫 줄 (${COUPANG_HOOKS[hook].label}): ${COUPANG_HOOKS[hook].guide}`,
     ]),
     '- 날짜·날씨·계절 이야기는 하지 않는다 ("12월 들어서", "요즘 추워서" 금지). 시간대는 첫 줄의 재료로만 쓴다.',
     ...(list ? [] : [
-      '- 첫 두 줄은 상황과 공감이다. 상품명은 셋째 줄 이후에 처음 나온다.',
-      '- 상품의 장점 두세 가지를 짧게. 사진·상품명·후보 정보만 봐도 알 수 있는 장점 위주로.',
+      '- 앞의 대부분은 그 순간의 이야기다 (있었던 일, 웃긴 장면, 고민). 상품명은 셋째 줄 이후에 한 번만 나온다.',
+      '- 상품 이야기는 한두 줄. 장점은 사진·상품명으로 알 수 있는 것 한 가지만, 이야기에 이어지게 (예: "그래서 데우기만 하면 되는 곱창 하나 찾아 놨어요").',
     ]),
-    '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "먹어봤는데", "우리 딸이 쓰는 중", "한 달째 쓰는 중" 금지). 대신 "찾아보고 비교해 봤어요", "후기가 제일 많더라고요", "장바구니에 담아 뒀어요", "이런 게 은근 필요하더라고요" 처럼.',
+    '- 직접 써 봤다고 단정하지 않는다 ("써봤는데", "먹어봤는데", "우리 딸이 쓰는 중", "한 달째 쓰는 중" 금지). 대신 "찾아 놨어요", "괜찮아 보이더라고요", "이런 게 은근 필요하더라고요" 처럼.',
     '- 상품명은 브랜드와 핵심 이름만 짧게 쓴다 (쿠팡 제목의 옵션, 용량, 색상 나열 금지). 셰프·맛집 이름이 상품의 핵심이면 그 이름은 쓴다.',
-    '- 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추" 를 쓰지 않는다. 가격은 바뀐다. 골드박스 상품이면 "오늘 특가로 떴더라고요" 정도는 된다.',
-    '- 마지막 줄은 읽는 사람에게 묻는 짧은 질문과, 링크가 댓글에 있다는 말을 한 줄에 자연스럽게 담고 👇 로 끝낸다. 댓글로 답하고 싶어지는 질문이어야 한다.',
-    '  끝맺음 모양은 글마다 바꾼다 — 예시를 그대로 옮기지 않는다 (예: "다들 새벽 수유 때 뭐 드세요? 링크는 댓글에 👇", "이거 말고 더 나은 거 있으면 알려 주세요, 링크 댓글 👇", "배달파 vs 밀키트파? 링크 댓글에 뒀어요 👇").',
-    '- 쓰지 않는 표현 (여러 글에서 그대로 되풀이돼 광고 계정처럼 보였다): "있으면 좋겠다 싶어서 찾아봄", "찾아봄", "링크는 댓글에 둘게요", "궁금한 사람 댓글에 링크 둠".',
+    '- 광고로 읽히는 말은 본문에 쓰지 않는다 — 상품 정보는 링크 댓글에 따로 붙는다: "장바구니", "로켓배송", "검색 1위", "베스트 N위", "판매 1위", "특가", "후기·리뷰가 제일 많더라고요", 가격 숫자, 할인율, "최저가", "무조건 사세요", "대박", "강추". 골드박스 상품이면 "오늘 할인하더라고요" 정도만.',
+    '- 마지막 줄은 이 상황에 대해 진짜 궁금한 짧은 질문이다 — 상품을 고르라는 질문이 아니라 사람들이 자기 이야기를 하고 싶어지는 질문 (예: "다들 아기 재우고 나면 바로 주무세요, 뭐라도 드세요?", "첫째 때 이런 거 누가 알려 주셨어요?"). ' +
+      '"A파세요, B파세요?" 모양으로 끝내지 않는다.',
+    linkHint
+      ? '- 질문 뒤에 링크가 댓글에 있다는 말을 짧게 붙인다. 최근 글과 다른 말로 (👇 는 붙여도 되고 안 붙여도 된다).'
+      : '- 이번 글은 링크 이야기를 본문에 쓰지 않는다. 링크는 바로 밑 댓글에 달린다 — 매 글 "링크 댓글 👇" 로 끝나 같은 틀로 보였다.',
+    '- 쓰지 않는 표현 (여러 글에서 그대로 되풀이돼 광고 계정처럼 보였다): "있으면 좋겠다 싶어서 찾아봄", "찾아봄", "링크는 댓글에 둘게요", "궁금한 사람 댓글에 링크 둠", 😮‍💨.',
     recent.openers.length ? `- 최근 쿠팡글의 첫 줄이다. 이것들과 비슷하게 시작하지 않는다:\n${recent.openers.slice(0, 8).map((o) => `  - ${o}`).join('\n')}` : '',
     recent.closers.length ? `- 최근 쿠팡글의 마지막 줄이다. 같은 말투로 끝내지 않는다:\n${recent.closers.slice(0, 5).map((o) => `  - ${o}`).join('\n')}` : '',
     '- 해시태그 금지. 가운데점(·) 금지.',
-    // 사용자 요청 (2026-11-08): 쿠팡글은 이모지가 조금 더 있었으면 — 일반글보다 많이, 상품·상황에 맞는 것으로
-    '- 이모지는 마지막 줄의 👇 말고 2~4개 넣는다. 상황·상품에 맞는 것(예: 🍼 👶 🥹 😮‍💨 🍺 🍗 🔥 🛒 ❄️ 🍲)을 문장 끝이나 장점 줄 앞에 둔다. 한 줄에 두 개 넘게 몰지 않고, 모든 줄에 붙이지도 않는다. ✨ 💫 같은 장식용은 쓰지 않는다.',
+    `- 이모지는 👇 말고 0~${MAX_EMOJI}개. 넣는다면 상황에 맞는 것 하나(예: 🍼 🥹 🍺 😂)를 문장 끝에. ✨ 💫 같은 장식용은 쓰지 않는다.`,
     '- 대가성 문구는 쓰지 않는다 (댓글에 따로 단다).',
     '',
     // 2026-12-15 사용자: 태그도 달아 유입을 늘린다 (topic-tags.ts)
@@ -565,7 +587,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     '  - 식품·밀키트: 조리된 완성 모습이 김 나는 상태로 식탁 가운데, 포장은 옆에. 군침 도는 클로즈업, 따뜻한 조명.',
     '  - 술안주: 밤 거실 낮은 조명, 맥주잔·소주잔 옆에 막 데운 안주, 영화 틀어 둔 TV 불빛.',
     '  - 셰프·맛집: 식당에서 나온 듯한 한 상 차림, 포장과 완성 요리를 나란히.',
-    '  - 오늘 특가: 상품 옆에 큼직한 "오늘 특가" 스티커나 빨간 리본 같은 연출.',
+    '  - 오늘 특가: 그 상품이 쓰이는 집 안 장면. 할인 스티커·리본 같은 광고 연출은 하지 않는다 (2026-12-18 광고 티 줄이기).',
     '- 사람 얼굴은 넣지 않는다 (손·뒷모습은 괜찮다). 다른 브랜드 로고는 넣지 않는다.',
     '- image_caption 은 이미지 위에 크게 박을 한국어 한 줄 (공백 포함 4~14자). 본문 첫 줄의 핵심이나 상황을 짧게 (예: "새벽 3시 필수템", "아기 재우고 한 잔", "그 집 곱창 그대로"). 가격 숫자·할인율은 넣지 않는다. 장면만으로 충분하면 빈 문자열.',
   ].filter(Boolean).join('\n')
@@ -578,9 +600,9 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
   const bad = picks.find((p) => p >= candidates.length)
   if (bad !== undefined) throw new Error(`AI 가 없는 후보 번호(${bad})를 골랐습니다.`)
   let text = out.text.trim()
-  // 지시만으로는 담백한 말투에 밀려 👇 하나만 넣거나(2026-11-08), 익숙한 끝맺음으로 돌아가기도 한다 —
+  // 지시만으로는 익숙한 끝맺음·광고 말투(장바구니·로켓배송)로 돌아가거나 길어지기도 한다 —
   // 걸리는 것이 있으면 한 번 고쳐 쓰게 하고, 고친 쪽이 덜 걸릴 때만 받는다
-  const problems = coupangTextProblems(text)
+  const problems = coupangTextProblems(text, { list })
   if (problems.length) {
     const fixed = await withRetry(() => generateStructured([
       '아래 Threads 글을 고친다. 내용·상품·말투는 그대로 두고 아래 문제만 고친다.',
@@ -588,7 +610,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
       '',
       text,
     ].join('\n'), EMOJI_SCHEMA, Emojified, { toolName: 'coupang_emoji', system, maxTokens: 2048 }), 3, { patient: true })
-    if (coupangTextProblems(fixed.text).length < problems.length) text = fixed.text.trim()
+    if (coupangTextProblems(fixed.text, { list }).length < problems.length) text = fixed.text.trim()
   }
   const caption = out.image_caption?.trim() || null
   const chosen = picks.map((p, i) => ({
@@ -603,7 +625,7 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
  * 상품을 고르고 글을 쓰고 링크를 만든다.
  * keyword 를 주면 그 검색어로만 찾는다 (쿠팡 메뉴의 수동 생성).
  */
-export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId?: string; format?: CoupangFormat } = {}): Promise<CoupangPick> {
+export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?: string; angle?: CoupangAngle; postAt?: Date; subId?: string; format?: CoupangFormat; random?: () => number } = {}): Promise<CoupangPick> {
   const ctx: PickContext = { postAt: opts.postAt ?? new Date() }
   const angle: CoupangAngle = opts.angle ?? pickAngle({ angles: recentAngleRows() })
   const recent = recentPicks()
@@ -661,7 +683,7 @@ export async function pickCoupangProduct(client: CoupangClient, opts: { keyword?
   const format: CoupangFormat = shortlist.length < 4 || opts.keyword?.trim() ? 'single' : opts.format ?? pickFormat(recentFormatRows())
   // 후보 사진을 같이 보여 준다 — 후킹 이미지가 상품 사진에서 나오니 사진이 좋은 상품을 고르게
   const photos = await candidatePhotos(shortlist).catch(() => ({ images: [], index: [] }))
-  const written = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos, format)
+  const written = await chooseAndWrite(shortlist, angle, ctx, hook, recent, photos, format, (opts.random ?? Math.random)() < LINK_HINT_SHARE)
   const tag = opts.subId ? { subId: opts.subId } : undefined
   const items: ListItem[] = []
   for (const c of written.chosen) items.push({ keyword: c.keyword, product: c.product, url: await client.issue(c.product, tag), name: c.name, downside: c.downside })
