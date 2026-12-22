@@ -2,7 +2,7 @@
 
 ## Bedrock Profiles
 
-All Claude features now use `CLAUDE_MODEL` (currently Opus 5.5), passed unchanged as the Anthropic Bedrock SDK's `model`. The former fast-model setting is ignored. An application inference profile ARN does not require switching to another request API. Set `BEDROCK_REGION` for the profile's invocation region. See [Opus unification and nine real checks](OPUS_UNIFICATION.md).
+All Claude features now use `CLAUDE_MODEL` (currently Opus 5.6), passed unchanged as the Anthropic Bedrock SDK's `model`. The former fast-model setting is ignored. An application inference profile ARN does not require switching to another request API. Set `BEDROCK_REGION` for the profile's invocation region. See [Opus unification and nine real checks](OPUS_UNIFICATION.md).
 
 Claude Code's shell variables are not this app's configuration interface. The app does not source `~/.zshrc`. On 2026-09-22 the private local configuration was aligned with:
 
@@ -12,6 +12,13 @@ Claude Code's shell variables are not this app's configuration interface. The ap
 | `CLAUDE_FAST_MODEL` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` |
 
 At that historical checkpoint both roles used application inference profile ARNs in `ap-northeast-2`. The app now has a single Claude model role; the old main/fast split described below is retained as execution history. Credentials and account-specific ARNs are not included in this document.
+
+### Opus 5.6 Update on 2026-12-22
+
+- `ANTHROPIC_DEFAULT_OPUS_MODEL` moved to a new application profile that maps to `anthropic.claude-opus-5-6` (ACTIVE). `CLAUDE_MODEL` was updated to it; the Opus 5.5 profile is due to be deleted.
+- No client change was needed: the app already sends adaptive thinking with `tool_choice: auto`, uses no strict schema, and replays no conversation history. Opus 5.6 requires 30-day data retention; the live calls below succeeded.
+- The unset-`CLAUDE_MODEL` fallback is now `global.anthropic.claude-opus-5-6` (ACTIVE in `ap-northeast-2`) or `claude-opus-5-6` on the 1st-party API.
+- Live checks against a temporary copy of the database, with no Threads or Coupang request (Coupang products were synthetic): connection, post, post with a photo, four styles, topic planning and editing, reply, topic tag, Coupang keywords and post. All ten model calls succeeded; the largest output was 1,616 tokens. Photo screening is turned off in settings and was not exercised.
 
 ### Opus 5.5 Update on 2026-09-25
 

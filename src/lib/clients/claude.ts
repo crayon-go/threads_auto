@@ -23,7 +23,7 @@
  *    두 번째 호출이 cache_read_input_tokens 로 잡히는 것을 확인했다 (generateStructured 의 cacheSystem).
  *
  * 모든 Claude 작업은 CLAUDE_MODEL(Opus)을 사용한다. 이전 CLAUDE_FAST_MODEL 분기는 제거했다.
- * Opus 5.5는 thinking disabled와 강제 tool_choice(tool/any)를 거부하므로,
+ * Opus 5.6은 thinking disabled와 강제 tool_choice(tool/any)를 거부하므로,
  * adaptive thinking + tool_choice auto + 툴 호출 지시를 공통으로 사용한다.
  * 툴을 호출하지 않은 응답은 invalid_output으로 처리한다.
  *
@@ -129,7 +129,7 @@ export function isClaudeConfigured(): boolean {
 function model(): string {
   return (
     optionalEnv('CLAUDE_MODEL') ??
-    (claudeBackend() === 'bedrock' ? 'global.anthropic.claude-opus-5-5' : 'claude-opus-5-5')
+    (claudeBackend() === 'bedrock' ? 'global.anthropic.claude-opus-5-6' : 'claude-opus-5-6')
   )
 }
 

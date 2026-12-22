@@ -106,7 +106,7 @@ describe('Claude request bounds', () => {
   it('uses the configured Opus identifier for every request and ignores the obsolete fast model', async () => {
     fake.backend.mockReturnValue('bedrock')
     fake.env.BEDROCK_REGION = 'us-east-1'
-    for (const profile of ['global.anthropic.claude-opus-5-5', 'arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-opus']) {
+    for (const profile of ['global.anthropic.claude-opus-5-6', 'arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/synthetic-opus']) {
       fake.env.CLAUDE_MODEL = profile
       await claude.generateText('Synthetic prompt')
       expect(fake.create).toHaveBeenLastCalledWith(expect.objectContaining({ model: profile }), expect.anything())
@@ -136,7 +136,7 @@ describe('Claude request bounds', () => {
     fake.env.CLAUDE_FAST_MODEL = 'synthetic-haiku'
     await claude.generateStructured('Prompt', { type: 'object' }, z.object({}), legacy)
     expect(lastParams()).toMatchObject({
-      model: 'claude-opus-5-5', thinking: { type: 'adaptive' }, tool_choice: { type: 'auto' },
+      model: 'claude-opus-5-6', thinking: { type: 'adaptive' }, tool_choice: { type: 'auto' },
     })
     expect(lastParams().system).toMatch(/^Base\n\n.*`respond`/)
   })

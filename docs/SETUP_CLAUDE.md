@@ -17,7 +17,7 @@
 ```
 AWS_BEARER_TOKEN_BEDROCK=<Bedrock API 키>
 BEDROCK_REGION=ap-northeast-2
-CLAUDE_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<OPUS_5_5_PROFILE_ID>
+CLAUDE_MODEL=arn:aws:bedrock:ap-northeast-2:<ACCOUNT_ID>:application-inference-profile/<OPUS_5_6_PROFILE_ID>
 ```
 
 프로파일 ARN은 `messages.create`의 `model`에 변환 없이 전달한다. 별도 Converse API로 바꿀 필요는 없다. `global.anthropic...` 같은 AWS 관리형 교차 리전 프로파일 ID와 계정별 application inference profile ARN은 서로 다르다.
@@ -63,10 +63,10 @@ npm ls @anthropic-ai/sdk    # 'deduped' 로 나와야 정상
 ```
 AWS_BEARER_TOKEN_BEDROCK=        # 비운다 (있으면 이쪽이 우선한다)
 ANTHROPIC_API_KEY=sk-ant-...
-CLAUDE_MODEL=claude-opus-5-5     # global. 접두사 없음
+CLAUDE_MODEL=claude-opus-5-6     # global. 접두사 없음
 ```
 
-두 경로 모두 adaptive thinking과 `tool_choice: auto`를 사용한다. Opus 5.5가 거부하는 강제 tool 선택과 thinking disabled는 보내지 않는다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
+두 경로 모두 adaptive thinking과 `tool_choice: auto`를 사용한다. Opus 5.6이 거부하는 강제 tool 선택과 thinking disabled는 보내지 않는다. 현재 공급자별 기능 지원을 위 과거 표만으로 단정하지 않는다.
 
 ## 확인
 
