@@ -3,7 +3,7 @@ import { generateStructured, isClaudeConfigured, withRetry } from '@/lib/clients
 import { getDb } from '@/lib/db'
 import { logWarn } from '@/lib/activity-log'
 import { getPersona } from '@/lib/services/persona'
-import { recentPostTopics } from './recent-post-topics'
+import { recentPostTopics, recentScenes } from './recent-post-topics'
 import { recentDiscardedTopics } from './discarded-topics'
 import { topicCalendar, type TopicBrief } from './topic-context'
 import type { ImageInput } from '@/lib/clients/claude'
@@ -19,7 +19,8 @@ export async function planTopicBriefs(opts: {
   opts.assertActive?.()
   if (!isClaudeConfigured()) return Array.from({ length: opts.count }, () => null)
   const persona = getPersona()
-  const recent = recentPostTopics(40).map(p => (p.point || p.text).slice(0, 180))
+  // 쿠팡글의 point 는 상품명이라 장면을 알 수 없다 — 본문으로 넣는다 (2026-12-30)
+  const recent = [...recentPostTopics(40).map(p => (p.point || p.text).slice(0, 180)), ...recentScenes(-1, { kind: 'coupang' })]
   const rules = (getDb().prepare('SELECT rule FROM deletion_rules ORDER BY count DESC,id DESC LIMIT 20').all() as { rule: string }[]).map(r => r.rule)
   // Live evaluation showed even a short current-career summary anchors ideas to
   // classes/freelancing. The writer applies the full persona to the chosen idea.

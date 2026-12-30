@@ -22,6 +22,7 @@ import { generateStructured, withRetry, type ImageInput } from '@/lib/clients/cl
 import { getDb } from '@/lib/db'
 import { usesBanmal } from '@/lib/services/content-quality'
 import { getPersona, personaPrompt, personaSince } from '@/lib/services/persona'
+import { recentScenes, usedSceneLines } from '@/lib/services/recent-post-topics'
 import { seoulDateKey, seoulParts } from '@/lib/time'
 import { BEST_LISTS, type BestList, type CoupangClient, type CoupangProduct } from './partners'
 import { GOLDBOX_PAGE } from './open-api'
@@ -223,7 +224,8 @@ export function popularity(p: CoupangProduct, best?: { rank: number }): number {
   return reviews * rating + rocket + bestRank
 }
 
-type Recent = { keywords: string[]; titles: string[]; ids: Set<number>; hooks: string[]; openers: string[]; closers: string[] }
+/** scenes: 최근 2주 일상글·쿠팡글의 장면 (recent-post-topics.ts) */
+type Recent = { scenes: string[]; keywords: string[]; titles: string[]; ids: Set<number>; hooks: string[]; openers: string[]; closers: string[] }
 
 /** 상품을 고를 때 보는 지금 상황 — 글이 올라갈 요일·시간대만 (날씨·시기는 2026-12-14 에 뺐다) */
 export type PickContext = { postAt: Date }
@@ -262,6 +264,7 @@ function recentPicks(): Recent {
   const lastPosts = getDb().prepare(`SELECT c.hook, p.text FROM coupang_posts c JOIN posts p ON p.id=c.post_id
     WHERE julianday(c.created_at) >= julianday(?) ORDER BY c.created_at DESC LIMIT 10`).all(personaSince()) as { hook: string | null; text: string | null }[]
   return {
+    scenes: recentScenes(),
     hooks: lastPosts.map((r) => r.hook ?? ''),
     openers: lastPosts.map((r) => (r.text ?? '').split('\n')[0].trim()).filter(Boolean),
     closers: lastPosts.map((r) => (r.text ?? '').trim().split('\n').at(-1)?.trim() ?? '').filter(Boolean),
@@ -496,7 +499,7 @@ export async function candidatePhotos(candidates: Candidate[], fetcher: typeof f
   return { images: index.map((i) => got[i]!), index }
 }
 
-async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext, hook: CoupangHook, recent: Pick<Recent, 'openers' | 'closers'>,
+async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx: PickContext, hook: CoupangHook, recent: Pick<Recent, 'openers' | 'closers' | 'scenes'>,
   photos: { images: ImageInput[]; index: number[] } = { images: [], index: [] }, format: CoupangFormat = 'single', linkHint = true) {
   const list = format === 'list'
   const persona = getPersona()
@@ -533,6 +536,8 @@ async function chooseAndWrite(candidates: Candidate[], angle: CoupangAngle, ctx:
     photos.images.length
       ? `후보의 대표 사진 ${photos.images.length}장이 이 글 앞에 붙어 있다. 순서대로 ${photos.index.map((i) => `#${i}`).join(', ')} 의 사진이다. 사진이 먹음직스럽거나 한눈에 들어오는 상품이 후킹 이미지로도 잘 된다. 사진이 없는 후보는 제목만 보고 판단한다.`
       : '후보 사진을 받지 못했다. 제목만 보고 판단한다.',
+    '',
+    ...usedSceneLines(recent.scenes),
     '',
     '## 글 쓰는 법',
     ...(list ? [

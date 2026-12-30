@@ -44,7 +44,7 @@ import { nowIso, parseDbTime, seoulParts, SQL_NOW } from '@/lib/time'
 import { recentDiscardedTopics } from '@/lib/services/discarded-topics'
 import { winningPosts } from '@/lib/services/winning-posts'
 import { claimsPetOwnership, BANMAL_REASON, NOT_MINE_REASON, PET_OWNERSHIP_REASON, reviewDraft, stressesNotMine, usesBanmal } from '@/lib/services/content-quality'
-import { recentPostTopics } from './recent-post-topics'
+import { recentPostTopics, recentScenes, usedSceneLines } from './recent-post-topics'
 import { topicCalendar, type TopicBrief } from './topic-context'
 import { needsCalculationReview, reviewCalculations } from './calculation-review'
 import { writingFeedback } from './post-feedback'
@@ -461,7 +461,8 @@ function excerpt(text: string, head = 90, tail = 60): string {
 
 function userPrompt(opts: {
   angle: PostAngle
-  recent: string[]
+  /** 최근 2주 동안 쓴 장면 — 일상글과 쿠팡글 모두 */
+  scenes: string[]
   rejected: Rejection[]
   hasMedia: boolean
   mediaKind?: 'image' | 'video'
@@ -516,13 +517,12 @@ function userPrompt(opts: {
     }
   }
 
-  if (opts.recent.length) {
+  const scenes = usedSceneLines(opts.scenes)
+  if (scenes.length) {
     parts.push(
       '',
-      '## 최근 작성·게시한 글 (반복 대조용이며, 실제 경험의 근거가 아니다)',
-      ...opts.recent.map((t, i) => `${i + 1}. ${excerpt(t)}`),
-      '',
-      '위 글들과 **다른 소재**를 골라라. 같은 소재라면 전혀 다른 각도로 접근해라.',
+      ...scenes,
+      '위 글들과 **다른 소재**를 골라라. 같은 소재라면 전혀 다른 각도로 접근해라. 상품을 소개한 글은 장면만 대조하고 말투나 구성은 따라 하지 않는다.',
       '끝맺음도 겹치지 않게 해라 — 최근 글들이 같은 형태의 질문이나 같은 문장 구조로 ' +
         '끝나고 있으면 이번 글은 다르게 닫아라.',
     )
@@ -824,6 +824,7 @@ export async function generateDraftText(opts: {
   const hasMedia = assets.length > 0 || opts.mediaKind === 'video'
   const topic = opts.topic ?? null
   const recent = isClaudeConfigured() ? recentTexts(20, opts.excludePostId) : []
+  const scenes = isClaudeConfigured() ? recentScenes(opts.excludePostId) : []
   const questionChance = opts.questionTurn === undefined
     ? perPostChance(settings, settings.question_every_days, settings.question_count) : opts.questionTurn ? 1 : 0
   const angle = opts.angle ?? pickAngle(questionChance)
@@ -857,7 +858,7 @@ export async function generateDraftText(opts: {
   const winners = winningPosts(4)
   if (opts.styles) {
     return generateStyledText({ ...opts, styles: opts.styles }, {
-      angle, voice, images, recent, rejected, persona, publicationAt, scheduled, topic, hasMedia, assets, assertCurrent, discarded,
+      angle, voice, images, scenes, rejected, persona, publicationAt, scheduled, topic, hasMedia, assets, assertCurrent, discarded,
     })
   }
   // 이모지 빈도는 최근 글을 보고 코드가 정한다 — 모델에게 맡기면 전부 넣거나 전부 뺀다
@@ -869,7 +870,7 @@ export async function generateDraftText(opts: {
       return generateStructured(
         userPrompt({
           angle,
-          recent,
+          scenes,
           rejected,
           hasMedia,
           mediaKind: opts.mediaKind ?? (assets[0]?.kind as 'image' | 'video' | undefined),
@@ -961,7 +962,7 @@ export async function generateDraftText(opts: {
 async function generateStyledText(
   opts: { extraInstruction?: string; mediaKind?: 'image' | 'video'; excludePostId?: number; topicBrief?: TopicBrief; styles: { count: number; catalog: StyleOption[] } },
   ctx: {
-    angle: PostAngle; voice: VoiceKey; images: ImageInput[]; recent: string[]; rejected: Rejection[]; persona: Persona
+    angle: PostAngle; voice: VoiceKey; images: ImageInput[]; scenes: string[]; rejected: Rejection[]; persona: Persona
     publicationAt: Date; scheduled: Date | null; topic: string | null; hasMedia: boolean
     assets: { path: string; kind: string }[]; assertCurrent: () => void; discarded: string[]
   },
@@ -970,7 +971,7 @@ async function generateStyledText(
   const prompt = [
     userPrompt({
       angle: ctx.angle,
-      recent: ctx.recent,
+      scenes: ctx.scenes,
       rejected: ctx.rejected,
       hasMedia: ctx.hasMedia,
       mediaKind: opts.mediaKind ?? (ctx.assets[0]?.kind as 'image' | 'video' | undefined),
